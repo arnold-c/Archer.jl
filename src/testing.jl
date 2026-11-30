@@ -177,7 +177,7 @@ end
 
     """
         ScriptedExecutor(choose; workers = 0, per_worker = 1, kill_at = 0, victim = 1,
-                         interrupt_at = 0)
+                         silent = false, interrupt_at = 0)
 
     Runs each job when it is submitted, in the calling task, and hands results
     back in the order `choose(n)` picks (an index into the `n` finished jobs), so
@@ -186,7 +186,10 @@ end
     workers `1:workers` have `per_worker` slots each, and at take number
     `kill_at` worker `victim` dies: the jobs still running on it (listed in
     `lost`) come back as `WorkerLost`. Jobs sent to a dead worker are listed in
-    `sent_to_dead`; overfilling a place is an error. Take number `interrupt_at`
+    `sent_to_dead`, unless the death is `silent`: then `lost_workers` does not
+    report it, and a job sent there comes back as `WorkerLost` without having
+    started, as when a Distributed worker dies idle just before a job is sent to
+    it. Overfilling a place is an error. Take number `interrupt_at`
     raises an interrupt, and so does the next take after `crashed` is set (from a
     fault point inside a job). Results taken after an interrupt, as `abandon!`
     drains the running jobs, are listed in `drained`.
@@ -197,6 +200,7 @@ end
         const per_worker::Int
         const kill_at::Int
         const victim::Int
+        const silent::Bool
         const interrupt_at::Int
         const done::Vector{Tuple{JobResult, Int, Int}} # result, place, slots
         const load::Dict{Int, Int}
@@ -214,6 +218,7 @@ end
         per_worker = 1,
         kill_at = 0,
         victim = 1,
+        silent = false,
         interrupt_at = 0,
     ) = ScriptedExecutor(
         choose,
@@ -221,6 +226,7 @@ end
         per_worker,
         kill_at,
         victim,
+        silent,
         interrupt_at,
         Tuple{JobResult, Int, Int}[],
         Dict{Int, Int}(),
@@ -237,15 +243,28 @@ end
     Targets.slot_pool(e::ScriptedExecutor) = e.workers == 0 ?
         SharedSlots(e.per_worker) :
         WorkerSlots(1:e.workers, e.per_worker)
-    Targets.lost_workers(e::ScriptedExecutor) = copy(e.dead)
+    Targets.lost_workers(e::ScriptedExecutor) = e.silent ? Int[] : copy(e.dead)
     Targets.runs_inline(::ScriptedExecutor, job::Job) = job.target.deployment === :main
 
     function Targets.submit!(e::ScriptedExecutor, job::Job, slots::Int, place::Int)
-        place in e.dead && push!(e.sent_to_dead, job.key)
         e.load[place] = get(e.load, place, 0) + slots
         e.load[place] <= e.per_worker ||
             error("place $place overfilled: $(e.load[place]) > $(e.per_worker) slots")
-        push!(e.done, (execute_granted(job, slots), place, slots))
+        if place in e.dead
+            e.silent || push!(e.sent_to_dead, job.key)
+            unstarted = JobResult(
+                job,
+                nothing,
+                "",
+                (;),
+                0.0,
+                WorkerLost(place, false),
+                nothing,
+            )
+            push!(e.done, (unstarted, place, slots))
+        else
+            push!(e.done, (execute_granted(job, slots), place, slots))
+        end
         return nothing
     end
 
@@ -261,7 +280,7 @@ end
         r, place, slots = popat!(e.done, e.choose(length(e.done)))
         e.load[place] -= slots
         e.interrupted && push!(e.drained, r.job.key)
-        place in e.dead || return r
+        (place in e.dead && !(r.exception isa WorkerLost)) || return r
         return JobResult(r.job, nothing, "", (;), 0.0, WorkerLost(place), nothing)
     end
 

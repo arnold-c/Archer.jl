@@ -23,14 +23,17 @@ slot_pool(e::Executor) = SharedSlots(capacity(e))
 lost_workers(::Executor) = Int[]
 
 """
-    WorkerLost(pid)
+    WorkerLost(pid, started = true)
 
-The error of a job whose worker process died while it ran. Only that
-worker's jobs fail; the build stops sending jobs to it.
+The error of a job whose worker process died. The build stops sending jobs to
+that worker. A job that had `started` there fails; one that had not is queued
+again, to run on another worker.
 """
 struct WorkerLost <: Exception
     pid::Int
+    started::Bool
 end
+WorkerLost(pid::Int) = WorkerLost(pid, true)
 Base.showerror(io::IO, e::WorkerLost) = print(
     io,
     "worker $(e.pid) died while running this job",

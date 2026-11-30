@@ -5,6 +5,7 @@ module TargetsDistributedExt
 using Distributed:
     Distributed,
     ProcessExitedException,
+    RemoteChannel,
     procs,
     remotecall_eval,
     remotecall_fetch
@@ -65,11 +66,13 @@ function Targets.distributed_submit!(e::DistributedExecutor, job::Job, slots::In
         return nothing
     end
     results = e.results
+    started = RemoteChannel(() -> Channel{Bool}(1))
     @async begin
         r = try
             rr = remotecall_fetch(
-                Targets.run_remote,
+                run_announced,
                 pid,
+                started,
                 e.script,
                 job.root,
                 job.store.root,
@@ -94,13 +97,20 @@ function Targets.distributed_submit!(e::DistributedExecutor, job::Job, slots::In
                 "",
                 (;),
                 0.0,
-                lost ? Targets.WorkerLost(pid) : err,
+                lost ? Targets.WorkerLost(pid, isready(started)) : err,
                 lost ? nothing : catch_backtrace(),
             )
         end
         put!(results, r)
     end
     return nothing
+end
+
+# On the worker: tell the main process the job has arrived before running it,
+# so a job whose worker dies before that can be sent to another worker.
+function run_announced(started::RemoteChannel, args...)
+    put!(started, true)
+    return Targets.run_remote(args...)
 end
 
 end

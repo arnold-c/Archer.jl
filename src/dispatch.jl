@@ -103,7 +103,13 @@ function run_jobs!(
             r = take_result!(executor)
             state.running[] -= 1
             release!(state.pool, r.job.key)
-            r.exception isa WorkerLost && lose!(state.pool, r.exception.pid)
+            if r.exception isa WorkerLost
+                lose!(state.pool, r.exception.pid)
+                if !r.exception.started
+                    requeue!(ctx, state, r)
+                    continue
+                end
+            end
             handle_result!(ctx, queue, r, failure; keep_going)
         end
         step!(state, queue, failure; finished = true)
@@ -206,6 +212,20 @@ function dispatch!(ctx::BuildContext, queue::ReadyQueue, state, failure; jobs, k
         submit!(state.executor, job, grant.slots, grant.place)
     end
     return started
+end
+
+"Queue a job again whose worker died before the job started, to run elsewhere."
+function requeue!(ctx::BuildContext, state, r::JobResult)
+    job = r.job
+    finished!(ctx.display, job)
+    log!(
+        ctx,
+        "↻ $(job.key): worker $(r.exception.pid) died before the job started; queued again",
+    )
+    event!(ctx, job.key, :queued)
+    queued!(ctx.display, 1)
+    pushfirst!(state.pending, job)
+    return nothing
 end
 
 "Every worker of the build has died, with `pending` jobs still to start."
@@ -721,14 +741,18 @@ end
         per_worker = Data.Integers(1, 2),
         kill_at = Data.Integers(1, 8),
         victim = Data.Integers(1, 3),
+        silent = Data.Booleans(),
         choices = Data.Vectors(Data.Integers(1, 8); max_size = 20),
     )
+        # a silent death is only noticed when a job reaches the dead worker:
+        # that job never started, so it must run elsewhere rather than fail
         e = ScriptedExecutor(
             chooser(choices);
             workers,
             per_worker,
             kill_at,
             victim = mod1(victim, workers),
+            silent,
         )
         dir = mktempdir()
         store = joinpath(dir, "_targets")
