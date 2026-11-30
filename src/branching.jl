@@ -307,6 +307,7 @@ function finish_branching!(ctx::BuildContext, progress::BranchProgress)
     hashes = progress.hashes[kept]
     value_hash = combined_hash(hashes)
     deps = Dict{String, String}(string(d) => ctx.value_hashes[d] for d in t.deps)
+    fault_point(:before_parent_record, t.name)
     write_meta(
         ctx.store,
         t.name,

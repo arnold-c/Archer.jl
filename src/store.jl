@@ -146,11 +146,28 @@ function object_files(s::Store, key)
     ]
 end
 
-"The object file of `key`, or `nothing`."
-find_object(s::Store, key) = (
-    files = object_files(s, key);
-    isempty(files) ? nothing : first(files)
-)
+"""
+The object file of `key`, or `nothing`. If a write in a new format was
+interrupted before the old file was removed, two files exist: the one in the
+format `key`'s record names is the object.
+"""
+function find_object(s::Store, key)
+    files = object_files(s, key)
+    length(files) > 1 || return isempty(files) ? nothing : only(files)
+    ext = recorded_extension(s, key)
+    recorded = findfirst(f -> ext !== nothing && endswith(f, "." * ext), files)
+    return files[something(recorded, 1)]
+end
+
+"The file extension of the format `key`'s record names, or `nothing` if unknown."
+function recorded_extension(s::Store, key)
+    record = read_meta(s, key)
+    record === nothing && return nothing
+    name = Symbol(record.format)
+    any(f -> f === name, available_formats()) || return nothing
+    return extension(storage_format(Val(name)))
+end
+
 meta_path(s::Store, key) = key_path(s, "meta", key, ".toml")
 log_path(s::Store) = joinpath(s.root, "log", "progress.log")
 
@@ -175,6 +192,29 @@ end
 "Like [`atomic_write`](@ref), but `f` receives an open `IO`."
 atomic_open(f, path::AbstractString) = atomic_write(tmp -> open(f, tmp, "w"), path)
 
+## Fault points
+
+"""
+A function `(point, key) -> nothing` that tests set to crash a build at a
+named point (see `fault_point`); `nothing` otherwise.
+"""
+const FAULT = ScopedValue{Union{Nothing, Function}}(nothing)
+
+"""
+    fault_point(point, key)
+
+A place where a test may crash the build (`FAULT`), between two writes that a
+real crash or interrupt could separate:
+
+- `:formats_pending`: `key`'s object was written in a new format, and its
+  file in the old format not yet removed;
+- `:object_written`: a job has written `key`'s object, not yet its record;
+- `:before_record`: the scheduler is about to write `key`'s record;
+- `:before_parent_record`: a branching target's branch records are written,
+  and its own record (`key`) is about to be.
+"""
+fault_point(point::Symbol, key) = (f = FAULT[]; f === nothing || f(point, key); nothing)
+
 ## Objects
 
 """
@@ -186,7 +226,9 @@ in other formats are removed afterwards.
 function write_object(s::Store, key, value; format::StorageFormat = DEFAULT_FORMAT)
     path = object_path(s, key, format)
     atomic_write(tmp -> write_value(format, tmp, value), path)
-    foreach(f -> f == path || rm(f; force = true), object_files(s, key))
+    others = filter(!=(path), object_files(s, key))
+    isempty(others) || fault_point(:formats_pending, key)
+    foreach(f -> rm(f; force = true), others)
     return path
 end
 

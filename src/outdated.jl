@@ -261,7 +261,14 @@ end
 @testitem "property: a build interrupted between object and record is repaired by the next" tags = [
     :verification,
 ] setup = [Properties, Schedules] begin
-    using Targets: FAULT, open_store, read_meta, find_object, hash_file
+    using Targets:
+        FAULT,
+        open_store,
+        read_meta,
+        meta_keys,
+        find_object,
+        object_files,
+        hash_file
 
     # A different value on every build, like a threaded floating-point reduction.
     # The clock, not a global counter: code discovery may hash globals a target
@@ -273,42 +280,79 @@ end
     ) -> (; back, noisy)
     dep_indices(i, s) = sort!(unique(i - k for k in s.back if k < i))
     name(i) = Symbol(:t, i)
-    pipeline(spec) = tar_pipeline((
-        target(
-            name(i),
-            (xs...) -> (s.noisy ? noisy() : i) + sum(xs; init = 0);
-            deps = name.(dep_indices(i, s)),
-        )
-        for (i, s) in enumerate(spec)
-    )...)
 
-    "Whether every record describes its object, and no temporary file is left."
-    function store_consistent(store, names)
+    """
+    The drawn targets, plus a noisy branching target and its consumer if
+    `branching`, all stored in `format` if one is given.
+    """
+    function pipeline(spec, branching, format)
+        fmt = format === nothing ? (;) : (; format)
+        plain = (
+            target(
+                name(i),
+                (xs...) -> (s.noisy ? noisy() : i) + sum(xs; init = 0);
+                deps = name.(dep_indices(i, s)),
+                fmt...,
+            )
+            for (i, s) in enumerate(spec)
+        )
+        branches = (
+            target(:grid, () -> [1, 2, 3]; fmt...),
+            target(:each, grid -> grid + noisy(); pattern = :grid, fmt...),
+            target(:total, each -> sum(each); fmt...),
+        )
+        return tar_pipeline(plain..., (branching ? branches : ())...)
+    end
+
+    """
+    Whether every record (of targets and branches) describes its object, each
+    has one object file, and no temporary file is left.
+    """
+    function store_consistent(store)
         s = open_store(store)
-        for n in names
-            r = read_meta(s, n)
-            path = find_object(s, n)
+        for key in meta_keys(s)
+            length(object_files(s, key)) <= 1 || return false
+            r = read_meta(s, key)
+            path = find_object(s, key)
             (r === nothing || path === nothing) && continue
             r.value_hash == hash_file(path) || return false
         end
-        return !any(contains(".tmp-"), readdir(joinpath(store, "objects")))
+        objects = joinpath(store, "objects")
+        return !any(
+            contains(".tmp-"),
+            (f for (_, _, files) in walkdir(objects) for f in files)
+        )
     end
 
+    "Whether each key with two object files (a format change cut short) reads the one its record describes."
+    function reads_recorded_objects(store)
+        s = open_store(store)
+        return all(meta_keys(s)) do key
+            r = read_meta(s, key)
+            length(object_files(s, key)) < 2 ||
+                hash_file(find_object(s, key)) == r.value_hash
+        end
+    end
+
+    points = [:object_written, :before_record, :formats_pending, :before_parent_record]
+    fired = Dict(p => 0 for p in points)
+
     report = @check config = check_config(;
-        max_examples = 60,
+        max_examples = 120,
     ) rng = property_rng() function interrupted_build_is_repaired(
         spec = sized(spec_target, 4),
+        branching = Data.Booleans(),
         force = Data.Booleans(),
-        point = Data.SampledFrom([:object_written, :before_record]),
+        formats = Data.SampledFrom([(nothing, nothing), (nothing, :jls), (:jls, nothing)]),
+        point = Data.SampledFrom(points),
         occurrence = Data.Integers(1, 4),
         jobs = Data.Integers(1, 3),
         choices = Data.Vectors(Data.Integers(1, 8); max_size = 10),
     )
-        p = pipeline(spec)
         dir = mktempdir()
         store = joinpath(dir, "_targets")
         scripted() = ScriptedExecutor(chooser(choices); per_worker = jobs)
-        build(e; kwargs...) = tar_make(
+        build(p, e; kwargs...) = tar_make(
             p;
             store,
             root = dir,
@@ -316,25 +360,30 @@ end
             executor = e,
             kwargs...,
         )
-        build(scripted())
+        # the second build may store every target in another format
+        later = pipeline(spec, branching, formats[2])
+        build(pipeline(spec, branching, formats[1]), scripted())
         e = scripted()
         seen = Ref(0)
         # a job cannot raise an interrupt (its errors become its result), so
         # it ends early and has the executor raise one on its next take
         function crash(at, key)
             (at === point && (seen[] += 1) == occurrence) || return nothing
-            at === :before_record && throw(InterruptException())
+            fired[at] += 1
+            at in (:before_record, :before_parent_record) && throw(InterruptException())
             e.crashed = true
-            error("crashed after writing the object of $key")
+            error("crashed at $at for $key")
         end
         try
-            Targets.with(() -> build(e; force), FAULT => crash)
+            Targets.with(() -> build(later, e; force), FAULT => crash)
         catch err
             err isa InterruptException || rethrow()
         end
-        build(scripted())
-        store_consistent(store, name.(eachindex(spec))) || return false
+        reads_recorded_objects(store) || return false
+        build(later, scripted())
+        store_consistent(store) || return false
         value(n) = tar_read(n; store, on_outdated = :ignore)
+        branching && value(:total) != sum(value(:each)) && return false
         return all(eachindex(spec)) do i
             s = spec[i]
             s.noisy ||
@@ -342,4 +391,5 @@ end
         end
     end
     @test check_result(report).holds
+    @test all(p -> fired[p] > 0, points) # every fault point was reached
 end

@@ -239,22 +239,6 @@ function write_job_object(job::Job, value)
     return path
 end
 
-"""
-A function `(point, key) -> nothing` that tests set to crash a build at a
-named point (see [`fault_point`](@ref)); `nothing` otherwise.
-"""
-const FAULT = ScopedValue{Union{Nothing, Function}}(nothing)
-
-"""
-    fault_point(point, key)
-
-A place where a test may crash the build (`FAULT`), between two writes that a
-real crash or interrupt could separate: `:object_written` (a job has written
-`key`'s object, not yet its record) and `:before_record` (the scheduler is
-about to write `key`'s record).
-"""
-fault_point(point::Symbol, key) = (f = FAULT[]; f === nothing || f(point, key); nothing)
-
 "The metadata record of a successful job."
 function job_record(r::JobResult)
     job = r.job
