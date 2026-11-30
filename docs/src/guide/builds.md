@@ -93,10 +93,13 @@ that the default for a project, set the `on_error` preference in its
 [Targets]
 on_error = "continue"   # or "stop" (the default)
 ```
- Interrupting a build (Ctrl-C)
-stops it the same way, except that results arriving after the interrupt are not recorded;
-running jobs cannot be killed, so interrupt again to stop waiting for them. A target's
-`error` option changes what its failure does:
+
+Interrupting a build (Ctrl-C) stops it whatever `keep_going` and `error` say, and results
+arriving after the interrupt are not recorded. Running jobs cannot be killed, so interrupt
+again to stop waiting for them. An interrupt can land between writing a target's value and
+its record; the next build notices and rebuilds that target, so the store never keeps a
+record that disagrees with its value. A target's `error` option changes what its failure
+does:
 
 | `error` | A failure |
 | --- | --- |

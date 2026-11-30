@@ -1,20 +1,36 @@
-# Formal verification plan: Targets.jl × everystate
+# Formal verification: Targets.jl × everystate
 
-Nov 30, 2026 · @CA
+Nov 30, 2026 · @CA · implemented the same day; this document now describes what was built
+
+## Status
+
+Every phase has landed. The three suspected bugs were confirmed by everystate and in Julia, and are fixed, along with two more found on the way. One decision is still open (two builds sharing a store, under "Risks and open questions"), and the issues for the confirmed bugs are not filed yet.
+
+| Command | What it runs | Expected |
+| --- | --- | --- |
+| `just tla [configs...]` | The everystate configs in `spec/` | Exit 12 (invariant violated) for `slots_today`, `crash_today` and `store_nondet`; 0 for the rest |
+| `just repro [names...]` | One Julia script per bug in `spec/repro/` | Exit 0 for each ("not reproduced"); 1 means the bug is back |
+| `just properties` | The test items tagged `:verification` | All pass |
+| `just concurrency [threads]` | The test items tagged `:concurrency` or `:verification`, on `threads` threads (default 4) | All pass; CI runs them on 1 and 4 |
 
 ## Summary
 
-The main work is a Julia refactor: let tests choose the order in which jobs finish, workers die and interrupts land, then check the build with Supposition. TLA+ isn't kept as a second test suite. Use it as a throwaway design tool, plus one quick check now, through two specs you can run today, to see whether the current design has the bugs suspected below.
+The main work was a Julia refactor: let tests choose the order in which jobs finish, workers die and interrupts land, then check the build with Supposition. TLA+ isn't kept as a second test suite. It serves as a throwaway design tool, and served for one quick check of the design as it was, through two specs, to see whether it had the bugs suspected below.
 
-The plan is based on commit `5bc8f49` (26 Nov 2026). Today the order of events comes from Julia's scheduler and from timing. The existing property test, "builds respect dependencies, slots and failures at any jobs", draws random pipelines but only ever sees the orderings the runtime happens to produce. After the refactor, the order becomes an input Supposition draws and shrinks, and the real code runs under it, so nothing can drift.
+The plan was based on commit `5bc8f49` (26 Nov 2026). The order of events came from Julia's scheduler and from timing. The existing property test, "builds respect dependencies, slots and failures at any jobs", drew random pipelines but only ever saw the orderings the runtime happened to produce. After the refactor, the order is an input Supposition draws and shrinks, and the real code runs under it, so nothing can drift.
 
-Three behaviours from reading the code are worth confirming. None has been reproduced yet:
+Three behaviours from reading the code were worth confirming. All three reproduced, first as everystate traces, then in Julia, and are fixed:
 
-1. **Per-worker oversubscription.** `dispatch!` checks free slots across all workers, then `pick_worker` picks the worker with the most free slots without checking the job fits there.
-2. **Jobs sent to a dead worker.** A crashed pid stays in `e.pids` with all its slots shown free, so `pick_worker` keeps choosing it.
-3. **Record and object out of step.** An interrupt after a job writes its object but before its record is written can leave a record that `outdated_reason` still accepts. This needs a target whose value can change between rebuilds.
+1. **Per-worker oversubscription.** `dispatch!` checked free slots across all workers, then `pick_worker` picked the worker with the most free slots without checking the job fit there. Fixed by the slot pool (R1).
+2. **Jobs sent to a dead worker.** A crashed pid stayed in `e.pids` with all its slots shown free, so `pick_worker` kept choosing it. Fixed by worker loss in the core (R2).
+3. **Record and object out of step.** An interrupt after a job wrote its object but before its record was written left a record that `outdated_reason` still accepted, so a consumer could be up to date against a value no longer stored. Fixed by the object signature (phases 3–5 below).
 
-Order of work: run the two everystate specs (an afternoon), add a scripted executor that needs no changes to `src/`, then refactor slot accounting, worker loss and fault points, adding property tests as each lands.
+Two more came up while working through the phases:
+
+4. **Ctrl-C ignored in inline jobs.** A job run in the scheduler task (every job with `jobs = 1`, and `deployment = :main` jobs) turned an interrupt into a target failure, so with `keep_going = true`, or a target with `error = :continue` or `:null`, the build carried on. Inline jobs now rethrow the interrupt.
+5. **Two object files after an interrupted format change.** `write_object` writes the new format before removing the old file; `find_object` took the first file by name, so `tar_read` could read the new file in the recorded old format. It now prefers the recorded format's file.
+
+Order of work, as done: run the two everystate specs, reproduce each failure in Julia, add the slot pool, worker loss and fault points with a property test each, then the scripted-schedule properties and exhaustive small schedules.
 
 ## How TLA+ works, and when to use it here
 
@@ -34,24 +50,24 @@ You pick small constants in a `.cfg` file (2 workers, 3 jobs). The checker runs 
 **Use TLA+ in this project for:**
 
 - **Settling an open design question** before writing code: whether a job lost to a worker crash is requeued, whether capacity shrinks when a worker dies, or a lock so two builds can share a store. Write a spec of 50–100 lines, check the alternatives, implement the winner, cover it with Julia tests, and archive the spec. It never goes into CI.
-- **A one-off check of the current design**, described below under "Quick everystate check now".
+- **A one-off check of an existing design**, as done below under "Quick everystate check".
 
 ## Code where the order of events matters
 
-Eight files decide what happens when jobs finish in a different order, a worker dies, or an interrupt lands between two writes. These are what the refactor makes controllable from tests.
+Eight files decide what happens when jobs finish in a different order, a worker dies, or an interrupt lands between two writes. The refactor made each controllable from tests.
 
-| File | Functions | What a test needs to control | What controls it today |
-| --- | --- | --- | --- |
-| `src/scheduler.jl` | `ReadyQueue`, `finish!`, `push_ready!` | Order in which dependencies finish | Job timing |
-| `src/dispatch.jl` | `run_jobs!`, `settle_ready!`, `plan_ready!`, `dispatch!`, `handle_result!`, `abandon!` | Completion order, failures, an interrupt at any step | Timing; `sleep` in tests |
-| `src/executors.jl` | `TaskExecutor`, `DistributedExecutor`, `pick_worker`, `take_result!` | Which job finishes next; which worker gets a job | `Channel` order, `Threads.@spawn` |
-| `ext/TargetsDistributedExt.jl` | `distributed_submit!` | A worker dying at any moment | Real processes; hard to stage |
-| `src/jobs.jl` | `execute`, `attempt`, `persist_value` | A crash after the object is written but before commit | Nothing |
-| `src/make.jl`, `src/branching.jl` | `commit!`, `record_failure!`, `commit_branch!`, `finish_branching!` | A crash between branch records and the parent record | Nothing |
-| `src/store.jl` | `atomic_write`, `write_object`, `write_meta`, `find_object` | A crash between writing a new-format object and removing the old one | Nothing |
-| `src/outdated.jl` | `outdated_reason`, `stored_value_hash` | What the next run decides after any of the above | Follows from the store state |
+| File | Functions | What a test needs to control | What controlled it at `5bc8f49` | What controls it in tests now |
+| --- | --- | --- | --- | --- |
+| `src/scheduler.jl` | `ReadyQueue`, `finish!`, `push_ready!` | Order in which dependencies finish | Job timing | `ScriptedExecutor`'s choices |
+| `src/dispatch.jl` | `run_jobs!`, `settle_ready!`, `plan_ready!`, `dispatch!`, `handle_result!`, `abandon!` | Completion order, failures, an interrupt at any step | Timing; `sleep` in tests | Choices, `interrupt_at`; `SCHEDULER_STEP` watches |
+| `src/executors.jl`, `src/slots.jl` | `TaskExecutor`, `DistributedExecutor`, `SlotPool`, `take_result!` | Which job finishes next; which worker gets a job | `Channel` order, `Threads.@spawn` | Choices; the pool is tested directly |
+| `ext/TargetsDistributedExt.jl` | `distributed_submit!` | A worker dying at any moment | Real processes; hard to stage | `kill_at`, `victim`, `silent` (the core policy); `spec/repro/` (the extension) |
+| `src/jobs.jl` | `execute`, `attempt`, `persist_value` | A crash after the object is written but before commit | Nothing | `:object_written` |
+| `src/make.jl`, `src/branching.jl` | `commit!`, `record_failure!`, `commit_branch!`, `finish_branching!` | A crash between branch records and the parent record | Nothing | `:before_record`, `:before_parent_record` |
+| `src/store.jl` | `atomic_write`, `write_object`, `write_meta`, `find_object` | A crash between writing a new-format object and removing the old one | Nothing | `:formats_pending` |
+| `src/outdated.jl` | `outdated_reason`, `stored_value_hash` | What the next run decides after any of the above | Follows from the store state | Follows from the store state |
 
-Slot accounting is currently kept twice: `run_jobs!` tracks `state.used` over all workers, and `DistributedExecutor` tracks `e.used` per worker. The two can disagree, which is how suspected bug 1 arises. The refactor merges them into one place.
+Slot accounting used to be kept twice: `run_jobs!` tracked `state.used` over all workers, and `DistributedExecutor` tracked `e.used` per worker. The two could disagree, which is how bug 1 arose. The refactor merged them into one place (R1).
 
 ## Code where the order doesn't matter
 
@@ -69,120 +85,50 @@ Most of the package, by line count, is deterministic. Given the same inputs it d
 
 Incremental-build correctness ("after any edits, the store matches a fresh build") is the core property of a build system. It still belongs on the Julia side: a differential property test exercises the real hashing, which a TLA+ model would have to abstract away. The staleness *decision* is out of scope, but what it decides after a crash is in scope, as part of the crash-consistency property.
 
-## Refactor: make job handling controllable from tests
+## Refactor: job handling controllable from tests
 
-Five changes, smallest first. The first needs no changes to `src/`, because `tar_make(; executor)` already accepts any `Executor`. The others move decisions now made in the extension or spread across two places into the core, where a test can drive them. With the defaults, production behaviour is unchanged except for the fixes.
+Five changes, smallest first. R0 lives in a test module; the others moved decisions made in the extension, or spread across two places, into the core, where a test can drive them. With the defaults, production behaviour is unchanged except for the fixes.
 
-### R0. `ScriptedExecutor` (test module only)
+### R0. `ScriptedExecutor` (`Schedules` test module, `src/testing.jl`)
 
-It runs each job when it is submitted, in the calling task, and returns results in an order the test picks. A deadlock (the scheduler waiting with nothing running) becomes an exception instead of a hang.
+It runs each job when it is submitted, in the calling task, and hands results back in an order the test picks (`choose(n)` returns an index into the `n` finished jobs). A deadlock (the scheduler waiting with nothing running) throws `Stuck` instead of hanging, and overfilling a place is an error. Its options:
 
-```julia
-@testmodule Schedules begin
-    using Targets
-    using Targets: Executor, Job, JobResult, execute_granted
-    export ScriptedExecutor, Stuck, chooser
+- `per_worker`: slots, shared in this process (`workers = 0`, like `jobs = per_worker`) or on each of `workers` workers.
+- `kill_at`, `victim`: at that take, the worker dies. Jobs still running on it come back as `WorkerLost` and are listed in `lost`. Jobs later sent to it are listed in `sent_to_dead`, unless the death is `silent`: then `lost_workers` doesn't report it, and a job sent there comes back as `WorkerLost` without having started.
+- `interrupt_at`: that take raises an interrupt, as does the take after a fault point inside a job sets `crashed`. Results taken afterwards, as `abandon!` drains the running jobs, are listed in `drained`.
 
-    "The scheduler waited for a result while nothing was running: a deadlock."
-    struct Stuck <: Exception end
+`chooser(choices)` replays a vector Supposition draws, then always takes the first job. Such a vector shrinks well: Supposition shortens it and lowers its entries, so a failing schedule shrinks towards "first job first". `explore_schedules(f)` enumerates every sequence of choices instead (see "Exhaustive small schedules").
 
-    mutable struct ScriptedExecutor <: Executor
-        const slots::Int
-        const choose::Function                 # n -> index in 1:n of the job that finishes next
-        const interrupt_at::Int                # raise an interrupt on this take (0 = never)
-        const done::Vector{Tuple{JobResult, Int}}
-        takes::Int
-        in_use::Int
-        crashed::Bool                          # set by a fault point inside a job (R4)
-    end
-    ScriptedExecutor(slots, choose; interrupt_at = 0) =
-        ScriptedExecutor(slots, choose, interrupt_at, Tuple{JobResult, Int}[], 0, 0, false)
+### R1. One `SlotPool` owns slot accounting (`src/slots.jl`)
 
-    Targets.capacity(e::ScriptedExecutor) = e.slots
-
-    function Targets.submit!(e::ScriptedExecutor, job::Job, slots::Int)
-        before = e.in_use
-        e.in_use += slots
-        before == 0 || e.in_use <= e.slots ||
-            error("scheduler overfilled its slots: $(e.in_use) > $(e.slots)")
-        push!(e.done, (execute_granted(job, slots), slots))
-        return nothing
-    end
-
-    function Targets.take_result!(e::ScriptedExecutor)
-        isempty(e.done) && throw(Stuck())
-        e.takes += 1
-        if e.crashed || e.takes == e.interrupt_at
-            e.crashed = false                  # interrupt once; abandon!'s takes then drain normally
-            throw(InterruptException())
-        end
-        r, slots = popat!(e.done, e.choose(length(e.done)))
-        e.in_use -= slots
-        return r
-    end
-
-    "Replay `choices` drawn by Supposition, then always take the first job."
-    chooser(choices) = (c = copy(choices); n -> isempty(c) ? 1 : mod1(popfirst!(c), n))
-end
-```
-
-A drawn vector of integers shrinks well: Supposition shortens it and lowers its entries, so a failing schedule shrinks towards "first job first". The interrupt is raised once. `abandon!` then calls `take_result!` once per running job, and those calls drain `done` without committing anything, as a real Ctrl-C does.
-
-### R1. One `SlotPool` owns slot accounting
-
-Replace `state.used` in `run_jobs!`, and `used`/`assigned` in `DistributedExecutor`, with one object the scheduler task owns. The executor only moves jobs and results.
+`state.used` in `run_jobs!`, and `used`/`assigned` in `DistributedExecutor`, are gone. The scheduler task owns one pool, `slot_pool(executor)`; the executor only moves jobs and results, and `submit!(executor, job, slots, place)` tells it where.
 
 ```julia
 abstract type SlotPool end
-# fits(pool, slots)::Bool             can a job needing `slots` start now?
-# acquire!(pool, key, slots)::Int     reserve; returns the place (worker pid, or 0 = this process)
-# release!(pool, key)                 give the job's slots back
-# lose!(pool, place)::Vector{String}  a worker died: stop offering it; returns keys held there
-# live(pool)::Bool                    is there anywhere left to run?
-
-mutable struct SharedSlots <: SlotPool      # TaskExecutor: today's rule
-    const capacity::Int
-    const held::Dict{String, Int}
-    used::Int
-end
-fits(p::SharedSlots, s) = p.used == 0 || p.used + s <= p.capacity
-
-struct WorkerSlots <: SlotPool             # DistributedExecutor
-    per_worker::Int
-    used::Dict{Int, Int}                   # live workers only
-    held::Dict{String, Tuple{Int, Int}}    # key => (pid, slots charged)
-end
-granted(p::WorkerSlots, s) = min(s, p.per_worker)
-fits(p::WorkerSlots, s) = any(u -> p.per_worker - u >= granted(p, s), values(p.used))
+# fits(pool, slots)::Bool           can a job needing `slots` start now?
+# acquire!(pool, key, slots)        reserve; returns (; place, slots) (worker pid or 0; slots granted there)
+# release!(pool, key)               give the job's slots back
+# lose!(pool, place)                a worker died: stop offering it, and drop its slots
+# live(pool)::Bool                  is there anywhere left to run?
 ```
 
-`dispatch!` calls `fits`, then `acquire!`, then `submit!(executor, job, slots, place)`. The result path calls `release!`. `WorkerSlots` charges `granted` (what the worker really runs), picks only among live workers with room, and keeps today's "anything fits when nothing runs" rule implicitly: an idle live worker always has room for `min(s, per_worker)`. If `live(pool)` is false, `run_jobs!` fails the build with "no workers left" instead of waiting.
+`SharedSlots(capacity)` keeps the task executor's rule: a job fits when its slots are free, or when nothing runs. `WorkerSlots(pids, per_worker)` grants a job `min(slots, per_worker)` and places it on the live worker with the most free slots among those with room for that. It also counts the build's slots as a whole with a `SharedSlots`, so a `slots = :all` job still waits for every worker, then runs alone; an idle live worker always has room, so something can always start. A lost worker's slots leave the build (decided below). `dispatch!` calls `fits`, `acquire!` and `submit!`; the result path calls `release!`. If `live(pool)` is false with jobs pending, the build stops with `NoWorkersLeft`.
 
 ### R2. Worker loss decided in the core
 
-Today `distributed_submit!` turns every error, including a dead worker, into an ordinary target failure. Instead, the extension reports `WorkerLost(pid)` when `remotecall_fetch` raises `ProcessExitedException`. `handle_result!` then calls `lose!(pool, pid)` and applies one policy: fail the job, or requeue it once at the head of `pending`. The policy lives in `src/`, so a scripted multi-worker executor can inject `WorkerLost` at any step without starting a process.
+The extension reports `WorkerLost(pid, started)` when `remotecall_fetch` raises `ProcessExitedException`. On a worker, each job first acknowledges its arrival through a `RemoteChannel`, so `started` says whether it got there. The core applies one policy:
 
-### R3. Scheduler step hook
+- `lose!(pool, pid)`, so no further job goes there. `lost_workers(executor)` (the extension: workers no longer in `procs()`) is also checked before each dispatch, so a death Distributed has noticed is acted on before a job is lost to it.
+- A job that had started fails ("worker N died while running this job"). Retrying it is not worth it: a job that kills its worker would kill the next one.
+- A job that had not started is put back at the head of `pending` and runs on another worker. Each such loss also removes a worker, so this can't cycle.
 
-```julia
-"Called at each turn of the scheduler loop with a snapshot (tests only)."
-const SCHEDULER_STEP = ScopedValue{Union{Nothing, Function}}(nothing)
+### R3. Scheduler step hook (`src/dispatch.jl`)
 
-# first line inside `while true` in run_jobs!:
-hook = SCHEDULER_STEP[]
-hook === nothing || hook((; running = state.running[], pending = length(state.pending),
-                            ready = length(queue.ready), failed = failure[] !== nothing))
-```
+`SCHEDULER_STEP`, a `ScopedValue` that tests set, is called with a snapshot `(; running, pending, ready, failed, finished)` at the start of each turn of the loop in `run_jobs!`, and once more (`finished = true`) when it ends. The schedule properties count turns and throw past 10 × jobs + 10, so a livelock fails instead of hanging, and require that the loop ends with nothing running and, unless it failed, nothing pending or ready.
 
-Tests count turns and fail past a bound (livelock, e.g. more than 10 × jobs + 10 turns). They also check snapshot invariants, such as "nothing running and nothing pending means nothing ready" at exit.
+### R4. Fault points for crash consistency (`src/store.jl`)
 
-### R4. Fault points for crash consistency
-
-```julia
-"Names a point where a test may inject a crash (no-op unless a test sets FAULT)."
-const FAULT = ScopedValue{Union{Nothing, Function}}(nothing)
-fault_point(name::Symbol, key) = (f = FAULT[]; f === nothing || f(name, key); nothing)
-```
+`fault_point(point, key)` calls the function in the `FAULT` scoped value, if a test set one; otherwise it costs one read.
 
 | Point | Where | Runs in |
 | --- | --- | --- |
@@ -191,87 +137,41 @@ fault_point(name::Symbol, key) = (f = FAULT[]; f === nothing || f(name, key); no
 | `:before_record` | `commit!` and `commit_branch!`, before `write_meta` | Scheduler |
 | `:before_parent_record` | `finish_branching!`, before the parent's `write_meta` | Scheduler |
 
-Job code can't raise an interrupt: `execute_granted` catches everything, including `InterruptException`. So at a job point, the test's `FAULT` function sets the executor's `crashed` flag and throws, which ends the job early. The next `take_result!` then raises the interrupt in the scheduler task. At a scheduler point it throws `InterruptException` directly. Either way, the store is left exactly as a real crash at that point would leave it.
+A spawned job can't raise an interrupt: `execute_granted` returns everything it throws as the job's result, so that the job always reports back. So at a job point, the test's `FAULT` function sets the scripted executor's `crashed` flag and throws, which ends the job early, and the next `take_result!` raises the interrupt in the scheduler task. At a scheduler point it throws `InterruptException` directly. Either way, the store is left exactly as a real crash at that point would leave it. (A job run inline, in the scheduler task, does rethrow an interrupt: that is bug 4's fix.)
 
 ## Property tests
 
-Six properties, all in the existing `@testitem` and `Properties` style. Most reuse the reference `model(spec)` from "builds respect dependencies, slots and failures at any jobs", which already works out each target's expected outcome and value from the pipeline alone.
+Six properties in the `@testitem` and `Properties` style, tagged `:verification` (`just properties`), plus the exhaustive schedules. Each was checked by mutation: reverting its fix, or breaking the code it guards, makes it fail with a shrunk counterexample.
 
-| Property | Draws | Fails when | Needs |
+| Property | Test item (file) | Draws | Fails when |
 | --- | --- | --- | --- |
-| **Schedules** | Pipeline, `jobs`, `keep_going`, a choice vector | Outcomes, values or summary differ from `model(spec)`; the executor reports overfilled slots; `Stuck` is raised (deadlock) | R0 |
-| **No livelock** | Same | The scheduler takes more than 10 × jobs + 10 turns | R0, R3 |
-| **Interrupts** | Same, plus `interrupt_at` | After the interrupt and one clean `tar_make`, any value differs from `model(spec)`, or an event shows a target committed after the interrupt | R0 |
-| **Slot pool** | Random sequences of `acquire!`, `release!`, `lose!` on a `WorkerSlots` | A worker holds more than `per_worker`; a job is placed on a lost worker; `fits` is true but `acquire!` finds no room | R1 |
-| **Worker loss** | Pipeline, workers, slots per worker, the step and worker that dies | Jobs failed by `WorkerLost` were not on that worker; with requeue on, outcomes differ from `model(spec)` | R1, R2 |
-| **Crash consistency** | Pipeline with one nondeterministic target, `force`, a fault point and which occurrence fires | After one clean `tar_make`: a record's `value_hash` differs from `hash_file` of its object; a consumer's value differs from what its upstream's stored value gives; temporary files remain | R0, R4 |
+| **Schedules** | "builds respect dependencies, slots and failures at any jobs" (`dispatch.jl`) | Pipeline, `jobs`, `keep_going`, `:tasks` or `:scripted`, a choice vector | Outcomes, values or summary differ from `model(spec)`; the scripted executor reports overfilled slots; `Stuck` (deadlock) |
+| **No livelock** | Same item, through `SCHEDULER_STEP` | Same | More than 10 × jobs + 10 turns, or the loop ends with work left and no failure |
+| **Interrupts** | Same item, second check | Pipeline, `jobs`, a choice vector, `interrupt_at` | A result taken after the interrupt is committed; after one clean `tar_make`, an outcome or value differs from `model(spec)` |
+| **Slot pool** | "the slot pool never overfills a worker or uses a lost one" (`slots.jl`) | Sequences of `acquire!`, `release!`, `lose!` on a `WorkerSlots` | A worker holds more than `per_worker`; a job goes to a lost worker or is granted the wrong slots; a job is admitted beyond the live capacity while others run; with nothing running, something doesn't fit |
+| **Worker loss** | "a lost worker fails only the jobs that were on it" (`dispatch.jl`) | Pipeline, workers, slots per worker, the take and worker that dies, whether silently | A job is sent to a known-dead worker; the failed jobs aren't exactly those running on it; the build stops while a worker is left; built values differ from the model |
+| **Crash consistency** | "a build interrupted between object and record is repaired by the next" (`outdated.jl`) | Pipeline with noisy targets, optionally a noisy branching target, `force`, the formats of the two builds, a fault point and which occurrence fires | Right after the interrupt, a key with two object files doesn't read the one its record describes; after one clean `tar_make`, a record's `value_hash` differs from its object's hash, a key has two object files, a consumer disagrees with its upstream's stored value, or a temporary file remains; or some fault point never fired |
+| **Exhaustive schedules** | "every schedule of a small pipeline builds the same store" (`dispatch.jl`) | — (enumerated) | Some schedule builds a different store than a one-job build |
 
-**Schedules.** Extend the existing property instead of writing a new one. Draw `executor = Data.SampledFrom([:tasks, :scripted])` and `choices = Data.Vectors(Data.Integers(1, 8); max_size = 40)`, and pass `ScriptedExecutor(jobs, chooser(choices))` when scripted. The checks on outcomes, values and the summary stay as they are. Its `ran_well` slot check reads the `LOG` of entries and exits, which is trivially satisfied when jobs run at submission, so under the scripted executor the slot check is the executor's own error instead.
+**Schedules** extends the existing property rather than adding one. Its `ran_well` slot check reads the log of entries and exits, which is trivially satisfied when jobs run at submission, so under the scripted executor the slot check is the executor's own error instead.
 
-**Crash consistency.** A nondeterministic value is what exposes suspected bug 3. Targets seeds every target, so `rand` won't do; read the clock instead:
+**Crash consistency** needs a value that changes between builds, which is what exposed bug 3. Targets seeds every target, so `rand` won't do; the targets read the clock (`noisy() = Int(time_ns() % 1_000_003)`). Not a global counter: code discovery may hash globals a target reaches, which would make the target outdated on every run and hide the bug.
 
-```julia
-# A different value on every build, like a threaded floating-point reduction. The clock,
-# not a global counter: code discovery may hash globals a target reaches, which would
-# make the target outdated on every run and hide the bug.
-noisy() = Int(time_ns() % 1_000_003)
+**Exhaustive small schedules.** `explore_schedules(f; limit)` calls `f(choose)` once for every sequence of choices, depth first, which gives TLA+-style exhaustiveness on the real code: the scripted executor makes each run deterministic given its choices. The test item explores four pipelines (a diamond, a `slots = :all` target between independent ones, two `:main` targets next to two spawned ones, three branches), each with two shared slots and with two 1-slot workers.
 
-function store_consistent(store, names)
-    s = open_store(store)
-    for n in names
-        r = read_meta(s, n)
-        path = find_object(s, n)
-        (r === nothing || path === nothing) && continue
-        r.value_hash == hash_file(path) || return false
-    end
-    return isempty(filter(contains(".tmp-"), readdir(joinpath(store, "objects"))))
-end
-```
+The scheduler's test items are tagged `:concurrency` or `:verification`. Setting `TARGETS_TEST_TAGS` (comma-separated tags) in `test/runtests.jl` runs only those, and the CI job "Concurrency tests" runs them under one thread and four; `just concurrency [threads]` does the same locally.
 
-The property: build once, then build again with the drawn `force` and the drawn fault firing (the build throws `InterruptException`), then build once cleanly. Finally require `store_consistent` and that each consumer equals its function applied to `tar_read` of its upstream. Before the fix in phase 4, this should fail with a shrunk example of the form: noisy target, `force = true`, fault `:object_written`.
+## Quick everystate check
 
-**Exhaustive small schedules.** For pipelines of 3–4 targets, enumerate every schedule instead of sampling. This gives TLA+-style exhaustiveness on the real code:
+Two specs, one for each suspected bug class: `WorkerPool.tla` for slot accounting and worker loss, `StoreCommit.tla` for the commit protocol. Each has a `Fixed` switch, so the same spec also checks the proposed fix. Nothing goes into CI. The files are in `spec/`, and are listed below as they are there.
 
-```julia
-"Call `f(choose)` once for every sequence of choices `choose(n)` can make."
-function explore_schedules(f; limit = 50_000)
-    todo = [Int[]]                         # choice prefixes not yet tried
-    runs = 0
-    while !isempty(todo) && runs < limit
-        prefix = pop!(todo)
-        taken = Int[]
-        choose = function (n)
-            k = length(taken) + 1
-            if k > length(prefix)              # a new decision: try 1 now, queue 2:n
-                foreach(i -> push!(todo, [taken; i]), 2:n)
-                push!(taken, 1)
-            else
-                push!(taken, prefix[k])
-            end
-            return last(taken)
-        end
-        f(choose)
-        runs += 1
-    end
-    return runs                            # == limit means not everything was explored
-end
-```
-
-Use it with `f = choose -> check(tar_make(p; executor = ScriptedExecutor(2, choose), …))` on a fixed set of small pipelines: a diamond, a chain with one `slots = :all` target, two `:main` targets, and a branching target with 3 branches. This works because the scripted executor makes each run deterministic given its choices.
-
-Run all of these with `julia -t 1` and `-t 4`, as `plan.md` already asks for concurrency tests.
-
-## Quick everystate check now
-
-Two specs are worth running today, one for each suspected bug class: `WorkerPool.tla` for slot accounting and worker loss, `StoreCommit.tla` for the commit protocol. Each has a `Fixed` switch, so the same spec also checks the proposed fix. Expect about an afternoon including setup. Nothing goes into CI; keep the files in a `spec/` folder or a gist.
-
-**These specs have not been run yet.** I couldn't build everystate in my environment, so they are written to the TLC dialect but unchecked. If everystate reports a parse error, the message names the line, and it's likely an alignment slip in a `/\` list.
+The specs were run with everystate 0.4.4 on Nov 30, 2026, and parsed as written. Every config gave the expected result, with the shortest traces predicted below. They model the design at `5bc8f49` and its proposed fix, not today's code: the fix as built goes further in places (it requeues jobs that never reached a dead worker, and shrinks the build's capacity), which the specs don't model.
 
 ### Setup
 
 ```bash
 npm install -g everystate        # or: cargo install everystate / brew install mattzcarey/tap/everystate
-mkdir spec && cd spec            # save the files below here
+just tla                         # runs every config in spec/, from anywhere in the repo
 ```
 
 ### `WorkerPool.tla`
@@ -410,7 +310,7 @@ MCNeed == <<1, 1, 2>>
 =============================================================================
 ```
 
-Two configs to write out in full. `slots_fixed.cfg` and `crash_fixed.cfg` are copies of these with `Fixed = TRUE`.
+Two configs in full. `slots_fixed.cfg` and `crash_fixed.cfg` are copies of these with `Fixed = TRUE`.
 
 ```text
 \* slots_today.cfg
@@ -438,7 +338,7 @@ INVARIANTS
     CrashFailsOnlyItsJobs
 ```
 
-If your everystate version rejects `Need <- MCNeed`, define `Need == <<1, 1, 2>>` in `WorkerPool.tla` instead and drop `Need` from `CONSTANTS`.
+everystate 0.4.4 accepts `Need <- MCNeed`. If another version rejects it, define `Need == <<1, 1, 2>>` in `WorkerPool.tla` instead and drop `Need` from `CONSTANTS`.
 
 ### `StoreCommit.tla`
 
@@ -592,14 +492,7 @@ INVARIANT StoreConsistent
 
 ### Run and read the results
 
-```bash
-for c in slots_today slots_fixed crash_today crash_fixed; do
-  everystate -config $c.cfg MCWorkerPool.tla; echo "$c exit $?"
-done
-for c in store_det store_nondet store_fixed; do
-  everystate -config $c.cfg StoreCommit.tla; echo "$c exit $?"
-done
-```
+`just tla` runs every config (or `just tla slots_today crash_fixed` the ones named) from `spec/`, against `MCWorkerPool.tla` or, for the `store_*` configs, `StoreCommit.tla`, and prints each exit code. The results on Nov 30, 2026 were exactly as expected:
 
 | Config | Expected | Shortest trace if it fails | If the result differs |
 | --- | --- | --- | --- |
@@ -611,33 +504,33 @@ done
 | `store_nondet` | `StoreConsistent` fails | Run 1 builds U = 1 and D; run 2 is forced, writes U = 2, then is interrupted; run 3 finds U's old record current, so tar\_read(U) = 2 but D was built from 1 | My reading of `outdated_reason` is wrong; no bug |
 | `store_fixed` | Passes | — | The trace shows what the object signature check misses |
 
-The model checker exits non-zero when a property fails and prints the trace as a numbered list of states. Read only the variables that change from one state to the next.
+The model checker exits 12 when an invariant fails and prints the trace as a numbered list of states. Read only the variables that change from one state to the next.
 
 ### Confirming a failure in Julia
 
-Each expected failure has a short Julia reproduction, so you don't need to trust the spec. Two need no refactor:
+Each expected failure has a short Julia reproduction in `spec/repro/`, so you don't need to trust the spec. `just repro` runs them (or `just repro slots` the ones named); each exits 1 while its bug reproduces and 0 once it doesn't, so it doubles as a regression check. All three reproduced before the fixes and none does now.
 
-- **Store.** Build a pipeline with `U = noisy()` and `D = U + 1`. Then `write_object(open_store(store), :U, 999)`, which leaves the store as an interrupt after U's object write would. Run `tar_make` again. If U and D are reported up to date while `tar_read(:U) == 999` and `tar_read(:D) != 1000`, bug 3 is confirmed.
-- **Dead worker.** `addprocs(2)`, `DistributedExecutor(pids)`, `keep_going = true`, one target `() -> exit()` and six independent short targets. Count failures whose message mentions `ProcessExitedException`: more than one confirms bug 2.
+- **Store** (`store_commit.jl`). Builds `U = noisy()` and `D = U + 1`, then `write_object(open_store(store), :U, 999)`, which leaves the store as an interrupt after U's object write would, and builds again. Before the fix, U and D were reported up to date with `tar_read(:U) == 999` and `tar_read(:D)` from the earlier U.
+- **Dead worker** (`dead_worker.jl`). Two workers, `keep_going = true`, one target `() -> exit()` and six independent targets. Before the fix, four of the six failed with `ProcessExitedException`; now only `crash` fails.
+- **Slots** (`slots.jl`). Two workers with two slots each, and jobs of 1, 1 and 2 slots that wait at a gate until all three have started (or 10 s pass), returning `(myid(), tar_slots())`. Before the fix all three met, with the 2-slot job on a worker already running one; now the 2-slot job waits for a worker with room, so the run takes about 10 s.
 
-The slots trace needs two workers holding jobs at the same time, so reproduce it with targets that block on a file in the shared store directory until all three have started, and log `(myid(), tar_slots())` on entry.
+Killing a worker makes Distributed print an `EOFError` trace from its message loop; it is harmless.
 
 ## Implementation phases
 
-Six phases, each one mergeable on its own. Each fix starts with a failing test. The sizes are rough.
+All done, each fix with a test that fails without it. The revisions, oldest first (titles, as change ids can change):
 
-1. **Quick everystate check (half a day to a day).** Run the seven configs above. For each expected failure, run its Julia reproduction. Open an issue per confirmed bug, with the trace attached.
-2. **Scripted schedules (1–2 days).** Add the `Schedules` test module (R0) and the step hook (R3; about 10 lines in `run_jobs!`). Extend the existing schedule property with the scripted executor, and add the no-livelock and interrupt properties. No behaviour changes in `src/`.
-3. **Slot pool (about 2 days).** Introduce `SlotPool`, `SharedSlots` and `WorkerSlots` (R1), and route `dispatch!` and the result path through them. Remove `state.used`, `e.used` and `e.assigned`. Add the slot-pool property. This fixes bug 1.
-4. **Worker loss (1–2 days).** Add `WorkerLost` and the core policy (R2), and decide between failing and requeuing once. If that choice isn't obvious, extend `WorkerPool.tla` with a `Requeue` constant and compare the two before coding it, which is the design-tool use of TLA+. Add the worker-loss property. This fixes bug 2.
-5. **Crash consistency (2–3 days).**
-   - Add the fault points (R4) and the crash-consistency property. It should fail first.
-   - Add an `object_signature` field to `Record` (size and mtime of the object file, as `file_signatures` already records for file targets). `outdated_reason` returns a new reason, `:object_changed`, when it differs. An empty signature on an old record means "accept", so existing stores don't rebuild, and `Record(d)` already ignores missing fields, so no store-format bump is needed.
-   - Make `find_object` prefer the file whose extension matches the recorded format, which covers the moment in `write_object` when two object files exist.
-   - This fixes bug 3. The alternative, hashing the object on every check, is exact but makes every no-op run read every object.
-6. **Exhaustive small schedules (half a day).** Add `explore_schedules` with the four fixed pipelines as one test item, with a `limit` that keeps it under a minute. Run the concurrency test items under `julia -t 1` and `-t 4` in CI.
-
-After phase 6, update the parallel-builds guide to state the guarantees the tests now check, e.g. "an interrupted build never leaves a record that disagrees with its object" and "a lost worker fails only the jobs that were on it".
+1. **Quick everystate check.** All seven configs gave the expected results; each failure reproduced in Julia. Revisions "spec: reproduce the three suspected bugs in Julia" and "spec: format the reproductions with fatou". *Left to do: open an issue per confirmed bug, with its trace attached.*
+2. **Slot pool, worker loss, crash consistency (phases 3–5, first pass).** Revision "scheduler: fix worker slots, worker loss and stale object records": `SlotPool`, `SharedSlots` and `WorkerSlots` (R1) replace `state.used`, `e.used` and `e.assigned`; `WorkerLost` and the fail policy (R2); fault points `:object_written` and `:before_record` (R4); `object_signature` on `Record` and the `:object_changed` reason; the first `ScriptedExecutor` (R0); the slot-pool, worker-loss and crash-consistency properties. Fixes bugs 1–3.
+   - `object_signature` holds size, modification time and inode: every write replaces the file, so a new inode shows a rewrite even within the clock's resolution. A changed signature alone doesn't mean `:object_changed` (copying a store changes it): the object's hash must also differ from the recorded value hash. An empty signature on an old record means "accept", and `Record(d)` ignores missing fields, so no store-format bump was needed. Hashing the object on every check instead would be exact, but would make every no-op run read every object.
+3. **Inline interrupts (bug 4).** Revision "dispatch: let an interrupt in an inline job stop the build".
+4. **Scripted schedules (phase 2).** Revision "dispatch: scripted schedules, livelock and interrupt properties": the step hook (R3), the scripted executor in the schedule property, and the no-livelock and interrupt properties. No behaviour change in `src/`.
+5. **Jobs that never reached a dead worker.** Revision "dispatch: run a job elsewhere if its worker died before it started": `WorkerLost(pid, started)`, the acknowledgement on the worker, the requeue, and silent deaths in the scripted executor and the worker-loss property.
+6. **Capacity after a worker dies.** Revision "slots: shrink the build's capacity when a worker is lost".
+7. **Two object files (bug 5) and branching commits.** Revision "store: read the recorded object while two formats coexist": `find_object` prefers the recorded format's file, and the fault points `:formats_pending` and `:before_parent_record`. The crash-consistency property now also changes formats and has a branching target. The parent-record point found no bug: the next build rewrites the parent's record from its branches' records.
+8. **Copied stores.** Revision "outdated: keep an object's new signature once its hash is verified": a build rewrites a record whose object has a new signature but the same contents, so a copied store is hashed once, not on every build.
+9. **Exhaustive small schedules (phase 6).** Revision "tests: explore every schedule of small pipelines, on 1 and 4 threads": `explore_schedules`, the four pipelines, tags, and the CI job.
+10. **Documentation.** This document, and the guarantees in the parallel-builds guide.
 
 ## Risks and open questions
 
@@ -647,12 +540,12 @@ The main risk now is a scripted executor that doesn't behave like the real ones,
 | --- | --- | --- |
 | Scripted executor differs from real ones | It runs jobs at submission, in the calling task, so races inside job code aren't exercised | Keep `TaskExecutor` runs in the same property; `check_mutation` covers shared inputs |
 | Fault hooks left in production | A `ScopedValue` read on each commit | Negligible next to file I/O; default `nothing` |
-| Specs unchecked | The quick-check specs may need small syntax fixes | Parse errors name the line; the Julia reproductions don't depend on the specs |
+| Specs drift | The specs model the design at `5bc8f49` and its first fix, not later changes (requeue, shrinking capacity) | They are design tools, not tests: extend one only to settle a new design question |
 | Shared filesystems | Tests use local temp dirs, where rename is atomic and visible at once; NFS or Lustre scratch may not be | If Slurm builds matter, add a visibility delay to `StoreCommit.tla` as a one-off design check |
 
-**Decisions to make:**
+**Decisions:**
 
-- [ ] Fail or requeue a job lost to a worker crash. Today `retries` runs inside `execute` on the worker, so a crash is never retried.
-- [ ] Whether capacity shrinks when a worker dies (`jobs` is fixed when `run_jobs!` starts). With `WorkerSlots`, it shrinks automatically.
-- [ ] Whether two `tar_make` processes may share one store. Nothing prevents it today. If yes, add a lock file, and settle its stale-lock rule with a short TLA+ spec first.
-- [ ] Whether `tar_slots()` reports the slots a job was charged or the slots it was granted on its worker. Today a 3-slot job on a 2-slot worker is charged 3 and granted 2; R1 charges what is granted.
+- [x] Fail or requeue a job lost to a worker crash. **Fail, if it had started; requeue, if it had not.** A job that kills its worker would kill the next one too, and `retries` runs inside `execute` on the worker, so a crash is never retried. A job that never reached its worker is safe to run elsewhere.
+- [x] Whether capacity shrinks when a worker dies. **Yes.** Each worker's slots leave with it, and the build-wide count drops by `slots_per_worker`; a job needing more than what is left runs alone, as a job larger than the build always has.
+- [ ] Whether two `tar_make` processes may share one store. Nothing prevents it. If yes, add a lock file, and settle its stale-lock rule with a short TLA+ spec first. **Still open.**
+- [x] Whether `tar_slots()` reports the slots a job was charged or the slots it was granted on its worker. **Granted**, as it already did: a 3-slot job on 2-slot workers is charged 3 in the build-wide count and granted 2 on its worker, and `tar_slots()` returns 2.

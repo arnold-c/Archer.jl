@@ -249,6 +249,27 @@ the start-up check names the targets whose code differs. For Slurm clusters, see
 - `fresh = true` cannot be combined with `executor`: workers attach to the session that
   started them, not to the new process a fresh build runs in.
 
+## What a parallel build guarantees
+
+The order in which jobs finish, workers die and interrupts land is up to the operating
+system and the network. Targets' test suite makes that order an input: it checks the real
+scheduler under orders it draws at random, and under every order for small pipelines, on
+one thread and on four. Whatever the order:
+
+- **The store is the same.** Every target whose function always returns the same value ends
+  with the value a one-job build gives it, and a target starts only after its dependencies
+  have finished.
+- **Slots are respected.** The jobs running at once never need more than the build's
+  slots (except one job alone, which may need more), and a worker never runs more than
+  `slots_per_worker`.
+- **A lost worker fails only the jobs that were on it.** Jobs that had not started there run
+  on another worker, and the build stops only when no worker is left.
+- **An interrupt records nothing after it.** One more build then gives every target the
+  value it would have had without the interrupt, and never accepts a record that disagrees
+  with its stored value.
+- **The build ends.** It neither waits for a job that cannot start nor loops without
+  progress.
+
 ## Summary
 
 | | `jobs = n` (tasks) | `DistributedExecutor` (workers) |
