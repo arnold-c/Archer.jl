@@ -24,7 +24,7 @@ its slots are free, or when nothing is running, so that a job larger than the
 build still runs, alone.
 """
 mutable struct SharedSlots <: SlotPool
-    const capacity::Int
+    capacity::Int
     const held::Dict{String, Int}
     used::Int
 end
@@ -48,7 +48,8 @@ single worker, so it is granted at most `per_worker` slots, and it goes to the
 live worker with the most free slots among those with room for it (the first
 such worker on a tie). The build's slots are also counted as a whole, as with
 [`SharedSlots`](@ref), so a job that needs every slot (`slots = :all`) still
-waits for every worker to finish its jobs, then runs alone.
+waits for every worker to finish its jobs, then runs alone. A lost worker's
+slots leave the build: it then has `per_worker` slots per live worker.
 """
 struct WorkerSlots <: SlotPool
     build::SharedSlots
@@ -94,8 +95,10 @@ function release!(p::WorkerSlots, key::String)
     return nothing
 end
 function lose!(p::WorkerSlots, pid::Int)
+    pid in p.pids || return nothing
     filter!(!=(pid), p.pids)
     delete!(p.used, pid)
+    p.build.capacity -= p.per_worker
     return nothing
 end
 live(p::WorkerSlots) = !isempty(p.pids)
@@ -117,6 +120,13 @@ live(p::WorkerSlots) = !isempty(p.pids)
     @test acquire!(p, "d", 1).place == 3
     lose!(p, 3)
     @test !live(p) && !fits(p, 1)
+    # a lost worker's slots leave the build: a 2-slot job no longer fits
+    # next to a 1-slot one on what is left of three 1-slot workers
+    q = WorkerSlots(1:3, 1)
+    lose!(q, 3)
+    acquire!(q, "a", 1)
+    @test !fits(q, 2)
+    @test fits(q, 1)
 end
 
 @testitem "property: the slot pool never overfills a worker or uses a lost one" tags = [
@@ -140,19 +150,25 @@ end
         capacity = workers * per_worker
         p = WorkerSlots(1:workers, per_worker)
         grants = Dict{String, @NamedTuple{place::Int, slots::Int}}()
+        charged = Dict{String, Int}()
         lost = Set{Int}()
         for (k, o) in enumerate(ops)
             if o.kind === :acquire
                 slots = min(o.slots, capacity) # job_slots
                 fits(p, slots) || continue
+                # the build's slots, less a lost worker's, unless it runs alone
+                left = per_worker * (workers - length(lost))
+                isempty(charged) || sum(values(charged)) + slots <= left || return false
                 g = acquire!(p, "j$k", slots)
                 g.place in lost && return false
                 g.slots == min(slots, per_worker) || return false
                 grants["j$k"] = g
+                charged["j$k"] = slots
             elseif o.kind === :release && !isempty(grants)
                 key = sort!(collect(keys(grants)))[mod1(o.which, length(grants))]
                 release!(p, key)
                 delete!(grants, key)
+                delete!(charged, key)
             elseif o.kind === :lose
                 pid = mod1(o.which, workers)
                 lose!(p, pid)

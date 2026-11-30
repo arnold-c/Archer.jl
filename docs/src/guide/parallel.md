@@ -241,9 +241,9 @@ the start-up check names the targets whose code differs. For Slurm clusters, see
   targets; `check_mutation` does not check jobs that run on workers.
 - A crash (for example a segmentation fault in a C library) ends that worker rather than
   your session. The targets that were running on it fail ("worker N died while running
-  this job"), and the build sends no more jobs to it. A job sent to it just as it died,
-  before the job started, runs on another worker instead. If every worker has died, the
-  build stops.
+  this job"), the build sends no more jobs to it, and its slots leave the build. A job
+  sent to it just as it died, before the job started, runs on another worker instead. If
+  every worker has died, the build stops.
 - Warnings from targets are printed as `From worker N: ...`.
 - Quarto renders on workers never print their output.
 - `fresh = true` cannot be combined with `executor`: workers attach to the session that
