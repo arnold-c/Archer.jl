@@ -1,4 +1,5 @@
 tla_configs := "slots_today slots_fixed crash_today crash_fixed store_det store_nondet store_fixed"
+repros := "slots dead_worker store_commit"
 
 # Model-check the TLA+ specs in spec/ (all configs, or the ones named)
 tla *configs:
@@ -12,4 +13,13 @@ tla *configs:
       esac
       everystate -config "$c.cfg" "$module"
       echo "$c exit $?"
+    done
+
+# Reproduce the bugs the specs find, in Julia (all, or the ones named); exit 1 = reproduced
+repro *names:
+    #!/usr/bin/env bash
+    set -u
+    for r in {{ if names == "" { repros } else { names } }}; do
+      julia --project="{{ justfile_directory() }}" --startup-file=no "spec/repro/$r.jl"
+      echo "$r exit $?"
     done
