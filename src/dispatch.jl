@@ -51,11 +51,16 @@ end
 "`jobs` as given to `tar_make`, or the preference when it is `nothing` (only then is the preference read)."
 chosen_jobs(jobs) = jobs === nothing ? jobs_preference() : jobs
 
-"Run `job` with `slots` granted; never throws, so a spawned job always reports back."
-function execute_granted(job::Job, slots::Int)
+"""
+Run `job` with `slots` granted. A spawned job never throws, so it always
+reports back; a job run in the scheduler task (`inline`) rethrows an
+interrupt (Ctrl-C), which stops the build.
+"""
+function execute_granted(job::Job, slots::Int; inline::Bool = false)
     try
         return with(() -> execute(job), CURRENT_SLOTS => slots)
     catch e
+        inline && e isa InterruptException && rethrow()
         return JobResult(job, nothing, "", (;), 0.0, e, catch_backtrace())
     end
 end
@@ -170,7 +175,8 @@ function dispatch!(ctx::BuildContext, queue::ReadyQueue, state, failure; jobs, k
         log_start!(ctx, job)
         started = true
         if runs_inline(state.executor, job)
-            handle_result!(ctx, queue, execute_granted(job, slots), failure; keep_going)
+            r = execute_granted(job, slots; inline = true)
+            handle_result!(ctx, queue, r, failure; keep_going)
             return started # planning may have new work now
         end
         grant = acquire!(state.pool, job.key, slots)
@@ -640,6 +646,28 @@ end
         return all(i -> tar_read(name(i); store, on_outdated = :ignore) == v[i], built)
     end
     @test check_result(report).holds
+end
+
+@testitem "an interrupt in a job run in the scheduler task stops the build" begin
+    using Targets: open_store, read_meta
+    interrupted() = throw(InterruptException())
+    # with one slot every job runs in the scheduler task; with more, :main ones do
+    alone = tar_pipeline(target(:a, interrupted), target(:b, () -> 2))
+    main = tar_pipeline(target(:a, interrupted; deployment = :main), target(:b, () -> 2))
+    for (p, jobs) in ((alone, 1), (main, 2)), keep_going in (false, true)
+        mktempdir() do dir
+            store = joinpath(dir, "_targets")
+            @test_throws InterruptException tar_make(
+                p;
+                store,
+                root = dir,
+                io = devnull,
+                jobs,
+                keep_going,
+            )
+            @test read_meta(open_store(store), :a) === nothing # not recorded as a failure
+        end
+    end
 end
 
 @testitem "up-to-date targets are reported before the first job starts" begin

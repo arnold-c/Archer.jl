@@ -86,7 +86,8 @@ end
 
 Call the job's function with its arguments and seed, and write its object,
 retrying a failure up to the target's `retries` times. Every exception except
-`InterruptException` is returned inside the result.
+`InterruptException` is returned inside the result (see `execute_granted` for
+what an interrupt does).
 """
 function execute(job::Job)
     retried = String[]
