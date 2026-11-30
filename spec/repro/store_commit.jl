@@ -1,4 +1,4 @@
-# Bug 3: record and object out of step (StoreCommit.tla, store_nondet).
+# Bug 3: record and object out of step (StoreCommit.tla, store_before).
 #
 # Run 2 is forced: it writes U's new object, then is interrupted before U's
 # record is written. Writing the object by hand leaves the store in exactly that

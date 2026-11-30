@@ -4,11 +4,11 @@ Nov 30, 2026 · @CA · implemented the same day; this document now describes wha
 
 ## Status
 
-Every phase has landed. The three suspected bugs were confirmed by everystate and in Julia, and are fixed, along with two more found on the way. One decision is still open (two builds sharing a store, under "Risks and open questions"), and the issues for the confirmed bugs are not filed yet.
+Every phase has landed. The three suspected bugs were confirmed by everystate and in Julia, and are fixed, along with two more found on the way. A sixth, found while bringing the specs up to date, is open (below). One decision is still open (two builds sharing a store, under "Risks and open questions"), and the issues for the confirmed bugs are not filed yet.
 
 | Command | What it runs | Expected |
 | --- | --- | --- |
-| `just tla [configs...]` | The everystate configs in `spec/` | Exit 12 (invariant violated) for `slots_today`, `crash_today` and `store_nondet`; 0 for the rest |
+| `just tla [configs...]` | The everystate configs in `spec/` | Exit 12 (invariant violated) for the `*_before` configs, which model commit `5bc8f49`, and for `store_reads_fixed` until bug 6 is fixed; 0 for the other `*_fixed` ones, which model `src/` now |
 | `just repro [names...]` | One Julia script per bug in `spec/repro/` | Exit 0 for each ("not reproduced"); 1 means the bug is back |
 | `just properties` | The test items tagged `:verification` | All pass |
 | `just concurrency [threads]` | The test items tagged `:concurrency` or `:verification`, on `threads` threads (default 4) | All pass; CI runs them on 1 and 4 |
@@ -29,6 +29,10 @@ Two more came up while working through the phases:
 
 4. **Ctrl-C ignored in inline jobs.** A job run in the scheduler task (every job with `jobs = 1`, and `deployment = :main` jobs) turned an interrupt into a target failure, so with `keep_going = true`, or a target with `error = :continue` or `:null`, the build carried on. Inline jobs now rethrow the interrupt.
 5. **Two object files after an interrupted format change.** `write_object` writes the new format before removing the old file; `find_object` took the first file by name, so `tar_read` could read the new file in the recorded old format. It now prefers the recorded format's file.
+
+Open:
+
+6. **Only the new file after an interrupted format change.** If the interrupt lands after `write_object` removed the old file but before the record is written, the only object is in the new format and the record names the old one. `read_object` reads it in the recorded format, so `tar_read` fails ("could not load the stored object") until the next build, which rebuilds the target (`:format_changed`). Confirmed in Julia; `store_reads_fixed` shows it. A likely fix: `object_format` uses the file's extension when it doesn't match the recorded format.
 
 Order of work, as done: run the two everystate specs, reproduce each failure in Julia, add the slot pool, worker loss and fault points with a property test each, then the scripted-schedule properties and exhaustive small schedules.
 
@@ -163,9 +167,7 @@ The scheduler's test items are tagged `:concurrency` or `:verification`. Setting
 
 ## Quick everystate check
 
-Two specs, one for each suspected bug class: `WorkerPool.tla` for slot accounting and worker loss, `StoreCommit.tla` for the commit protocol. Each has a `Fixed` switch, so the same spec also checks the proposed fix. Nothing goes into CI. The files are in `spec/`, and are listed below as they are there.
-
-The specs were run with everystate 0.4.4 on Nov 30, 2026, and parsed as written. Every config gave the expected result, with the shortest traces predicted below. They model the design at `5bc8f49` and its proposed fix, not today's code: the fix as built goes further in places (it requeues jobs that never reached a dead worker, and shrinks the build's capacity), which the specs don't model.
+Two specs, one for each bug class: `WorkerPool.tla` for slot accounting and worker loss, `StoreCommit.tla` for the commit protocol. Each has a `Fixed` switch: `FALSE` models commit `5bc8f49`, where the bugs were found, and `TRUE` models `src/` as it is now, so the same spec shows each bug and checks its fix. Nothing goes into CI; the specs are design tools, kept in step with the code (see "Specs drift" below). The files are in `spec/`, with comments that name the Julia functions each action models.
 
 ### Setup
 
@@ -176,335 +178,80 @@ just tla                         # runs every config in spec/, from anywhere in 
 
 ### `WorkerPool.tla`
 
-```tla
------------------------------- MODULE WorkerPool ------------------------------
-(* Slot accounting of DistributedExecutor as dispatch! (src/dispatch.jl),    *)
-(* pick_worker and take_result! (src/executors.jl) and distributed_submit!   *)
-(* (ext/TargetsDistributedExt.jl) do it at commit 5bc8f49. Jobs wait in      *)
-(* queue order with no dependencies: those don't affect slot accounting.     *)
-(* Fixed = TRUE switches to the design proposed in R1 and R2.                *)
-EXTENDS Naturals, Sequences
+A build on a `DistributedExecutor`: jobs wait in queue order, each needing some slots (`Need`, supplied by `MCWorkerPool.tla`, since a `.cfg` file can't hold a sequence: `<<1, 1, 2>>`). Workers can die at any moment, up to `MaxCrashes`.
 
-CONSTANTS NWorkers,    \* worker processes
-          SPW,         \* slots_per_worker
-          Need,        \* each job's `slots` option, in queue order
-          MaxCrashes,  \* workers that may die during the build
-          Fixed        \* FALSE: today's code; TRUE: the proposed fix
+| Action | Models |
+| --- | --- |
+| `Dispatch` | `dispatch!` and `submit!`: the head of the queue starts if it fits, on the worker `Pick` chooses. Sent to a worker that has died, it never starts there. |
+| `Finish(j)` | `take_result!` and the result path: release the job's slots. A result from a dead worker is an error; now it also removes the worker from the pool, and a job that never started there goes back to the head of the queue. |
+| `Crash(w)` | A worker process dies, with the jobs that had started on it. |
+| `Notice(w)` | Distributed notices the death, at any later moment; now `lost_workers` prunes it from the pool before the next dispatch. |
+| `NoWorkersLeft` | Now: with jobs pending and no worker in the pool, the build stops (`NoWorkersLeft`). |
 
-Workers    == 1..NWorkers
-Jobs       == 1..Len(Need)
-Capacity   == NWorkers * SPW                   \* capacity(::DistributedExecutor)
-Min(a, b)  == IF a < b THEN a ELSE b
-Slots(j)   == Min(Need[j], Capacity)           \* job_slots(t, jobs)
-Granted(s) == Min(s, SPW)                      \* what the worker really runs
-Charge(s)  == IF Fixed THEN Granted(s) ELSE s  \* what e.used is charged
+How the two designs differ:
 
-VARIABLES
-    nextJob,     \* the head of the pending queue
-    status,      \* job -> "pending" | "running" | "done" | "failed"
-    on,          \* job -> worker it was sent to (0 = not yet)
-    used,        \* state.used in run_jobs!: slots in use over all workers
-    eused,       \* e.used: slots charged to each worker
-    load,        \* slots really running on each worker
-    alive,       \* worker -> BOOLEAN
-    crashes,     \* workers lost so far
-    lost,        \* jobs running on a worker at the moment it died
-    crashFailed, \* jobs whose result was an error because their worker was dead
-    deadPicks    \* jobs sent to a worker that was already dead
+| | `Fixed = FALSE` (`5bc8f49`) | `Fixed = TRUE` (now) |
+| --- | --- | --- |
+| A job may start when | the build's slots are free (or nothing runs) | the same, counting only live workers' slots, and some worker in the pool has room for what it is granted |
+| It goes to | the worker with the most free slots | the same, among workers in the pool with room |
+| A worker is charged | the job's slots | the slots it is granted, `min(slots, slots_per_worker)` |
+| A dead worker | keeps being offered | leaves the pool once noticed or once a result from it comes back, with its slots |
+| A job sent to a dead worker | fails | is queued again |
 
-vars == <<nextJob, status, on, used, eused, load, alive, crashes, lost,
-          crashFailed, deadPicks>>
+Invariants: `PerWorkerLoad` (no worker runs more than `slots_per_worker`; bug 1), `NoDeadDispatch` (no job goes to a worker whose death was noticed; bug 2), `CrashFailsOnlyItsJobs` (a death fails only the jobs that had started on that worker; bug 2) and `StopsOnlyWithoutWorkers` (the build gives up only once every worker is dead). everystate also reports a deadlock: a state where jobs are left but nothing can happen.
 
-Init ==
-    /\ nextJob = 1
-    /\ status = [j \in Jobs |-> "pending"]
-    /\ on = [j \in Jobs |-> 0]
-    /\ used = 0
-    /\ eused = [w \in Workers |-> 0]
-    /\ load = [w \in Workers |-> 0]
-    /\ alive = [w \in Workers |-> TRUE]
-    /\ crashes = 0
-    /\ lost = {}
-    /\ crashFailed = {}
-    /\ deadPicks = 0
-
-Free(w) == SPW - eused[w]
-\* argmax over pids: the first (lowest) worker with the most free slots
-Best(S) == CHOOSE w \in S : \A v \in S : Free(w) > Free(v) \/ (Free(w) = Free(v) /\ w <= v)
-Fit(s)  == {w \in Workers : alive[w] /\ Free(w) >= Granted(s)}
-
-CanStart(s) == IF Fixed THEN Fit(s) # {}
-                        ELSE used = 0 \/ used + s <= Capacity
-Pick(s)     == IF Fixed THEN Best(Fit(s)) ELSE Best(Workers)
-
-\* dispatch! + submit!: only the head of the queue may start
-Dispatch ==
-    /\ nextJob <= Len(Need)
-    /\ CanStart(Slots(nextJob))
-    /\ LET j == nextJob
-           s == Slots(j)
-           w == Pick(s)
-       IN /\ status'    = [status EXCEPT ![j] = "running"]
-          /\ on'        = [on EXCEPT ![j] = w]
-          /\ used'      = used + s
-          /\ eused'     = [eused EXCEPT ![w] = @ + Charge(s)]
-          /\ load'      = [load EXCEPT ![w] = @ + Granted(s)]
-          /\ deadPicks' = IF alive[w] THEN deadPicks ELSE deadPicks + 1
-    /\ nextJob' = nextJob + 1
-    /\ UNCHANGED <<alive, crashes, lost, crashFailed>>
-
-\* take_result!: a result arrives; from a dead worker it can only be an error
-Finish(j) ==
-    /\ status[j] = "running"
-    /\ LET w == on[j]
-           s == Slots(j)
-       IN /\ \E ok \in BOOLEAN :
-                /\ alive[w] \/ ~ok
-                /\ status' = [status EXCEPT ![j] = IF ok THEN "done" ELSE "failed"]
-          /\ crashFailed' = IF alive[w] THEN crashFailed ELSE crashFailed \cup {j}
-          /\ used'  = used - s
-          /\ eused' = [eused EXCEPT ![w] = @ - Charge(s)]
-          /\ load'  = [load EXCEPT ![w] = @ - Granted(s)]
-    /\ UNCHANGED <<nextJob, on, alive, crashes, lost, deadPicks>>
-
-Crash(w) ==
-    /\ alive[w]
-    /\ crashes < MaxCrashes
-    /\ alive'   = [alive EXCEPT ![w] = FALSE]
-    /\ crashes' = crashes + 1
-    /\ lost'    = lost \cup {j \in Jobs : status[j] = "running" /\ on[j] = w}
-    /\ UNCHANGED <<nextJob, status, on, used, eused, load, crashFailed, deadPicks>>
-
-\* Proposed fix only: with no live workers left, the rest of the build fails
-NoWorkersLeft ==
-    /\ Fixed
-    /\ nextJob <= Len(Need)
-    /\ \A w \in Workers : ~alive[w]
-    /\ status'  = [j \in Jobs |-> IF status[j] = "pending" THEN "failed" ELSE status[j]]
-    /\ nextJob' = Len(Need) + 1
-    /\ UNCHANGED <<on, used, eused, load, alive, crashes, lost, crashFailed, deadPicks>>
-
-Finished == \A j \in Jobs : status[j] \in {"done", "failed"}
-Done     == Finished /\ UNCHANGED vars       \* stopping here is not a deadlock
-
-Next == \/ Dispatch
-        \/ \E j \in Jobs : Finish(j)
-        \/ \E w \in Workers : Crash(w)
-        \/ NoWorkersLeft
-        \/ Done
-
-Spec == Init /\ [][Next]_vars
-
-PerWorkerLoad         == \A w \in Workers : load[w] <= SPW
-NoDeadDispatch        == deadPicks = 0
-CrashFailsOnlyItsJobs == crashFailed \subseteq lost
-===============================================================================
-```
-
-`MCWorkerPool.tla` supplies the job list, since a `.cfg` file can't hold a sequence:
-
-```tla
----------------------------- MODULE MCWorkerPool ----------------------------
-EXTENDS WorkerPool
-MCNeed == <<1, 1, 2>>
-=============================================================================
-```
-
-Two configs in full. `slots_fixed.cfg` and `crash_fixed.cfg` are copies of these with `Fixed = TRUE`.
-
-```text
-\* slots_today.cfg
-CONSTANTS
-    NWorkers = 2
-    SPW = 2
-    Need <- MCNeed
-    MaxCrashes = 0
-    Fixed = FALSE
-SPECIFICATION Spec
-INVARIANT PerWorkerLoad
-```
-
-```text
-\* crash_today.cfg
-CONSTANTS
-    NWorkers = 2
-    SPW = 1
-    Need <- MCNeed
-    MaxCrashes = 1
-    Fixed = FALSE
-SPECIFICATION Spec
-INVARIANTS
-    NoDeadDispatch
-    CrashFailsOnlyItsJobs
-```
-
-everystate 0.4.4 accepts `Need <- MCNeed`. If another version rejects it, define `Need == <<1, 1, 2>>` in `WorkerPool.tla` instead and drop `Need` from `CONSTANTS`.
+| Config | Workers × slots | Crashes | `Fixed` | Invariants |
+| --- | --- | --- | --- | --- |
+| `slots_before`, `slots_fixed` | 2 × 2 | 0 | `FALSE`, `TRUE` | `PerWorkerLoad` |
+| `crash_before`, `crash_fixed` | 2 × 1 | up to 2 | `FALSE`, `TRUE` | all four |
 
 ### `StoreCommit.tla`
 
-```tla
------------------------------ MODULE StoreCommit -----------------------------
-(* The commit protocol for a target U and its consumer D, as persist_value  *)
-(* (src/jobs.jl), commit! (src/make.jl), abandon! (src/dispatch.jl) and     *)
-(* outdated_reason (src/outdated.jl) behave at commit 5bc8f49: the job      *)
-(* writes the object, the scheduler then writes the record (the commit      *)
-(* marker), and after an interrupt nothing more is committed. Values are    *)
-(* numbered versions. Failed targets are left out: the :errored cue already *)
-(* rebuilds them. Fixed = TRUE adds the phase 4 check that a record only    *)
-(* counts if it matches the object on disk.                                  *)
-EXTENDS Naturals
+A target U and its consumer D across up to `MaxRuns` builds. Values are numbered versions; with `NonDet`, every rebuild of U gives a new one, like a threaded floating-point reduction. U's object can exist in two formats (1 and 2, the file in format 1 sorting first by name, as `.jld2` before `.jls`).
 
-CONSTANTS MaxRuns,     \* tar_make calls to explore
-          MaxEdits,    \* edits to U's code
-          MaxDeletes,  \* times U's object file is deleted by hand
-          AllowForce,  \* whether a run may use force = true
-          NonDet,      \* whether rebuilding U can give a different value
-          Fixed        \* FALSE: today's code; TRUE: the proposed fix
+| Action | Models |
+| --- | --- |
+| `StartRun`, `PlanU`, `PlanD` | `tar_make` and `outdated_reason`: a target is rebuilt when forced or not current |
+| `BuildU`, `RemoveOther` | `execute` and `write_object`: the file in U's format, then the removal of the file in the other format |
+| `CommitU`, `CommitD` | `commit!`: `write_meta`, the commit marker |
+| `BuildD` | D gets U's value, in memory or read from the store through `find_object` |
+| `Interrupt` | `abandon!`: files already written stay, nothing more commits |
+| `Edit`, `Reformat`, `DeleteObject` | Between builds: U's code changes, U's `format` changes, U's object files are deleted |
 
-NoRecord == [has |-> FALSE, val |-> 0, code |-> 0, dep |-> 0]
+| | `Fixed = FALSE` (`5bc8f49`) | `Fixed = TRUE` (now) |
+| --- | --- | --- |
+| U is current when | its record exists, an object exists, and code and format match | the same, and the record's value is the object's (`:object_changed` otherwise) |
+| `find_object` reads | the first file by name | the file in the recorded format |
 
-VARIABLES
-    code,     \* version of U's code
-    objU,     \* U's object on disk: a value version (0 = no file)
-    objD,     \* D's object: the U value it was computed from (0 = no file)
-    metaU,    \* U's record
-    metaD,    \* D's record
-    pc,       \* where the current tar_make is
-    forced,   \* this run uses force = true
-    uHash,    \* U's value hash as this run passes it to D
-    clean,    \* the last run finished, and nothing touched the store since
-    fresh,    \* last value version handed out (NonDet only)
-    runs, edits, deletes
+The model compares values directly where the code compares an object signature (size, modification time, inode) and, if that changed, the object's hash. An unchanged signature means an unchanged file, so the two agree; that is also why copying a store, and the refreshed signatures a build then writes, aren't modelled. Failed targets are left out (the `:errored` cue rebuilds them), as are branching targets (the crash-consistency property found their parent's record rewritten from the branches' records).
 
-vars == <<code, objU, objD, metaU, metaD, pc, forced, uHash, clean, fresh,
-          runs, edits, deletes>>
+Invariants: `StoreConsistent` (after a finished run with nothing touching the store since, U's record describes the object a read returns, and D was computed from it; bug 3), `ReadsRecordedFormat` (outside `write_object`'s own window, a read of U takes the file in the recorded format, when it exists; bug 5) and `ReadsInFileFormat` (between builds, a read of U uses the format of the file it reads, which is what a read needs; bug 6, still open).
 
-Init ==
-    /\ code = 1 /\ objU = 0 /\ objD = 0
-    /\ metaU = NoRecord /\ metaD = NoRecord
-    /\ pc = "idle" /\ forced = FALSE /\ uHash = 0 /\ clean = TRUE
-    /\ fresh = 0 /\ runs = 0 /\ edits = 0 /\ deletes = 0
-
-\* outdated_reason finds nothing to rebuild
-CurrentU == /\ metaU.has /\ objU # 0 /\ metaU.code = code
-            /\ Fixed => metaU.val = objU
-CurrentD == /\ metaD.has /\ objD # 0 /\ metaD.dep = uHash
-            /\ Fixed => metaD.val = objD
-
-StartRun ==
-    /\ pc = "idle" /\ runs < MaxRuns
-    /\ \E f \in (IF AllowForce THEN BOOLEAN ELSE {FALSE}) : forced' = f
-    /\ pc' = "planU" /\ runs' = runs + 1 /\ clean' = FALSE
-    /\ UNCHANGED <<code, objU, objD, metaU, metaD, uHash, fresh, edits, deletes>>
-
-PlanU ==
-    /\ pc = "planU"
-    /\ IF forced \/ ~CurrentU
-         THEN pc' = "buildU" /\ uHash' = uHash
-         ELSE pc' = "planD" /\ uHash' = metaU.val     \* stored_value_hash
-    /\ UNCHANGED <<code, objU, objD, metaU, metaD, forced, clean, fresh,
-                   runs, edits, deletes>>
-
-BuildU ==                    \* execute + persist_value: the job writes the object
-    /\ pc = "buildU"
-    /\ fresh' = IF NonDet THEN fresh + 1 ELSE fresh
-    /\ objU'  = IF NonDet THEN fresh + 1 ELSE code
-    /\ pc' = "writtenU"
-    /\ UNCHANGED <<code, objD, metaU, metaD, forced, uHash, clean, runs,
-                   edits, deletes>>
-
-CommitU ==                   \* commit!: write_meta, the commit marker
-    /\ pc = "writtenU"
-    /\ metaU' = [has |-> TRUE, val |-> objU, code |-> code, dep |-> 0]
-    /\ uHash' = objU
-    /\ pc' = "planD"
-    /\ UNCHANGED <<code, objU, objD, metaD, forced, clean, fresh, runs,
-                   edits, deletes>>
-
-PlanD ==
-    /\ pc = "planD"
-    /\ IF forced \/ ~CurrentD
-         THEN pc' = "buildD" /\ clean' = clean
-         ELSE pc' = "idle" /\ clean' = TRUE
-    /\ UNCHANGED <<code, objU, objD, metaU, metaD, forced, uHash, fresh,
-                   runs, edits, deletes>>
-
-BuildD ==                    \* D gets U's value, in memory or from U's object
-    /\ pc = "buildD"
-    /\ objD' = objU
-    /\ pc' = "writtenD"
-    /\ UNCHANGED <<code, objU, metaU, metaD, forced, uHash, clean, fresh,
-                   runs, edits, deletes>>
-
-CommitD ==
-    /\ pc = "writtenD"
-    /\ metaD' = [has |-> TRUE, val |-> objD, code |-> 0, dep |-> uHash]
-    /\ pc' = "idle" /\ clean' = TRUE
-    /\ UNCHANGED <<code, objU, objD, metaU, forced, uHash, fresh, runs,
-                   edits, deletes>>
-
-Interrupt ==                 \* abandon!: objects already written stay, nothing commits
-    /\ pc # "idle"
-    /\ pc' = "idle" /\ clean' = FALSE
-    /\ UNCHANGED <<code, objU, objD, metaU, metaD, forced, uHash, fresh,
-                   runs, edits, deletes>>
-
-Edit ==
-    /\ pc = "idle" /\ edits < MaxEdits
-    /\ code' = code + 1 /\ edits' = edits + 1 /\ clean' = FALSE
-    /\ UNCHANGED <<objU, objD, metaU, metaD, pc, forced, uHash, fresh, runs, deletes>>
-
-DeleteObject ==              \* rm of U's object file (tar_delete also drops the record)
-    /\ pc = "idle" /\ objU # 0 /\ deletes < MaxDeletes
-    /\ objU' = 0 /\ deletes' = deletes + 1 /\ clean' = FALSE
-    /\ UNCHANGED <<code, objD, metaU, metaD, pc, forced, uHash, fresh, runs, edits>>
-
-Done == pc = "idle" /\ runs = MaxRuns /\ UNCHANGED vars
-
-Next == \/ StartRun \/ PlanU \/ BuildU \/ CommitU \/ PlanD \/ BuildD \/ CommitD
-        \/ Interrupt \/ Edit \/ DeleteObject \/ Done
-
-Spec == Init /\ [][Next]_vars
-
-\* After a run that finished, with nothing touching the store since: U's record
-\* describes U's object, and D was computed from the U value on disk.
-StoreConsistent ==
-    (pc = "idle" /\ clean) =>
-        /\ metaU.has => metaU.val = objU
-        /\ objD # 0 => objD = objU
-===============================================================================
-```
-
-One config in full. `store_det.cfg` is the same with `NonDet = FALSE`, and `store_fixed.cfg` the same with `Fixed = TRUE`.
-
-```text
-\* store_nondet.cfg
-CONSTANTS
-    MaxRuns = 3
-    MaxEdits = 1
-    MaxDeletes = 1
-    AllowForce = TRUE
-    NonDet = TRUE
-    Fixed = FALSE
-SPECIFICATION Spec
-INVARIANT StoreConsistent
-```
+| Config | Runs | Edits, deletes, reformats | Force | `NonDet` | `Fixed` | Invariants |
+| --- | --- | --- | --- | --- | --- | --- |
+| `store_before` | 3 | 1, 1, 0 | yes | yes | `FALSE` | `StoreConsistent` |
+| `store_formats_before` | 2 | 0, 0, 1 | no | no | `FALSE` | `ReadsRecordedFormat` |
+| `store_fixed` | 3 | 1, 1, 2 | yes | yes | `TRUE` | `StoreConsistent`, `ReadsRecordedFormat` |
+| `store_reads_fixed` | 2 | 0, 0, 1 | no | no | `TRUE` | `ReadsInFileFormat` |
 
 ### Run and read the results
 
-`just tla` runs every config (or `just tla slots_today crash_fixed` the ones named) from `spec/`, against `MCWorkerPool.tla` or, for the `store_*` configs, `StoreCommit.tla`, and prints each exit code. The results on Nov 30, 2026 were exactly as expected:
+`just tla` runs every config (or `just tla slots_before crash_fixed` the ones named) from `spec/`, against `MCWorkerPool.tla` or, for the `store_*` configs, `StoreCommit.tla`, and prints each exit code.
 
-| Config | Expected | Shortest trace if it fails | If the result differs |
-| --- | --- | --- | --- |
-| `slots_today` | `PerWorkerLoad` fails | Dispatch a → w1, b → w2, c (2 slots) → w1: load 3 on a 2-slot worker | My reading of `pick_worker` is wrong; no bug |
-| `slots_fixed` | Passes | — | The trace shows what R1 still misses |
-| `crash_today` | `NoDeadDispatch` fails | Crash w1, then dispatch a → w1 | Dead workers aren't preferred; check the crash-only-its-jobs result instead |
-| `crash_fixed` | Passes | — | The trace shows what R2 still misses |
-| `store_det` | Passes | — | A real bug that needs no nondeterminism: take the trace seriously |
-| `store_nondet` | `StoreConsistent` fails | Run 1 builds U = 1 and D; run 2 is forced, writes U = 2, then is interrupted; run 3 finds U's old record current, so tar\_read(U) = 2 but D was built from 1 | My reading of `outdated_reason` is wrong; no bug |
-| `store_fixed` | Passes | — | The trace shows what the object signature check misses |
+| Config | Expected | Shortest trace if it fails |
+| --- | --- | --- |
+| `slots_before` | `PerWorkerLoad` fails | Dispatch a → w1, b → w2, c (2 slots) → w1: load 3 on a 2-slot worker |
+| `slots_fixed` | Passes | — |
+| `crash_before` | `NoDeadDispatch` or `CrashFailsOnlyItsJobs` fails | w1 dies and is noticed, then a → w1; or w1 dies, a → w1, and a's result fails it |
+| `crash_fixed` | Passes | — |
+| `store_before` | `StoreConsistent` fails | Run 1 builds U = 1 and D; run 2 is forced, writes U = 2, then is interrupted; run 3 finds U's old record current, so a read of U gives 2 but D was built from 1 |
+| `store_formats_before` | `ReadsRecordedFormat` fails | Run 1 stores U in format 2; U's format changes to 1; run 2 writes U's file in format 1 and is interrupted before removing the other: the record names format 2, but a read takes the format 1 file |
+| `store_fixed` | Passes | — |
+| `store_reads_fixed` | `ReadsInFileFormat` fails, until bug 6 is fixed | Run 1 stores U in format 1; U's format changes to 2; run 2 writes U's file in format 2, removes the format 1 file, and is interrupted before the record: the record names format 1, and the only file is in format 2 |
 
-The model checker exits 12 when an invariant fails and prints the trace as a numbered list of states. Read only the variables that change from one state to the next.
+A run that differs from this table means the spec and the code disagree: read the trace against the Julia functions its actions name, and fix whichever is wrong. The model checker exits 12 when an invariant fails and prints the trace as a numbered list of states. Read only the variables that change from one state to the next.
+
+The first versions of these specs, which modelled only `5bc8f49` and the first fix (no requeue, no shrinking capacity, one format), were run with everystate 0.4.4 on Nov 30, 2026, and gave the expected results; that is how bugs 1–3 were found. The current versions, which model `src/` as it is now, were run the same evening: every config gave the result in this table (`crash_before` through `CrashFailsOnlyItsJobs`), and `crash_fixed`, `slots_fixed` and `store_fixed` explored 2,241, 85 and 20,672 distinct states without an error or a deadlock.
 
 ### Confirming a failure in Julia
 
@@ -540,7 +287,7 @@ The main risk now is a scripted executor that doesn't behave like the real ones,
 | --- | --- | --- |
 | Scripted executor differs from real ones | It runs jobs at submission, in the calling task, so races inside job code aren't exercised | Keep `TaskExecutor` runs in the same property; `check_mutation` covers shared inputs |
 | Fault hooks left in production | A `ScopedValue` read on each commit | Negligible next to file I/O; default `nothing` |
-| Specs drift | The specs model the design at `5bc8f49` and its first fix, not later changes (requeue, shrinking capacity) | They are design tools, not tests: extend one only to settle a new design question |
+| Specs drift | A change to slot accounting, worker loss or the commit protocol leaves `Fixed = TRUE` describing code that no longer exists | Update the spec in the same change, and run `just tla`; the action comments name the Julia functions to compare |
 | Shared filesystems | Tests use local temp dirs, where rename is atomic and visible at once; NFS or Lustre scratch may not be | If Slurm builds matter, add a visibility delay to `StoreCommit.tla` as a one-off design check |
 
 **Decisions:**

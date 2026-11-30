@@ -1,4 +1,4 @@
-tla_configs := "slots_today slots_fixed crash_today crash_fixed store_det store_nondet store_fixed"
+tla_configs := "slots_before slots_fixed crash_before crash_fixed store_before store_formats_before store_fixed store_reads_fixed"
 repros := "slots dead_worker store_commit"
 
 # Model-check the TLA+ specs in spec/ (all configs, or the ones named)

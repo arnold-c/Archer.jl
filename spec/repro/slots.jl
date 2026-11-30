@@ -1,4 +1,4 @@
-# Bug 1: per-worker oversubscription (WorkerPool.tla, slots_today).
+# Bug 1: per-worker oversubscription (WorkerPool.tla, slots_before).
 #
 # Two workers with 2 slots each, and jobs a (1 slot), b (1 slot), c (2 slots).
 # a and b go to different workers; c fits in the 2 free slots overall, but on

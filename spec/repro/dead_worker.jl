@@ -1,4 +1,4 @@
-# Bug 2: jobs sent to a dead worker (WorkerPool.tla, crash_today).
+# Bug 2: jobs sent to a dead worker (WorkerPool.tla, crash_before).
 #
 # One target kills its worker. Six independent targets should all build on the
 # surviving worker; any of them failing means a job went to the dead one.
