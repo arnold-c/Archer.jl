@@ -176,7 +176,8 @@ end
     struct Stuck <: Exception end
 
     """
-        ScriptedExecutor(choose; workers = 0, per_worker = 1, kill_at = 0, victim = 1)
+        ScriptedExecutor(choose; workers = 0, per_worker = 1, kill_at = 0, victim = 1,
+                         interrupt_at = 0)
 
     Runs each job when it is submitted, in the calling task, and hands results
     back in the order `choose(n)` picks (an index into the `n` finished jobs), so
@@ -185,8 +186,10 @@ end
     workers `1:workers` have `per_worker` slots each, and at take number
     `kill_at` worker `victim` dies: the jobs still running on it (listed in
     `lost`) come back as `WorkerLost`. Jobs sent to a dead worker are listed in
-    `sent_to_dead`; overfilling a place is an error. Setting `crashed` (from a
-    fault point inside a job) makes the next take raise an interrupt, once.
+    `sent_to_dead`; overfilling a place is an error. Take number `interrupt_at`
+    raises an interrupt, and so does the next take after `crashed` is set (from a
+    fault point inside a job). Results taken after an interrupt, as `abandon!`
+    drains the running jobs, are listed in `drained`.
     """
     mutable struct ScriptedExecutor <: Executor
         const choose::Function
@@ -194,13 +197,16 @@ end
         const per_worker::Int
         const kill_at::Int
         const victim::Int
+        const interrupt_at::Int
         const done::Vector{Tuple{JobResult, Int, Int}} # result, place, slots
         const load::Dict{Int, Int}
         const dead::Vector{Int}
         const lost::Vector{String}
         const sent_to_dead::Vector{String}
+        const drained::Vector{String}
         takes::Int
         crashed::Bool
+        interrupted::Bool
     end
     ScriptedExecutor(
         choose;
@@ -208,18 +214,22 @@ end
         per_worker = 1,
         kill_at = 0,
         victim = 1,
+        interrupt_at = 0,
     ) = ScriptedExecutor(
         choose,
         workers,
         per_worker,
         kill_at,
         victim,
+        interrupt_at,
         Tuple{JobResult, Int, Int}[],
         Dict{Int, Int}(),
         Int[],
         String[],
         String[],
+        String[],
         0,
+        false,
         false,
     )
 
@@ -243,12 +253,14 @@ end
         isempty(e.done) && throw(Stuck())
         e.takes += 1
         e.takes == e.kill_at && kill!(e, e.victim)
-        if e.crashed
+        if e.crashed || e.takes == e.interrupt_at
             e.crashed = false # abandon!'s takes then drain the rest normally
+            e.interrupted = true
             throw(InterruptException())
         end
         r, place, slots = popat!(e.done, e.choose(length(e.done)))
         e.load[place] -= slots
+        e.interrupted && push!(e.drained, r.job.key)
         place in e.dead || return r
         return JobResult(r.job, nothing, "", (;), 0.0, WorkerLost(place), nothing)
     end

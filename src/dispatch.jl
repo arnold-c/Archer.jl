@@ -88,6 +88,7 @@ function run_jobs!(
     failure = Ref{Any}(nothing)
     try
         while true
+            step!(state, queue, failure; finished = false)
             # start as much as fits before waiting for a result
             while failure[] === nothing
                 settle_ready!(ctx, queue)
@@ -105,12 +106,33 @@ function run_jobs!(
             r.exception isa WorkerLost && lose!(state.pool, r.exception.pid)
             handle_result!(ctx, queue, r, failure; keep_going)
         end
+        step!(state, queue, failure; finished = true)
     catch e
         e isa InterruptException || rethrow()
         abandon!(ctx, state)
         rethrow()
     end
     failure[] === nothing || throw(failure[])
+    return nothing
+end
+
+"""
+A function that tests set to watch the scheduler: it is called with a
+snapshot at each turn of the loop in `run_jobs!`, and once more when
+the loop ends (`finished`). `nothing` otherwise.
+"""
+const SCHEDULER_STEP = ScopedValue{Union{Nothing, Function}}(nothing)
+
+function step!(state, queue::ReadyQueue, failure; finished::Bool)
+    f = SCHEDULER_STEP[]
+    f === nothing && return nothing
+    f((;
+        running = state.running[],
+        pending = length(state.pending),
+        ready = length(queue.ready),
+        failed = failure[] !== nothing,
+        finished,
+    ))
     return nothing
 end
 
@@ -406,10 +428,10 @@ end
     end
 end
 
-@testitem "property: builds respect dependencies, slots and failures at any jobs" setup = [
-    Properties,
-] begin
-    using Targets: open_store, read_events
+@testitem "property: builds respect dependencies, slots and failures at any jobs" tags = [
+    :verification,
+] setup = [Properties, Schedules] begin
+    using Targets: open_store, read_events, SCHEDULER_STEP
 
     # Each target adds its number to its dependencies' values (`nothing`, from a
     # failed `error = :null` target, counts as 0), or fails. Every choice shrinks
@@ -522,12 +544,43 @@ end
         return final, isempty(running) # every job that started was committed
     end
 
+    expected(outcome, o) = Set(name(i) for i in eachindex(outcome) if outcome[i] === o)
+
+    "The scheduler turned more often than its jobs can explain."
+    struct Livelock <: Exception end
+
+    """
+    Call `build()` while watching the scheduler. Returns its result (or the
+    exception it threw), and whether the scheduler ended tidily: nothing running,
+    and nothing left unless it failed. More than `10 × njobs + 10` turns throw
+    `Livelock`, so a livelock fails the property instead of hanging it.
+    """
+    function watched(build, njobs)
+        turns = Ref(0)
+        tidy = Ref(false)
+        function watch(s)
+            (turns[] += 1) > 10 * njobs + 10 && throw(Livelock())
+            s.finished &&
+                (tidy[] = s.running == 0 && (s.failed || s.pending == s.ready == 0))
+            return nothing
+        end
+        result = try
+            Targets.with(build, SCHEDULER_STEP => watch)
+        catch e
+            e
+        end
+        result isa Livelock && return result, false
+        return result, tidy[]
+    end
+
     report = @check config = check_config(;
-        max_examples = 40,
+        max_examples = 60,
     ) rng = property_rng() function builds_respect_the_schedule(
         spec = sized(spec_target, 8),
         jobs = Data.SampledFrom([1, 2, 4]),
         keep_going = Data.Booleans(),
+        executor = Data.SampledFrom([:tasks, :scripted]),
+        choices = Data.Vectors(Data.Integers(1, 8); max_size = 20),
     )
         empty!(LOG)
         outcome, value = model(spec)
@@ -535,12 +588,28 @@ end
             any(i -> outcome[i] === :errored && spec[i].error === :stop, eachindex(spec))
         dir = mktempdir()
         store = joinpath(dir, "_targets")
-        summary = try
-            tar_make(pipeline(spec); store, root = dir, io = devnull, jobs, keep_going)
-        catch e
-            (stops && occursin("planned failure", sprint(showerror, e))) || rethrow()
+        # the scripted executor runs a job when it is submitted, so the log's
+        # slot check is trivial there; it checks its own slots instead
+        scripted = executor === :scripted ?
+            ScriptedExecutor(chooser(choices); per_worker = jobs) :
             nothing
+        result, tidy = watched(length(spec)) do
+            tar_make(
+                pipeline(spec);
+                store,
+                root = dir,
+                io = devnull,
+                jobs,
+                keep_going,
+                executor = scripted,
+            )
         end
+        tidy || return false
+        if result isa Exception
+            (stops && occursin("planned failure", sprint(showerror, result))) ||
+                throw(result)
+        end
+        summary = result isa Exception ? nothing : result
         stops == (summary === nothing) || return false
         ran_well(spec, jobs, objectid(current_task())) || return false
         final, ordered = event_outcomes(store, keep_going, spec)
@@ -549,16 +618,61 @@ end
         all(n -> final[n] === outcome[index(n)], keys(final)) || return false
         stops && return true
         length(final) == length(spec) || return false
-        expected(o) = Set(name(i) for i in eachindex(spec) if outcome[i] === o)
-        Set(summary.built) == expected(:built) || return false
-        Set(summary.errored) == expected(:errored) || return false
-        Set(summary.blocked) == expected(:blocked) || return false
+        Set(summary.built) == expected(outcome, :built) || return false
+        Set(summary.errored) == expected(outcome, :errored) || return false
+        Set(summary.blocked) == expected(outcome, :blocked) || return false
         return all(
             i -> tar_read(name(i); store) == value[i],
             filter(i -> outcome[i] === :built, eachindex(spec)),
         )
     end
     @test check_result(report).holds
+
+    # An interrupt at any take: nothing finishing after it is committed, and one
+    # clean build then gives every target the model's outcome and value.
+    interrupts = @check config = check_config(;
+        max_examples = 60,
+    ) rng = property_rng() function interrupted_builds_recover(
+        spec = sized(spec_target, 8),
+        jobs = Data.SampledFrom([1, 2, 4]),
+        choices = Data.Vectors(Data.Integers(1, 8); max_size = 20),
+        interrupt_at = Data.Integers(1, 8),
+    )
+        empty!(LOG)
+        outcome, value = model(spec)
+        dir = mktempdir()
+        store = joinpath(dir, "_targets")
+        build(; kwargs...) = tar_make(
+            pipeline(spec);
+            store,
+            root = dir,
+            io = devnull,
+            keep_going = true,
+            kwargs...,
+        )
+        e = ScriptedExecutor(chooser(choices); per_worker = jobs, interrupt_at)
+        result, tidy = watched(() -> build(; executor = e), length(spec))
+        result isa Exception && !(result isa InterruptException) && throw(result)
+        # an interrupted build skips its last step; one that was not must be tidy
+        (e.interrupted || tidy) || return false
+        committed = Set(
+            ev.key
+            for ev in read_events(open_store(store))
+            if ev.status in (:built, :errored)
+        )
+        isdisjoint(committed, e.drained) || return false
+        summary, tidy = watched(() -> build(; jobs), length(spec))
+        summary isa Exception && throw(summary)
+        tidy || return false
+        Set(summary.errored) == expected(outcome, :errored) || return false
+        Set(summary.blocked) == expected(outcome, :blocked) || return false
+        Set([summary.built; summary.skipped]) == expected(outcome, :built) || return false
+        return all(
+            i -> tar_read(name(i); store) == value[i],
+            filter(i -> outcome[i] === :built, eachindex(spec)),
+        )
+    end
+    @test check_result(interrupts).holds
 end
 
 @testitem "property: a lost worker fails only the jobs that were on it" tags = [

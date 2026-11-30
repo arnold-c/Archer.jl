@@ -26,4 +26,4 @@ repro *names:
 
 # Run the Supposition properties that check the fixes (test items tagged :verification)
 properties *args:
-    juliati --filter ':verification in tags' {{ args }}
+    juliati --filter ':verification in tags' --timeout 900 {{ args }}
