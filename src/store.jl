@@ -162,7 +162,11 @@ end
 "The file extension of the format `key`'s record names, or `nothing` if unknown."
 function recorded_extension(s::Store, key)
     record = read_meta(s, key)
-    record === nothing && return nothing
+    return record === nothing ? nothing : format_extension(record)
+end
+
+"The file extension of the format `record` names, or `nothing` if that format is not loaded."
+function format_extension(record)
     name = Symbol(record.format)
     any(f -> f === name, available_formats()) || return nothing
     return extension(storage_format(Val(name)))
@@ -268,11 +272,20 @@ function read_object(s::Store, key)
     end
 end
 
+"""
+The format to read `key`'s object file at `path` in: the one its record names,
+with its options, unless the file is in another format, as after an interrupt
+between writing a value in a new format and recording it; then, and without a
+record, the format its extension names.
+"""
 function object_format(s::Store, key, path::AbstractString)
     record = read_meta(s, key)
-    (record === nothing || record.format in ("file", "url")) ||
-        return recorded_format(record)
     ext = last(split(basename(path), '.'))
+    if record !== nothing && !(record.format in ("file", "url"))
+        recorded = format_extension(record)
+        # a format that is not loaded: let recorded_format say what to load
+        (recorded === nothing || recorded == ext) && return recorded_format(record)
+    end
     for name in available_formats()
         format = storage_format(Val(name))
         extension(format) == ext && return format
@@ -439,6 +452,27 @@ end
         delete_object(s, :nt)
         @test !has_object(s, :nt)
         @test_throws "no stored object" read_object(s, :nt)
+    end
+end
+
+@testitem "an object left in a new format by an interrupt reads in its own format" begin
+    using Targets:
+        open_store,
+        write_object,
+        write_meta,
+        read_object,
+        Record,
+        format_fields,
+        storage_format
+    mktempdir() do dir
+        s = open_store(joinpath(dir, "_targets"))
+        jld2, jls = storage_format(Val(:jld2)), storage_format(Val(:jls))
+        write_object(s, :u, [1, 2, 3]; format = jld2)
+        write_meta(s, :u, Record(; format_fields(jld2)...))
+        # a rebuild in another format wrote its object (removing the old file),
+        # then was interrupted before writing its record
+        write_object(s, :u, [4, 5, 6]; format = jls)
+        @test read_object(s, :u) == [4, 5, 6]
     end
 end
 

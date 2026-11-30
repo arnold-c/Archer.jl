@@ -4,11 +4,11 @@ Nov 30, 2026 · @CA · implemented the same day; this document now describes wha
 
 ## Status
 
-Every phase has landed. The three suspected bugs were confirmed by everystate and in Julia, and are fixed, along with two more found on the way. A sixth, found while bringing the specs up to date, is open (below). One decision is still open (two builds sharing a store, under "Risks and open questions"), and the issues for the confirmed bugs are not filed yet.
+Every phase has landed. The three suspected bugs were confirmed by everystate and in Julia, and are fixed, along with three more found on the way. One decision is still open (two builds sharing a store, under "Risks and open questions"), and the issues for the confirmed bugs are not filed yet.
 
 | Command | What it runs | Expected |
 | --- | --- | --- |
-| `just tla [configs...]` | The everystate configs in `spec/` | Exit 12 (invariant violated) for the `*_before` configs, which model commit `5bc8f49`, and for `store_reads_fixed` until bug 6 is fixed; 0 for the other `*_fixed` ones, which model `src/` now |
+| `just tla [configs...]` | The everystate configs in `spec/` | Exit 12 (invariant violated) for the `*_before` configs, which model commit `5bc8f49`; 0 for the `*_fixed` ones, which model `src/` now |
 | `just repro [names...]` | One Julia script per bug in `spec/repro/` | Exit 0 for each ("not reproduced"); 1 means the bug is back |
 | `just properties` | The test items tagged `:verification` | All pass |
 | `just concurrency [threads]` | The test items tagged `:concurrency` or `:verification`, on `threads` threads (default 4) | All pass; CI runs them on 1 and 4 |
@@ -25,14 +25,12 @@ Three behaviours from reading the code were worth confirming. All three reproduc
 2. **Jobs sent to a dead worker.** A crashed pid stayed in `e.pids` with all its slots shown free, so `pick_worker` kept choosing it. Fixed by worker loss in the core (R2).
 3. **Record and object out of step.** An interrupt after a job wrote its object but before its record was written left a record that `outdated_reason` still accepted, so a consumer could be up to date against a value no longer stored. Fixed by the object signature (phases 3–5 below).
 
-Two more came up while working through the phases:
+Three more came up while working through the phases and updating the specs:
 
 4. **Ctrl-C ignored in inline jobs.** A job run in the scheduler task (every job with `jobs = 1`, and `deployment = :main` jobs) turned an interrupt into a target failure, so with `keep_going = true`, or a target with `error = :continue` or `:null`, the build carried on. Inline jobs now rethrow the interrupt.
 5. **Two object files after an interrupted format change.** `write_object` writes the new format before removing the old file; `find_object` took the first file by name, so `tar_read` could read the new file in the recorded old format. It now prefers the recorded format's file.
 
-Open:
-
-6. **Only the new file after an interrupted format change.** If the interrupt lands after `write_object` removed the old file but before the record is written, the only object is in the new format and the record names the old one. `read_object` reads it in the recorded format, so `tar_read` fails ("could not load the stored object") until the next build, which rebuilds the target (`:format_changed`). Confirmed in Julia; `store_reads_fixed` shows it. A likely fix: `object_format` uses the file's extension when it doesn't match the recorded format.
+6. **Only the new file after an interrupted format change.** If the interrupt landed after `write_object` removed the old file but before the record was written, the only object was in the new format and the record named the old one. `read_object` read it in the recorded format, so `tar_read` failed ("could not load the stored object") until the next build rebuilt the target. Found by the updated `StoreCommit.tla` (`ReadsInFileFormat`). `object_format` now reads a file in the recorded format only if the file is in it, and otherwise in the format its extension names.
 
 Order of work, as done: run the two everystate specs, reproduce each failure in Julia, add the slot pool, worker loss and fault points with a property test each, then the scripted-schedule properties and exhaustive small schedules.
 
@@ -225,14 +223,13 @@ A target U and its consumer D across up to `MaxRuns` builds. Values are numbered
 
 The model compares values directly where the code compares an object signature (size, modification time, inode) and, if that changed, the object's hash. An unchanged signature means an unchanged file, so the two agree; that is also why copying a store, and the refreshed signatures a build then writes, aren't modelled. Failed targets are left out (the `:errored` cue rebuilds them), as are branching targets (the crash-consistency property found their parent's record rewritten from the branches' records).
 
-Invariants: `StoreConsistent` (after a finished run with nothing touching the store since, U's record describes the object a read returns, and D was computed from it; bug 3), `ReadsRecordedFormat` (outside `write_object`'s own window, a read of U takes the file in the recorded format, when it exists; bug 5) and `ReadsInFileFormat` (between builds, a read of U uses the format of the file it reads, which is what a read needs; bug 6, still open).
+Invariants: `StoreConsistent` (after a finished run with nothing touching the store since, U's record describes the object a read returns, and D was computed from it; bug 3), `ReadsRecordedFormat` (outside `write_object`'s own window, a read of U takes the file in the recorded format, when it exists; bug 5) and `ReadsInFileFormat` (between builds, a read of U uses the format of the file it reads, which is what a read needs; bug 6).
 
 | Config | Runs | Edits, deletes, reformats | Force | `NonDet` | `Fixed` | Invariants |
 | --- | --- | --- | --- | --- | --- | --- |
 | `store_before` | 3 | 1, 1, 0 | yes | yes | `FALSE` | `StoreConsistent` |
 | `store_formats_before` | 2 | 0, 0, 1 | no | no | `FALSE` | `ReadsRecordedFormat` |
-| `store_fixed` | 3 | 1, 1, 2 | yes | yes | `TRUE` | `StoreConsistent`, `ReadsRecordedFormat` |
-| `store_reads_fixed` | 2 | 0, 0, 1 | no | no | `TRUE` | `ReadsInFileFormat` |
+| `store_fixed` | 3 | 1, 1, 2 | yes | yes | `TRUE` | all three |
 
 ### Run and read the results
 
@@ -247,11 +244,10 @@ Invariants: `StoreConsistent` (after a finished run with nothing touching the st
 | `store_before` | `StoreConsistent` fails | Run 1 builds U = 1 and D; run 2 is forced, writes U = 2, then is interrupted; run 3 finds U's old record current, so a read of U gives 2 but D was built from 1 |
 | `store_formats_before` | `ReadsRecordedFormat` fails | Run 1 stores U in format 2; U's format changes to 1; run 2 writes U's file in format 1 and is interrupted before removing the other: the record names format 2, but a read takes the format 1 file |
 | `store_fixed` | Passes | — |
-| `store_reads_fixed` | `ReadsInFileFormat` fails, until bug 6 is fixed | Run 1 stores U in format 1; U's format changes to 2; run 2 writes U's file in format 2, removes the format 1 file, and is interrupted before the record: the record names format 1, and the only file is in format 2 |
 
 A run that differs from this table means the spec and the code disagree: read the trace against the Julia functions its actions name, and fix whichever is wrong. The model checker exits 12 when an invariant fails and prints the trace as a numbered list of states. Read only the variables that change from one state to the next.
 
-The first versions of these specs, which modelled only `5bc8f49` and the first fix (no requeue, no shrinking capacity, one format), were run with everystate 0.4.4 on Nov 30, 2026, and gave the expected results; that is how bugs 1–3 were found. The current versions, which model `src/` as it is now, were run the same evening: every config gave the result in this table (`crash_before` through `CrashFailsOnlyItsJobs`), and `crash_fixed`, `slots_fixed` and `store_fixed` explored 2,241, 85 and 20,672 distinct states without an error or a deadlock.
+The first versions of these specs, which modelled only `5bc8f49` and the first fix (no requeue, no shrinking capacity, one format), were run with everystate 0.4.4 on Nov 30, 2026, and gave the expected results; that is how bugs 1–3 were found. The current versions, which model `src/` as it is now, were run the same evening: every config gave the result in this table (`crash_before` through `CrashFailsOnlyItsJobs`), and `crash_fixed`, `slots_fixed` and `store_fixed` explored 2,241, 85 and 20,672 distinct states without an error or a deadlock. A config `store_reads_fixed` then showed bug 6 (record in format 1, only a format 2 file, after an interrupt between `write_object` and the record); with its fix, `store_fixed` checks `ReadsInFileFormat` too, and the config is gone. Rerun after that fix, every config again gave the result in this table, and `store_fixed` passed with all three invariants.
 
 ### Confirming a failure in Julia
 
@@ -278,6 +274,8 @@ All done, each fix with a test that fails without it. The revisions, oldest firs
 8. **Copied stores.** Revision "outdated: keep an object's new signature once its hash is verified": a build rewrites a record whose object has a new signature but the same contents, so a copied store is hashed once, not on every build.
 9. **Exhaustive small schedules (phase 6).** Revision "tests: explore every schedule of small pipelines, on 1 and 4 threads": `explore_schedules`, the four pipelines, tags, and the CI job.
 10. **Documentation.** This document, and the guarantees in the parallel-builds guide.
+11. **The specs as the code is now.** Revision "spec: model src/ as it is now in the TLA+ specs": `Fixed = TRUE` models requeue, shrinking capacity, late notice of deaths and two formats. It found bug 6.
+12. **Bug 6.** Revision "store: read an object in its own format when the record names another".
 
 ## Risks and open questions
 

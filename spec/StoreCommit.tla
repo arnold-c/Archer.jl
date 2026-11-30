@@ -61,8 +61,9 @@ FindFmt == IF Fixed /\ metaU.has /\ fileU[metaU.fmt] # 0
              THEN metaU.fmt
              ELSE IF fileU[1] # 0 THEN 1 ELSE 2
 FindU   == fileU[FindFmt]
-\* read_object reads that file in the recorded format (object_format)
-ReadFmt == IF metaU.has THEN metaU.fmt ELSE FindFmt
+\* read_object reads that file (object_format): before, in the recorded format;
+\* now, in the recorded format only if the file is in it, else in its own
+ReadFmt == IF metaU.has /\ ~Fixed THEN metaU.fmt ELSE FindFmt
 
 \* outdated_reason finds nothing to rebuild; now, a record must also
 \* describe the object (:object_changed otherwise)
@@ -180,8 +181,8 @@ ReadsRecordedFormat ==
 \* Between builds, a read of U uses the format of the file it reads. Stronger
 \* than ReadsRecordedFormat: it also covers an interrupt after write_object
 \* removed the old file but before the record was written, when only the
-\* new file exists and the record names the old format (bug 6, still open:
-\* tar_read fails until the next build rebuilds U).
+\* new file exists and the record names the old format (bug 6: tar_read
+\* failed until the next build rebuilt U).
 ReadsInFileFormat ==
     (pc = "idle" /\ HasU) => ReadFmt = FindFmt
 ===============================================================================

@@ -309,6 +309,7 @@ end
         meta_keys,
         find_object,
         object_files,
+        read_object,
         hash_file
 
     # A different value on every build, like a threaded floating-point reduction.
@@ -365,13 +366,24 @@ end
         )
     end
 
-    "Whether each key with two object files (a format change cut short) reads the one its record describes."
-    function reads_recorded_objects(store)
+    """
+    Whether every stored object reads back, and each key with two object files
+    (a format change cut short) reads the one its record describes.
+    """
+    function reads_back(store)
         s = open_store(store)
+        readable(key) = try
+            read_object(s, key)
+            true
+        catch e
+            e isa InterruptException && rethrow()
+            false
+        end
         return all(meta_keys(s)) do key
-            r = read_meta(s, key)
+            find_object(s, key) === nothing && return true
+            readable(key) || return false
             length(object_files(s, key)) < 2 ||
-                hash_file(find_object(s, key)) == r.value_hash
+                hash_file(find_object(s, key)) == read_meta(s, key).value_hash
         end
     end
 
@@ -420,7 +432,7 @@ end
         catch err
             err isa InterruptException || rethrow()
         end
-        reads_recorded_objects(store) || return false
+        reads_back(store) || return false
         build(later, scripted())
         store_consistent(store) || return false
         value(n) = tar_read(n; store, on_outdated = :ignore)
