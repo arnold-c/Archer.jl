@@ -7,14 +7,16 @@ include("common.jl")
 using Distributed
 
 pids = addprocs(2; exeflags = "--project=$(Base.active_project())")
-dir, script = project("""
+dir, script = project(
+    """
 using Distributed
 work(i) = (sleep(0.2); i)
 tar_pipeline(
     target(:crash, () -> exit()),
     $(join(("target(:t$i, () -> work($i))," for i in 1:6), "\n    "))
 )
-""")
+""",
+)
 s = try
     build(dir, script; executor = DistributedExecutor(pids; script), keep_going = true)
 finally
@@ -26,7 +28,7 @@ verdict(
     "bug 2, jobs are sent to a worker that has died",
     !isempty(innocent),
     [
-        "failed: $(sort!(collect(keys(s.errors))))";
+        "failed: $(sort!(collect(keys(s.errors))))"
         ["$k: $(first(split(s.errors[k], '\n')))" for k in innocent]
     ],
 )

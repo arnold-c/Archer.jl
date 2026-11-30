@@ -10,7 +10,8 @@ using Distributed
 
 const PER_WORKER = 2
 pids = addprocs(2; exeflags = "--project=$(Base.active_project())")
-dir, script = project("""
+dir, script = project(
+    """
 using Distributed
 function gate(name)
     mkpath("gate")
@@ -23,7 +24,8 @@ tar_pipeline(
     target(:b, () -> gate(:b)),
     target(:c, () -> gate(:c); slots = 2),
 )
-""")
+""",
+)
 runs = try
     executor = DistributedExecutor(pids; script, slots_per_worker = PER_WORKER)
     build(dir, script; executor)

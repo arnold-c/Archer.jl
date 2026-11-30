@@ -7,14 +7,16 @@
 
 include("common.jl")
 
-dir, script = project("""
+dir, script = project(
+    """
 # A different value on every build, like a threaded floating-point reduction.
 noisy() = Int(time_ns() % 1_000_003)
 tar_pipeline(
     target(:U, () -> noisy()),
     target(:D, U -> U + 1),
 )
-""")
+""",
+)
 store = store_of(dir)
 build(dir, script)
 Targets.write_object(Targets.open_store(store), :U, 999)
