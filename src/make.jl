@@ -627,6 +627,7 @@ function decide(ctx::BuildContext, t::Target)
         seed = seed_string(seed),
         forced = t.name in ctx.forced,
         root = ctx.root,
+        refresh_signatures = true,
     )
     return Decision(reason, dep_hashes, seed)
 end

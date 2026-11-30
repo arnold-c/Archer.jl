@@ -217,6 +217,7 @@ function plan_branching!(ctx::BuildContext, t::Target, cmd, code)
             forced,
             root = ctx.root,
             key,
+            refresh_signatures = true,
         )
         if reason === nothing
             progress.hashes[i] = stored_value_hash(ctx.store, key)

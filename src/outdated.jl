@@ -1,6 +1,6 @@
 """
     outdated_reason(store, t, cmd, code, dep_hashes; seed, forced = false,
-                    root = nothing, key = t.name)
+                    root = nothing, key = t.name, refresh_signatures = false)
 
 Why target `t` must be rebuilt, or `nothing` if it is up to date. The first rule
 that applies wins, so the reason is meaningful in logs and in `tar_outdated()`.
@@ -8,7 +8,10 @@ that applies wins, so the reason is meaningful in logs and in `tar_outdated()`.
 `dep_hashes` maps each upstream name to its current value hash, and `seed` is
 the recorded form of the seed it would run with ([`seed_string`](@ref)).
 
-`now` is the clock for `cue_age` (a parameter so tests can set it).
+`now` is the clock for `cue_age` (a parameter so tests can set it). With
+`refresh_signatures` (as in a build), a record whose object has a new
+signature but the same contents, as in a copied store, is rewritten with the
+new signature, so the next check is cheap again.
 
 Reasons, in order: `:forced`, `:always`, `:condition`, `:no_source`, `:errored`
 (the last build failed, whether or not an earlier value is stored), `:missing`,
@@ -33,6 +36,7 @@ function outdated_reason(
     root::Union{Nothing, AbstractString} = nothing,
     key = t.name,
     now::Dates.DateTime = Dates.now(Dates.UTC),
+    refresh_signatures::Bool = false,
 )
     forced && return :forced
     t.cue == :always && return :always
@@ -56,7 +60,8 @@ function outdated_reason(
     t.cue == :never && stored && return nothing
     record === nothing || isempty(record.error) || return :errored
     (record === nothing || !stored) && return :missing
-    object_changed(store, key, record) && return :object_changed
+    object_changed(store, key, record; refresh = refresh_signatures) &&
+        return :object_changed
     expired(t.cue, record.built_at, now) && return :expired
     record.hash_source == "lowered" &&
         record.julia_version != string(VERSION) &&
@@ -86,14 +91,18 @@ end
 """
 Whether `key`'s object is not the one its record was written for. A changed
 signature alone is not enough (copying a store changes it): the object's
-contents must differ from the recorded value hash too.
+contents must differ from the recorded value hash too. If they do not, and
+`refresh`, the record keeps the new signature.
 """
-function object_changed(store::Store, key, record::Record)
+function object_changed(store::Store, key, record::Record; refresh::Bool = false)
     isempty(record.object_signature) && return false # recorded before signatures
     path = find_object(store, key)
     path === nothing && return false
-    object_signature(path) == record.object_signature && return false
-    return hash_file(path) != record.value_hash
+    signature = object_signature(path)
+    signature == record.object_signature && return false
+    hash_file(path) == record.value_hash || return true
+    refresh && write_meta(store, key, update(record; object_signature = signature))
+    return false
 end
 
 "Value hash of an up-to-date target: from its record, or from its object if it has none. (For a file target the record's hash equals the files' current hash, or it would not be up to date.)"
@@ -161,18 +170,22 @@ end
         CommandHash,
         object_signature,
         hash_file,
-        update
+        update,
+        read_meta,
+        find_object
     mktempdir() do dir
         s = open_store(joinpath(dir, "_targets"))
         t = target(:u, () -> 1)
-        reason() = outdated_reason(
+        reason(; kwargs...) = outdated_reason(
             s,
             t,
             CommandHash("c", :source),
             "k",
             Dict{Symbol, String}();
             seed = "",
+            kwargs...,
         )
+        recorded_signature() = read_meta(s, :u).object_signature
         path = write_object(s, :u, 1)
         good = Record(
             command_hash = "c",
@@ -184,10 +197,38 @@ end
         @test reason() === nothing
         write_object(s, :u, 1) # rewritten with the same contents, as in a copied store
         @test reason() === nothing
+        @test recorded_signature() == good.object_signature # only a build refreshes it
+        @test reason(; refresh_signatures = true) === nothing
+        @test recorded_signature() == object_signature(find_object(s, :u))
+        write_meta(s, :u, good)
         write_object(s, :u, 2) # a rebuild wrote its object, then was interrupted
         @test reason() == :object_changed
+        @test reason(; refresh_signatures = true) == :object_changed
         write_meta(s, :u, update(good; object_signature = "")) # a record from before
         @test reason() === nothing
+    end
+end
+
+@testitem "a copied store is up to date and keeps its new object signatures" begin
+    using Targets: open_store, read_meta, find_object, object_signature, meta_keys
+    p = tar_pipeline(
+        target(:a, () -> 1),
+        target(:grid, () -> [1, 2]),
+        target(:each, grid -> grid * 10; pattern = :grid),
+        target(:total, (a, each) -> a + sum(each)),
+    )
+    mktempdir() do dir
+        build(store) = tar_make(p; store, root = dir, io = devnull)
+        original = joinpath(dir, "_targets")
+        build(original)
+        copied = joinpath(dir, "copied")
+        cp(original, copied) # new inodes and modification times
+        s = open_store(copied)
+        current(key) = object_signature(find_object(s, key))
+        stale = [k for k in meta_keys(s) if find_object(s, k) !== nothing]
+        @test any(k -> read_meta(s, k).object_signature != current(k), stale)
+        @test isempty(build(copied).built)
+        @test all(k -> read_meta(s, k).object_signature == current(k), stale)
     end
 end
 
