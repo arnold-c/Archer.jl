@@ -2,7 +2,12 @@ module TargetsDistributedExt
 
 # Loaded once Distributed is: implements DistributedExecutor.
 
-using Distributed: Distributed, remotecall_eval, remotecall_fetch
+using Distributed:
+    Distributed,
+    ProcessExitedException,
+    procs,
+    remotecall_eval,
+    remotecall_fetch
 using Targets: Targets, DistributedExecutor, Job, JobResult
 
 function Targets.distributed_start!(e::DistributedExecutor, ctx)
@@ -51,17 +56,14 @@ function check_same_code(e::DistributedExecutor, ctx)
     end
 end
 
-function Targets.distributed_submit!(e::DistributedExecutor, job::Job, slots::Int)
-    pid = Targets.pick_worker(e)
+Targets.distributed_lost(e::DistributedExecutor) = setdiff(e.pids, procs())
+
+function Targets.distributed_submit!(e::DistributedExecutor, job::Job, slots::Int, pid::Int)
     if job.load_error !== nothing
         # nothing to send: fail here
-        e.used[pid] += slots
-        e.assigned[job.key] = (pid, slots)
         put!(e.results, Targets.execute(job))
         return nothing
     end
-    e.used[pid] += slots
-    e.assigned[job.key] = (pid, slots)
     results = e.results
     @async begin
         r = try
@@ -81,11 +83,20 @@ function Targets.distributed_submit!(e::DistributedExecutor, job::Job, slots::In
                 job.code,
                 job.dep_hashes,
                 job.pattern_use,
-                min(slots, e.slots_per_worker),
+                slots,
             )
             Targets.from_remote(job, rr)
         catch err
-            JobResult(job, nothing, "", (;), 0.0, err, catch_backtrace())
+            lost = err isa ProcessExitedException
+            JobResult(
+                job,
+                nothing,
+                "",
+                (;),
+                0.0,
+                lost ? Targets.WorkerLost(pid) : err,
+                lost ? nothing : catch_backtrace(),
+            )
         end
         put!(results, r)
     end

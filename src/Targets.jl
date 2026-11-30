@@ -81,6 +81,8 @@ include("scheduler.jl")
 
 include("jobs.jl")
 
+include("slots.jl")
+
 include("executors.jl")
 export Executor, TaskExecutor, DistributedExecutor
 

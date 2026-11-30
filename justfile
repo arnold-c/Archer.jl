@@ -23,3 +23,7 @@ repro *names:
       julia --project="{{ justfile_directory() }}" --startup-file=no "spec/repro/$r.jl"
       echo "$r exit $?"
     done
+
+# Run the Supposition properties that check the fixes (test items tagged :verification)
+properties *args:
+    juliati --filter ':verification in tags' {{ args }}

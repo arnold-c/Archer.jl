@@ -160,6 +160,109 @@ end
     end
 end
 
+@testmodule Schedules begin
+    using Targets:
+        Targets,
+        Executor,
+        Job,
+        JobResult,
+        SharedSlots,
+        WorkerSlots,
+        WorkerLost,
+        execute_granted
+    export ScriptedExecutor, Stuck, chooser
+
+    "The scheduler waited for a result while nothing was running: a deadlock."
+    struct Stuck <: Exception end
+
+    """
+        ScriptedExecutor(choose; workers = 0, per_worker = 1, kill_at = 0, victim = 1)
+
+    Runs each job when it is submitted, in the calling task, and hands results
+    back in the order `choose(n)` picks (an index into the `n` finished jobs), so
+    a test decides the order of events. With `workers = 0` the build has
+    `per_worker` slots in this process (like `jobs = per_worker`); otherwise
+    workers `1:workers` have `per_worker` slots each, and at take number
+    `kill_at` worker `victim` dies: the jobs still running on it (listed in
+    `lost`) come back as `WorkerLost`. Jobs sent to a dead worker are listed in
+    `sent_to_dead`; overfilling a place is an error. Setting `crashed` (from a
+    fault point inside a job) makes the next take raise an interrupt, once.
+    """
+    mutable struct ScriptedExecutor <: Executor
+        const choose::Function
+        const workers::Int
+        const per_worker::Int
+        const kill_at::Int
+        const victim::Int
+        const done::Vector{Tuple{JobResult, Int, Int}} # result, place, slots
+        const load::Dict{Int, Int}
+        const dead::Vector{Int}
+        const lost::Vector{String}
+        const sent_to_dead::Vector{String}
+        takes::Int
+        crashed::Bool
+    end
+    ScriptedExecutor(
+        choose;
+        workers = 0,
+        per_worker = 1,
+        kill_at = 0,
+        victim = 1,
+    ) = ScriptedExecutor(
+        choose,
+        workers,
+        per_worker,
+        kill_at,
+        victim,
+        Tuple{JobResult, Int, Int}[],
+        Dict{Int, Int}(),
+        Int[],
+        String[],
+        String[],
+        0,
+        false,
+    )
+
+    Targets.capacity(e::ScriptedExecutor) = max(e.workers, 1) * e.per_worker
+    Targets.slot_pool(e::ScriptedExecutor) = e.workers == 0 ?
+        SharedSlots(e.per_worker) :
+        WorkerSlots(1:e.workers, e.per_worker)
+    Targets.lost_workers(e::ScriptedExecutor) = copy(e.dead)
+    Targets.runs_inline(::ScriptedExecutor, job::Job) = job.target.deployment === :main
+
+    function Targets.submit!(e::ScriptedExecutor, job::Job, slots::Int, place::Int)
+        place in e.dead && push!(e.sent_to_dead, job.key)
+        e.load[place] = get(e.load, place, 0) + slots
+        e.load[place] <= e.per_worker ||
+            error("place $place overfilled: $(e.load[place]) > $(e.per_worker) slots")
+        push!(e.done, (execute_granted(job, slots), place, slots))
+        return nothing
+    end
+
+    function Targets.take_result!(e::ScriptedExecutor)
+        isempty(e.done) && throw(Stuck())
+        e.takes += 1
+        e.takes == e.kill_at && kill!(e, e.victim)
+        if e.crashed
+            e.crashed = false # abandon!'s takes then drain the rest normally
+            throw(InterruptException())
+        end
+        r, place, slots = popat!(e.done, e.choose(length(e.done)))
+        e.load[place] -= slots
+        place in e.dead || return r
+        return JobResult(r.job, nothing, "", (;), 0.0, WorkerLost(place), nothing)
+    end
+
+    function kill!(e::ScriptedExecutor, pid::Int)
+        push!(e.dead, pid)
+        append!(e.lost, (r.job.key for (r, place, _) in e.done if place == pid))
+        return nothing
+    end
+
+    "Replay `choices` drawn by Supposition, then always take the first job."
+    chooser(choices) = (c = copy(choices); n -> isempty(c) ? 1 : mod1(popfirst!(c), n))
+end
+
 @testmodule JETChecks begin
     using Targets: Targets
     using TOML: TOML

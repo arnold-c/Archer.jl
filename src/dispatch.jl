@@ -79,7 +79,7 @@ function run_jobs!(
     keep_going::Bool,
 )
     jobs = capacity(executor)
-    state = (pending = Job[], executor, running = Ref(0), used = Ref(0))
+    state = (pending = Job[], executor, running = Ref(0), pool = slot_pool(executor))
     failure = Ref{Any}(nothing)
     try
         while true
@@ -96,7 +96,8 @@ function run_jobs!(
             end
             r = take_result!(executor)
             state.running[] -= 1
-            state.used[] -= job_slots(r.job.target, jobs)
+            release!(state.pool, r.job.key)
+            r.exception isa WorkerLost && lose!(state.pool, r.exception.pid)
             handle_result!(ctx, queue, r, failure; keep_going)
         end
     catch e
@@ -156,10 +157,15 @@ end
 # Start pending jobs in order while they fit; returns whether any job started.
 function dispatch!(ctx::BuildContext, queue::ReadyQueue, state, failure; jobs, keep_going)
     started = false
+    foreach(pid -> lose!(state.pool, pid), lost_workers(state.executor))
     while !isempty(state.pending)
+        if !live(state.pool)
+            failure[] = something(failure[], NoWorkersLeft(length(state.pending)))
+            return started
+        end
         job = first(state.pending)
         slots = job_slots(job.target, jobs)
-        (state.used[] == 0 || state.used[] + slots <= jobs) || return started
+        fits(state.pool, slots) || return started
         popfirst!(state.pending)
         log_start!(ctx, job)
         started = true
@@ -167,12 +173,21 @@ function dispatch!(ctx::BuildContext, queue::ReadyQueue, state, failure; jobs, k
             handle_result!(ctx, queue, execute_granted(job, slots), failure; keep_going)
             return started # planning may have new work now
         end
-        state.used[] += slots
+        grant = acquire!(state.pool, job.key, slots)
         state.running[] += 1
-        submit!(state.executor, job, slots)
+        submit!(state.executor, job, grant.slots, grant.place)
     end
     return started
 end
+
+"Every worker of the build has died, with `pending` jobs still to start."
+struct NoWorkersLeft <: Exception
+    pending::Int
+end
+Base.showerror(io::IO, e::NoWorkersLeft) = print(
+    io,
+    "every worker has died; $(e.pending) job(s) could not start",
+)
 
 function handle_result!(
     ctx::BuildContext,
@@ -536,6 +551,93 @@ end
             i -> tar_read(name(i); store) == value[i],
             filter(i -> outcome[i] === :built, eachindex(spec)),
         )
+    end
+    @test check_result(report).holds
+end
+
+@testitem "property: a lost worker fails only the jobs that were on it" tags = [
+    :verification,
+] setup = [Properties, Schedules] begin
+    using Targets: open_store, read_events, NoWorkersLeft
+
+    spec_target = @composed (
+        back = Data.Vectors(Data.Integers(1, 4); max_size = 3),
+        slots = Data.SampledFrom([1, 1, 2, :all]),
+    ) -> (; back, slots)
+    dep_indices(i, s) = sort!(unique(i - k for k in s.back if k < i))
+    name(i) = Symbol(:t, i)
+    pipeline(spec) = tar_pipeline((
+        target(
+            name(i),
+            (xs...) -> i + sum(xs; init = 0);
+            deps = name.(dep_indices(i, s)),
+            slots = s.slots,
+        )
+        for (i, s) in enumerate(spec)
+    )...)
+    "Each target's value when built: its number plus its dependencies' values."
+    function values_of(spec)
+        v = Int[]
+        for (i, s) in enumerate(spec)
+            push!(v, i + sum(d -> v[d], dep_indices(i, s); init = 0))
+        end
+        return v
+    end
+    "The targets downstream of `failed`, which a keep-going build blocks."
+    function blocked_by(spec, failed)
+        blocked = Set{Symbol}()
+        for (i, s) in enumerate(spec)
+            any(d -> name(d) in failed || name(d) in blocked, dep_indices(i, s)) &&
+                push!(blocked, name(i))
+        end
+        return blocked
+    end
+
+    report = @check config = check_config(;
+        max_examples = 80,
+    ) rng = property_rng() function lost_worker_fails_only_its_jobs(
+        spec = sized(spec_target, 6),
+        workers = Data.Integers(1, 3),
+        per_worker = Data.Integers(1, 2),
+        kill_at = Data.Integers(1, 8),
+        victim = Data.Integers(1, 3),
+        choices = Data.Vectors(Data.Integers(1, 8); max_size = 20),
+    )
+        e = ScriptedExecutor(
+            chooser(choices);
+            workers,
+            per_worker,
+            kill_at,
+            victim = mod1(victim, workers),
+        )
+        dir = mktempdir()
+        store = joinpath(dir, "_targets")
+        summary = try
+            tar_make(
+                pipeline(spec);
+                store,
+                root = dir,
+                io = devnull,
+                executor = e,
+                keep_going = true,
+            )
+        catch err
+            err isa NoWorkersLeft || rethrow()
+            nothing
+        end
+        isempty(e.sent_to_dead) || return false
+        events = read_events(open_store(store))
+        lost = Set(Symbol.(e.lost))
+        Set(Symbol(ev.key) for ev in events if ev.status === :errored) == lost ||
+            return false
+        # the build stops only once no worker is left
+        summary === nothing && return length(e.dead) == workers
+        blocked = blocked_by(spec, lost)
+        Set(summary.errored) == lost && Set(summary.blocked) == blocked || return false
+        v = values_of(spec)
+        built = [i for i in eachindex(spec) if !(name(i) in lost || name(i) in blocked)]
+        Set(summary.built) == Set(name.(built)) || return false
+        return all(i -> tar_read(name(i); store, on_outdated = :ignore) == v[i], built)
     end
     @test check_result(report).holds
 end

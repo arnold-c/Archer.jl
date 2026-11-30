@@ -193,6 +193,18 @@ end
 has_object(s::Store, key) = find_object(s, key) !== nothing
 
 """
+    object_signature(path)
+
+Cheap fingerprint of an object file: its size, modification time and inode.
+Every write replaces the file (see [`atomic_write`](@ref)), so a new inode
+shows a rewrite even within the clock's resolution.
+"""
+function object_signature(path::AbstractString)
+    st = stat(path)
+    return string(st.size, ":", st.mtime, ":", st.inode)
+end
+
+"""
     read_object(s, key)
 
 The stored object of `key`, read in the format recorded in its metadata (or,
@@ -259,6 +271,9 @@ Base.@kwdef struct Record
     file_scalar::Bool = true
     file_signatures::Vector{String} = String[]
     file_hashes::Vector{String} = String[]
+    # The object file's signature when this record was written (see
+    # `object_signature`); empty in records from before it was kept.
+    object_signature::String = ""
     # A branching target lists its branches (ids and value hashes, in pattern order);
     # a target that is some target's pattern lists the identity hashes of its elements.
     branches::Vector{String} = String[]

@@ -4,15 +4,37 @@
 """
     Executor
 
-Where jobs run. An executor has a `capacity` (slots), `submit!(exec, job,
-slots)` starts a job, and `take_result!(exec)` waits for the next
-[`JobResult`](@ref). `start!` and `stop!` bracket a build. See
-[`TaskExecutor`](@ref).
+Where jobs run. An executor has a `capacity` (slots) and a
+[`slot_pool`](@ref) that decides where each job runs; `submit!(exec, job,
+slots, place)` starts a job there with `slots` granted, and
+`take_result!(exec)` waits for the next [`JobResult`](@ref).
+`lost_workers(exec)` names places that have gone since the build started.
+`start!` and `stop!` bracket a build. See [`TaskExecutor`](@ref).
 """
 abstract type Executor end
 
 start!(::Executor, ctx) = nothing
 stop!(::Executor) = nothing
+
+"The [`SlotPool`](@ref) of a build on executor `e`: by default, its capacity shared."
+slot_pool(e::Executor) = SharedSlots(capacity(e))
+
+"Places of `e` known to have gone (dead workers), so no job is sent there."
+lost_workers(::Executor) = Int[]
+
+"""
+    WorkerLost(pid)
+
+The error of a job whose worker process died while it ran. Only that
+worker's jobs fail; the build stops sending jobs to it.
+"""
+struct WorkerLost <: Exception
+    pid::Int
+end
+Base.showerror(io::IO, e::WorkerLost) = print(
+    io,
+    "worker $(e.pid) died while running this job",
+)
 
 """
     TaskExecutor(n)
@@ -30,7 +52,7 @@ TaskExecutor(n::Union{Integer, Symbol}) = TaskExecutor(
 )
 
 capacity(e::TaskExecutor) = e.jobs
-function submit!(e::TaskExecutor, job::Job, slots::Int)
+function submit!(e::TaskExecutor, job::Job, slots::Int, ::Int)
     results = e.results
     Threads.@spawn put!(results, execute_granted(job, slots))
     return nothing
@@ -59,8 +81,6 @@ struct DistributedExecutor <: Executor
     script::String
     slots_per_worker::Int
     results::Channel{JobResult}
-    used::Dict{Int, Int}                    # slots in use per worker
-    assigned::Dict{String, Tuple{Int, Int}} # job key => (worker, slots)
 end
 function DistributedExecutor(
     pids;
@@ -74,17 +94,17 @@ function DistributedExecutor(
         abspath(script),
         Int(slots_per_worker),
         Channel{JobResult}(Inf),
-        Dict{Int, Int}(Int(p) => 0 for p in pids),
-        Dict{String, Tuple{Int, Int}}(),
     )
 end
 
 capacity(e::DistributedExecutor) = length(e.pids) * e.slots_per_worker
+slot_pool(e::DistributedExecutor) = WorkerSlots(e.pids, e.slots_per_worker)
 runs_inline(::DistributedExecutor, job::Job) = job.target.deployment === :main
 
 # Implemented by the Distributed extension.
 function distributed_start! end
 function distributed_submit! end
+function distributed_lost end
 
 function require_distributed()
     isempty(methods(distributed_start!)) &&
@@ -95,23 +115,15 @@ start!(e::DistributedExecutor, ctx) = (
     require_distributed();
     Base.invokelatest(distributed_start!, e, ctx)
 )
-submit!(e::DistributedExecutor, job::Job, slots::Int) = Base.invokelatest(
+submit!(e::DistributedExecutor, job::Job, slots::Int, pid::Int) = Base.invokelatest(
     distributed_submit!,
     e,
     job,
     slots,
+    pid,
 )
-function take_result!(e::DistributedExecutor)
-    r = take!(e.results)
-    pid, slots = pop!(e.assigned, r.job.key)
-    e.used[pid] -= slots
-    return r
-end
-
-"The worker with the most free slots."
-function pick_worker(e::DistributedExecutor)
-    return argmax(pid -> e.slots_per_worker - e.used[pid], e.pids)
-end
+take_result!(e::DistributedExecutor) = take!(e.results)
+lost_workers(e::DistributedExecutor) = Base.invokelatest(distributed_lost, e)::Vector{Int}
 
 ## The worker side, called through Distributed by the extension.
 

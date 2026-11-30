@@ -12,7 +12,8 @@ the recorded form of the seed it would run with ([`seed_string`](@ref)).
 
 Reasons, in order: `:forced`, `:always`, `:condition`, `:no_source`, `:errored`
 (the last build failed, whether or not an earlier value is stored), `:missing`,
-`:expired`,
+`:object_changed` (the object is not the one the record describes, as after an
+interrupt between writing them), `:expired`,
 `:julia_version_changed`, `:command_changed`, `:seed_changed`, `:format_changed`,
 `:code_changed`, `:deps_changed`,
 `:upstream_changed`, `:file_changed`, `:url_changed`. File targets are re-checked on every call
@@ -55,6 +56,7 @@ function outdated_reason(
     t.cue == :never && stored && return nothing
     record === nothing || isempty(record.error) || return :errored
     (record === nothing || !stored) && return :missing
+    object_changed(store, key, record) && return :object_changed
     expired(t.cue, record.built_at, now) && return :expired
     record.hash_source == "lowered" &&
         record.julia_version != string(VERSION) &&
@@ -79,6 +81,19 @@ function outdated_reason(
             return :file_changed
     end
     return nothing
+end
+
+"""
+Whether `key`'s object is not the one its record was written for. A changed
+signature alone is not enough (copying a store changes it): the object's
+contents must differ from the recorded value hash too.
+"""
+function object_changed(store::Store, key, record::Record)
+    isempty(record.object_signature) && return false # recorded before signatures
+    path = find_object(store, key)
+    path === nothing && return false
+    object_signature(path) == record.object_signature && return false
+    return hash_file(path) != record.value_hash
 end
 
 "Value hash of an up-to-date target: from its record, or from its object if it has none. (For a file target the record's hash equals the files' current hash, or it would not be up to date.)"
@@ -134,6 +149,46 @@ end
 
 function tar_outdated(; script::AbstractString = default_script(), kwargs...)
     return tar_outdated(load_pipeline(script); kwargs...)
+end
+
+@testitem "a record that no longer describes its object is :object_changed" begin
+    using Targets:
+        outdated_reason,
+        open_store,
+        write_object,
+        write_meta,
+        Record,
+        CommandHash,
+        object_signature,
+        hash_file,
+        update
+    mktempdir() do dir
+        s = open_store(joinpath(dir, "_targets"))
+        t = target(:u, () -> 1)
+        reason() = outdated_reason(
+            s,
+            t,
+            CommandHash("c", :source),
+            "k",
+            Dict{Symbol, String}();
+            seed = "",
+        )
+        path = write_object(s, :u, 1)
+        good = Record(
+            command_hash = "c",
+            code_hash = "k",
+            value_hash = hash_file(path),
+            object_signature = object_signature(path),
+        )
+        write_meta(s, :u, good)
+        @test reason() === nothing
+        write_object(s, :u, 1) # rewritten with the same contents, as in a copied store
+        @test reason() === nothing
+        write_object(s, :u, 2) # a rebuild wrote its object, then was interrupted
+        @test reason() == :object_changed
+        write_meta(s, :u, update(good; object_signature = "")) # a record from before
+        @test reason() === nothing
+    end
 end
 
 @testitem "outdated_reason reports the first applicable reason" begin
@@ -201,4 +256,90 @@ end
         never = target(:m, clean -> 1; cue = :never)
         @test outdated_reason(s, never, cmd, "k1", deps; seed = "") === nothing
     end
+end
+
+@testitem "property: a build interrupted between object and record is repaired by the next" tags = [
+    :verification,
+] setup = [Properties, Schedules] begin
+    using Targets: FAULT, open_store, read_meta, find_object, hash_file
+
+    # A different value on every build, like a threaded floating-point reduction.
+    # The clock, not a global counter: code discovery may hash globals a target
+    # reaches, which would make the target outdated on every run and hide the bug.
+    noisy() = Int(time_ns() % 1_000_003)
+    spec_target = @composed (
+        back = Data.Vectors(Data.Integers(1, 3); max_size = 2),
+        noisy = Data.Booleans(),
+    ) -> (; back, noisy)
+    dep_indices(i, s) = sort!(unique(i - k for k in s.back if k < i))
+    name(i) = Symbol(:t, i)
+    pipeline(spec) = tar_pipeline((
+        target(
+            name(i),
+            (xs...) -> (s.noisy ? noisy() : i) + sum(xs; init = 0);
+            deps = name.(dep_indices(i, s)),
+        )
+        for (i, s) in enumerate(spec)
+    )...)
+
+    "Whether every record describes its object, and no temporary file is left."
+    function store_consistent(store, names)
+        s = open_store(store)
+        for n in names
+            r = read_meta(s, n)
+            path = find_object(s, n)
+            (r === nothing || path === nothing) && continue
+            r.value_hash == hash_file(path) || return false
+        end
+        return !any(contains(".tmp-"), readdir(joinpath(store, "objects")))
+    end
+
+    report = @check config = check_config(;
+        max_examples = 60,
+    ) rng = property_rng() function interrupted_build_is_repaired(
+        spec = sized(spec_target, 4),
+        force = Data.Booleans(),
+        point = Data.SampledFrom([:object_written, :before_record]),
+        occurrence = Data.Integers(1, 4),
+        jobs = Data.Integers(1, 3),
+        choices = Data.Vectors(Data.Integers(1, 8); max_size = 10),
+    )
+        p = pipeline(spec)
+        dir = mktempdir()
+        store = joinpath(dir, "_targets")
+        scripted() = ScriptedExecutor(chooser(choices); per_worker = jobs)
+        build(e; kwargs...) = tar_make(
+            p;
+            store,
+            root = dir,
+            io = devnull,
+            executor = e,
+            kwargs...,
+        )
+        build(scripted())
+        e = scripted()
+        seen = Ref(0)
+        # a job cannot raise an interrupt (its errors become its result), so
+        # it ends early and has the executor raise one on its next take
+        function crash(at, key)
+            (at === point && (seen[] += 1) == occurrence) || return nothing
+            at === :before_record && throw(InterruptException())
+            e.crashed = true
+            error("crashed after writing the object of $key")
+        end
+        try
+            Targets.with(() -> build(e; force), FAULT => crash)
+        catch err
+            err isa InterruptException || rethrow()
+        end
+        build(scripted())
+        store_consistent(store, name.(eachindex(spec))) || return false
+        value(n) = tar_read(n; store, on_outdated = :ignore)
+        return all(eachindex(spec)) do i
+            s = spec[i]
+            s.noisy ||
+                value(name(i)) == i + sum(d -> value(name(d)), dep_indices(i, s); init = 0)
+        end
+    end
+    @test check_result(report).holds
 end

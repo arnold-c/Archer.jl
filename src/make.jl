@@ -666,6 +666,7 @@ function commit!(ctx::BuildContext, r::JobResult; keep_going::Bool)
         stops_build(t, keep_going) && throw(r.exception)
         return true
     end
+    fault_point(:before_record, job.key)
     write_meta(ctx.store, t.name, job_record(r))
     # a value computed on another process is loaded from the store when needed
     ctx.remaining[t.name] > 0 && !(r.value isa Unloaded) && (ctx.values[t.name] = r.value)

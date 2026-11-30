@@ -194,12 +194,13 @@ for using more than one machine. For many small targets, `jobs = n` is cheaper.
 
 ### Slots on workers
 
-The build has `slots_per_worker` slots per worker (default 1), and each job goes to the
-worker with the most free slots. A job always runs on a single worker, so it is given at
-most `slots_per_worker` slots there (that is what `tar_slots()` returns). A target with
-more `slots` than that still occupies them in the build, which keeps other jobs from
-starting: a `slots = :all` target waits for every worker to finish its jobs, then runs alone
-on one of them.
+The build has `slots_per_worker` slots per worker (default 1). A job always runs on a
+single worker, so it is given at most `slots_per_worker` slots there (that is what
+`tar_slots()` returns), and it goes to the worker with the most free slots among those
+with room for it: a job waits until one worker has its slots free, even when as many are
+free across several workers. A target with more `slots` than one worker has still occupies
+them in the build, which keeps other jobs from starting: a `slots = :all` target waits for
+every worker to finish its jobs, then runs alone on one of them.
 
 ### Threads on workers
 
@@ -239,7 +240,9 @@ the start-up check names the targets whose code differs. For Slurm clusters, see
 - Each job's arguments are a copy, so a target that mutates them cannot affect other
   targets; `check_mutation` does not check jobs that run on workers.
 - A crash (for example a segmentation fault in a C library) ends that worker rather than
-  your session, and the target that was running on it fails.
+  your session. The targets that were running on it fail ("worker N died while running
+  this job"), and the build sends no more jobs to it. If every worker has died, the build
+  stops.
 - Warnings from targets are printed as `From worker N: ...`.
 - Quarto renders on workers never print their output.
 - `fresh = true` cannot be combined with `executor`: workers attach to the session that

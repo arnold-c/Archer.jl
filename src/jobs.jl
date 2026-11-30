@@ -180,8 +180,10 @@ value hash, and any extra record fields (a file target keeps no object).
 function persist_value(job::Job, value)
     t = job.target
     if job.branch > 0
-        path = write_object(job.store, job.key, value; format = resolve_format(t.format))
-        return value, object_hash(value, path), (;)
+        path = write_job_object(job, value)
+        return value,
+            object_hash(value, path),
+            (; object_signature = object_signature(path))
     end
     if t.format == :url
         urls, scalar = normalize_url_value(t, value)
@@ -208,18 +210,49 @@ function persist_value(job::Job, value)
             )
         return (scalar ? first(paths) : paths), state.value_hash, stored
     end
-    path = write_object(job.store, job.key, value; format = resolve_format(t.format))
-    stored = (;)
+    path = write_job_object(job, value)
+    stored = (; object_signature = object_signature(path))
     if job.pattern_use !== nothing && t.pattern === nothing
         has_branch_elements(value) ||
             error(
                 "target `$(t.name)` is the pattern of `$(job.pattern_use)`, so it must return a vector, " *
                     "not a `$(typeof(value))` (or define `Targets.branch_elements` for it)",
             )
-        stored = (; element_hashes = element_hashes(value), elements_recorded = true)
+        stored = (;
+            stored...,
+            element_hashes = element_hashes(value),
+            elements_recorded = true,
+        )
     end
     return value, object_hash(value, path), stored
 end
+
+function write_job_object(job::Job, value)
+    path = write_object(
+        job.store,
+        job.key,
+        value;
+        format = resolve_format(job.target.format),
+    )
+    fault_point(:object_written, job.key)
+    return path
+end
+
+"""
+A function `(point, key) -> nothing` that tests set to crash a build at a
+named point (see [`fault_point`](@ref)); `nothing` otherwise.
+"""
+const FAULT = ScopedValue{Union{Nothing, Function}}(nothing)
+
+"""
+    fault_point(point, key)
+
+A place where a test may crash the build (`FAULT`), between two writes that a
+real crash or interrupt could separate: `:object_written` (a job has written
+`key`'s object, not yet its record) and `:before_record` (the scheduler is
+about to write `key`'s record).
+"""
+fault_point(point::Symbol, key) = (f = FAULT[]; f === nothing || f(point, key); nothing)
 
 "The metadata record of a successful job."
 function job_record(r::JobResult)

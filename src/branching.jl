@@ -258,6 +258,7 @@ function commit_branch!(ctx::BuildContext, r::JobResult; keep_going::Bool)
         record_job_failure!(ctx, r)
         event!(ctx, job.key, :errored; r.seconds)
     else
+        fault_point(:before_record, job.key)
         write_meta(ctx.store, job.key, job_record(r))
         event!(ctx, job.key, :built; r.seconds)
     end
