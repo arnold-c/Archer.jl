@@ -342,7 +342,9 @@ end
     export overlapping
 end
 
-@testitem "independent targets run concurrently with jobs > 1" setup = [Concurrency] begin
+@testitem "independent targets run concurrently with jobs > 1" tags = [
+    :concurrency,
+] setup = [Concurrency] begin
     reset!()
     p = tar_pipeline(
         target(:a, () -> Concurrency.meet(:a, :b)),
@@ -365,9 +367,9 @@ end
     end
 end
 
-@testitem "deployment = :main runs in the calling task, one at a time" setup = [
-    Concurrency,
-] begin
+@testitem "deployment = :main runs in the calling task, one at a time" tags = [
+    :concurrency,
+] setup = [Concurrency] begin
     reset!()
     p = tar_pipeline(
         target(:m1, () -> Concurrency.enter_exit(:m1); deployment = :main),
@@ -385,9 +387,9 @@ end
     @test !(:m2 in overlapping(:m1).seen)
 end
 
-@testitem "slots = :all runs alone, is not overtaken, and sees all slots" setup = [
-    Concurrency,
-] begin
+@testitem "slots = :all runs alone, is not overtaken, and sees all slots" tags = [
+    :concurrency,
+] setup = [Concurrency] begin
     reset!()
     p = tar_pipeline(
         target(:a, () -> Concurrency.enter_exit(:a)),
@@ -413,9 +415,9 @@ end
     @test 1 <= overlapping(:pair).most <= 2
 end
 
-@testitem "a failure lets running jobs commit, then stops the build" setup = [
-    Concurrency,
-] begin
+@testitem "a failure lets running jobs commit, then stops the build" tags = [
+    :concurrency,
+] setup = [Concurrency] begin
     p = tar_pipeline(
         target(:bad, () -> error("boom")),
         target(:slow, () -> (sleep(0.3); 1)),
@@ -431,7 +433,9 @@ end
     end
 end
 
-@testitem "branches run as concurrent jobs" setup = [Concurrency] begin
+@testitem "branches run as concurrent jobs" tags = [:concurrency] setup = [
+    Concurrency,
+] begin
     reset!()
     p = tar_pipeline(
         target(:grid, () -> [:x, :y]),
@@ -786,7 +790,70 @@ end
     @test check_result(report).holds
 end
 
-@testitem "an interrupt in a job run in the scheduler task stops the build" begin
+@testitem "every schedule of a small pipeline builds the same store" tags = [
+    :verification,
+    :concurrency,
+] setup = [Schedules] begin
+    pipelines = [
+        "diamond" => tar_pipeline(
+            target(:a, () -> 1),
+            target(:b, a -> a + 1),
+            target(:c, a -> a * 10),
+            target(:d, (b, c) -> b + c),
+        ),
+        "slots = :all" => tar_pipeline(
+            target(:x, () -> 1),
+            target(:y, () -> 2),
+            target(:big, x -> x * 100; slots = :all),
+            target(:z, y -> y + 1),
+            target(:w, (big, z) -> big + z),
+        ),
+        "two :main targets" => tar_pipeline(
+            target(:m1, () -> 1; deployment = :main),
+            target(:m2, () -> 2; deployment = :main),
+            target(:s1, () -> 3),
+            target(:s2, () -> 4),
+            target(:sum, (m1, m2, s1, s2) -> m1 + m2 + s1 + s2),
+        ),
+        "three branches" => tar_pipeline(
+            target(:grid, () -> [1, 2, 3]),
+            target(:each, grid -> grid * 2; pattern = :grid),
+            target(:total, each -> sum(each)),
+        ),
+    ]
+    # two slots shared in this process, and two workers with one each
+    executors = [
+        choose -> ScriptedExecutor(choose; per_worker = 2),
+        choose -> ScriptedExecutor(choose; workers = 2, per_worker = 1),
+    ]
+    values(p, store) = Dict(n => tar_read(n; store, on_outdated = :ignore) for n in p.order)
+    build(p, store; kwargs...) = tar_make(
+        p;
+        store,
+        root = dirname(store),
+        io = devnull,
+        kwargs...,
+    )
+    limit = 5_000
+    for (label, p) in pipelines, executor in executors
+        reference = joinpath(mktempdir(), "_targets")
+        build(p, reference; jobs = 1)
+        expected = values(p, reference)
+        mismatches = 0
+        runs = explore_schedules(; limit) do choose
+            store = joinpath(mktempdir(), "_targets")
+            s = build(p, store; executor = executor(choose))
+            (s.built == p.order && values(p, store) == expected) || (mismatches += 1)
+        end
+        # every schedule was explored, and there was a choice to make
+        @test (label, 1 < runs < limit) == (label, true)
+        @test (label, mismatches) == (label, 0)
+    end
+end
+
+@testitem "an interrupt in a job run in the scheduler task stops the build" tags = [
+    :concurrency,
+] begin
     using Targets: open_store, read_meta
     interrupted() = throw(InterruptException())
     # with one slot every job runs in the scheduler task; with more, :main ones do

@@ -14,4 +14,8 @@ end
     end
 end
 
-@run_package_tests
+# `TARGETS_TEST_TAGS=concurrency,verification` runs only the test items with one
+# of those tags; CI runs those under one thread and under four this way.
+const TAGS = Symbol.(filter!(!isempty, split(get(ENV, "TARGETS_TEST_TAGS", ""), ',')))
+
+@run_package_tests filter = ti -> isempty(TAGS) || any(in(ti.tags), TAGS)

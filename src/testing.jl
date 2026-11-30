@@ -170,7 +170,7 @@ end
         WorkerSlots,
         WorkerLost,
         execute_granted
-    export ScriptedExecutor, Stuck, chooser
+    export ScriptedExecutor, Stuck, chooser, explore_schedules
 
     "The scheduler waited for a result while nothing was running: a deadlock."
     struct Stuck <: Exception end
@@ -288,6 +288,37 @@ end
         push!(e.dead, pid)
         append!(e.lost, (r.job.key for (r, place, _) in e.done if place == pid))
         return nothing
+    end
+
+    """
+        explore_schedules(f; limit = 50_000)
+
+    Call `f(choose)` once for every sequence of choices `choose(n)` can make
+    (returning an index in `1:n`), so a deterministic `f`, such as a build on a
+    `ScriptedExecutor`, runs under every order of events. Returns the number of
+    runs; `limit` means not every sequence was tried.
+    """
+    function explore_schedules(f; limit = 50_000)
+        todo = [Int[]] # choice prefixes not yet tried
+        runs = 0
+        while !isempty(todo) && runs < limit
+            prefix = pop!(todo)
+            taken = Int[]
+            function choose(n)
+                k = length(taken) + 1
+                if k > length(prefix)
+                    # a new decision: take 1 now, queue the others
+                    foreach(i -> push!(todo, [taken; i]), 2:n)
+                    push!(taken, 1)
+                else
+                    push!(taken, prefix[k])
+                end
+                return last(taken)
+            end
+            f(choose)
+            runs += 1
+        end
+        return runs
     end
 
     "Replay `choices` drawn by Supposition, then always take the first job."
