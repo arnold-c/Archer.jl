@@ -1,6 +1,7 @@
 """
     tar_read(name; pipeline = nothing, store = nothing, script = nothing,
-             on_outdated = default_on_outdated())
+             on_outdated = default_on_outdated(), on_cache = default_on_cache(),
+             cache = nothing, cache_dir = nothing)
 
 The stored value of target `name`. For a file target this is its path (or vector
 of paths), relative to the project root; for a branching target it is the vector
@@ -8,13 +9,26 @@ of its branch values in pattern order.
 
 The value is the last one stored, even if the target is no longer up to date.
 `on_outdated` says what happens then: `:warn` (the default), `:error`, or
-`:ignore` (which also skips the check). Set the default for a project with the
-`on_outdated` preference, e.g. in `LocalPreferences.toml`:
+`:ignore` (which also skips the check and `on_cache`). Set the default for a
+project with the `on_outdated` preference, e.g. in `LocalPreferences.toml`:
 
 ```toml
 [Targets]
 on_outdated = "error"
+on_cache = "restore"
 ```
+
+When caching is enabled and a requested target has a matching entry in the cache
+(reason `:cached`), `on_cache` says what to do before reading:
+
+- `:ask` (the default): in an interactive terminal, prompt `[y/n/exit]` to run
+  [`tar_restore`](@ref) on the whole pipeline first (`y` restores and returns
+  the restored value, `n` leaves the store untouched and returns the active
+  stored value, `exit` aborts); outside an interactive terminal, falls back to
+  `on_outdated` (`:warn` or `:error`).
+- `:restore`: run [`tar_restore`](@ref) automatically and return the restored value.
+- `:warn`: warn that a cached value is available and return the active stored value.
+- `:error`: throw an error asking to run [`tar_restore`](@ref).
 
 The check is [`tar_outdated`](@ref) on the script of the pipeline that built
 the store (or on `script`), so code edits count. Otherwise (a store with no
@@ -36,19 +50,22 @@ tar_read(name::Symbol; kwargs...) = only(read_targets([name]; kwargs...))
 
 """
     @tar_load names...
-    @tar_load pipeline = :prep store = path script = path on_outdated = :error names...
+    @tar_load pipeline = :prep store = path script = path on_outdated = :error on_cache = :restore names...
 
 Assign the stored value of each target to a variable of the same name in the
 caller's scope, so it works at the REPL, inside functions and inside modules.
 Options go before the names and work as in [`tar_read`](@ref); the targets are
-checked together, so at most one warning is given.
+checked together, so at most one warning or restore prompt is given.
 """
 macro tar_load(args...)
     names = collect(Any, args)
     options = Expr[]
     while !isempty(names) &&
             Meta.isexpr(names[1], :(=)) &&
-            is_option(names[1].args[1], (:pipeline, :store, :script, :on_outdated))
+            is_option(
+                names[1].args[1],
+                (:pipeline, :store, :script, :on_outdated, :on_cache, :cache, :cache_dir),
+            )
         opt = popfirst!(names)
         push!(options, Expr(:kw, opt.args[1], esc(opt.args[2])))
     end
@@ -72,10 +89,41 @@ function read_targets(
     store::Union{Store, AbstractString} = store_of(pipeline),
     script::Union{Nothing, AbstractString} = nothing,
     on_outdated::Symbol = default_on_outdated(),
+    on_cache::Symbol = default_on_cache(),
+    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache_dir::Union{Nothing, AbstractString} = nothing,
+    input::IO = stdin,
+    io::IO = stdout,
+    interactive::Bool = isinteractive() && input isa Base.TTY,
 )
+    outdated_mode = check_on_outdated(on_outdated)
+    cache_mode = check_on_cache(on_cache)
     s = as_store(store)
+    outdated_mode === :ignore && return [retrieve_value(s, n) for n in names]
+
+    p, rootdir, cached, stale = inspect_reads(s, names, script; cache, cache_dir)
+    if !isempty(cached) && p !== nothing
+        handle_cached_reads!(
+            p,
+            s,
+            rootdir,
+            cached;
+            cache_mode,
+            outdated_mode,
+            cache,
+            cache_dir,
+            interactive,
+            input,
+            io,
+        )
+    end
+    if !isempty(stale) && outdated_mode === :error
+        error(outdated_read_message(stale))
+    end
     values = [retrieve_value(s, n) for n in names]
-    check_reads(s, names, script, check_on_outdated(on_outdated))
+    if !isempty(stale) && outdated_mode === :warn
+        @warn outdated_read_message(stale)
+    end
     return values
 end
 
@@ -93,6 +141,7 @@ function stored_kind(s::Store, name::Symbol)
 end
 
 const ON_OUTDATED = (:warn, :error, :ignore)
+const ON_CACHE = (:ask, :restore, :warn, :error)
 
 """
     outdated_preference()
@@ -113,6 +162,28 @@ check_on_outdated(mode::Symbol) = mode in ON_OUTDATED ?
     mode :
     throw(ArgumentError("on_outdated must be one of $ON_OUTDATED, got `$mode`"))
 
+"""
+    cache_read_preference()
+
+The default `on_cache` of [`tar_read`](@ref) and [`@tar_load`](@ref): the
+`on_cache` preference of Targets (e.g. in `LocalPreferences.toml`), or `:ask`.
+"""
+function cache_read_preference()
+    val = Preferences.load_preference(@__MODULE__, "on_cache", "ask")
+    val isa AbstractString ||
+        throw(ArgumentError(
+            "the `on_cache` preference of Targets must be one of $ON_CACHE, got `$(repr(val))`",
+        ))
+    return check_on_cache(Symbol(val))
+end
+
+"The `on_cache` of a read without one."
+default_on_cache() = rendered_by_make() ? :warn : cache_read_preference()
+
+check_on_cache(mode::Symbol) = mode in ON_CACHE ?
+    mode :
+    throw(ArgumentError("on_cache must be one of $ON_CACHE, got `$mode`"))
+
 # The pipeline to check reads against, and its project root: `script` (whose
 # directory is the root), else the script of the pipeline that built the store
 # (recorded in it, relative to the project root).
@@ -126,28 +197,45 @@ function read_script(s::Store, script)
     return isfile(path) ? (; path, root = project_root()) : nothing
 end
 
-"`(name, reason)` for each of `names` whose stored value is not up to date."
-function outdated_reads(s::Store, names::Vector{Symbol}, script)
+"Split outdated reads among `names` into cached targets and genuinely stale targets."
+function inspect_reads(
+    s::Store,
+    names::Vector{Symbol},
+    script;
+    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache_dir::Union{Nothing, AbstractString} = nothing,
+)
     found = read_script(s, script)
-    found === nothing && return store_outdated(s, names)
+    if found === nothing
+        return nothing, "", Tuple{Symbol, Symbol}[], store_outdated(s, names)
+    end
     p = load_pipeline(found.path)
     checked = filter(n -> haskey(p.index, n), names)
-    return vcat(
-        pipeline_outdated(p, s, checked, found.root),
-        store_outdated(s, setdiff(names, checked)),
-    )
+    in_pipeline = pipeline_outdated(p, s, checked, found.root; cache, cache_dir)
+    outside = store_outdated(s, setdiff(names, checked))
+    cached = filter(r -> r[2] === :cached, in_pipeline)
+    stale = vcat(filter(r -> r[2] !== :cached, in_pipeline), outside)
+    return p, found.root, cached, stale
+end
+
+"`(name, reason)` for each of `names` whose stored value is not up to date."
+function outdated_reads(s::Store, names::Vector{Symbol}, script)
+    _, _, cached, stale = inspect_reads(s, names, script)
+    return vcat(cached, stale)
 end
 
 function pipeline_outdated(
     p::Pipeline,
     s::Store,
     names::Vector{Symbol},
-    root::AbstractString,
+    root::AbstractString;
+    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache_dir::Union{Nothing, AbstractString} = nothing,
 )
     isempty(names) && return Tuple{Symbol, Symbol}[]
     return Tuple{Symbol, Symbol}[
         (r.name, r.reason)
-        for r in tar_outdated(p; names, store = s, root)
+        for r in tar_outdated(p; names, store = s, root, cache, cache_dir)
         if r.name in names
     ]
 end
@@ -159,15 +247,87 @@ store_outdated(s::Store, names) = Tuple{Symbol, Symbol}[
     if read_meta(s, n) === nothing
 ]
 
-function check_reads(s::Store, names::Vector{Symbol}, script, on_outdated::Symbol)
-    on_outdated === :ignore && return nothing
-    outdated = outdated_reads(s, names, script)
-    isempty(outdated) && return nothing
-    message = "read stored values that are not up to date: " *
+function outdated_read_message(outdated::Vector{Tuple{Symbol, Symbol}})
+    return "read stored values that are not up to date: " *
         join(("`$n` ($reason)" for (n, reason) in outdated), ", ") *
         "; run tar_make() to update them (reasons as in tar_outdated())"
-    on_outdated === :error && error(message)
-    @warn message
+end
+
+function cached_read_message(cached::Vector{Tuple{Symbol, Symbol}})
+    return "read stored values that are not up to date (cached build available): " *
+        join(("`$n`" for (n, _) in cached), ", ") *
+        "; run tar_restore() to restore them"
+end
+
+"Ask `[y/n/exit]` whether to run `tar_restore()` on the whole pipeline."
+function prompt_restore(
+    requested::Vector{Symbol},
+    all_cached::Vector{Symbol};
+    input::IO,
+    io::IO,
+)
+    req_list = join(("`$n`" for n in requested), ", ")
+    all_list = join(("`$n`" for n in all_cached), ", ")
+    n = length(all_cached)
+    question = "$req_list can be restored from cache. " *
+        "Run tar_restore() on the whole pipeline ($n cached " *
+        (n == 1 ? "target" : "targets") * ": $all_list)? [y/n/exit] "
+    while true
+        print(io, question)
+        flush(io)
+        eof(input) && return :exit
+        ans = lowercase(strip(readline(input)))
+        ans in ("y", "yes") && return :restore
+        ans in ("n", "no") && return :skip
+        ans in ("e", "exit", "q", "quit", "a", "abort") && return :exit
+        println(io, "Please answer y (yes), n (no), or exit.")
+    end
+end
+
+function handle_cached_reads!(
+    p::Pipeline,
+    s::Store,
+    root::AbstractString,
+    cached::Vector{Tuple{Symbol, Symbol}};
+    cache_mode::Symbol,
+    outdated_mode::Symbol,
+    cache::Union{Nothing, Bool, Cache},
+    cache_dir::Union{Nothing, AbstractString},
+    interactive::Bool,
+    input::IO,
+    io::IO,
+)
+    action = if cache_mode === :ask
+        if interactive
+            all_cached = Symbol[
+                r.name
+                for r in tar_outdated(p; store = s, root, cache, cache_dir)
+                if r.reason === :cached
+            ]
+            prompt_restore(Symbol[first(r) for r in cached], all_cached; input, io)
+        else
+            outdated_mode === :error ? :error : :warn
+        end
+    else
+        cache_mode
+    end
+    if action === :restore
+        tar_restore(
+            p;
+            store = s,
+            root,
+            cache,
+            cache_dir,
+            io = cache_mode === :ask ? io : devnull,
+        )
+    elseif action === :warn
+        @warn cached_read_message(cached)
+    elseif action === :error
+        error(cached_read_message(cached))
+    elseif action === :exit
+        req_list = join(("`$n`" for (n, _) in cached), ", ")
+        error("aborted read of cached targets: $req_list; run tar_restore() to restore them")
+    end
     return nothing
 end
 
@@ -601,5 +761,198 @@ end
         plain = mkpath(joinpath(dir, "not_a_store"))
         @test_throws "does not look like" tar_destroy(; store = plain, ask = false)
         @test_call tar_destroy(; store, input = IOBuffer("n\n"), io = devnull)
+    end
+end
+
+@testitem "the on_cache default comes from the Targets preference" begin
+    using Targets: cache_read_preference
+    @test cache_read_preference() == :ask
+    mktempdir() do dir
+        write(
+            joinpath(dir, "Project.toml"),
+            "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+        )
+        prefer(val) = write(
+            joinpath(dir, "LocalPreferences.toml"),
+            "[Targets]\non_cache = $val\n",
+        )
+        pushfirst!(LOAD_PATH, dir)
+        try
+            for mode in ("ask", "restore", "warn", "error")
+                prefer("\"$mode\"")
+                @test cache_read_preference() == Symbol(mode)
+            end
+            prefer("\"loud\"")
+            @test_throws "on_cache must be one of" cache_read_preference()
+            prefer("true")
+            @test_throws "the `on_cache` preference of Targets" cache_read_preference()
+        finally
+            popfirst!(LOAD_PATH)
+        end
+    end
+end
+
+@testitem "tar_read on_cache handles interactive prompt, restore, warn, error, and mixed staleness" setup = [
+    SourceFixtures,
+    JETChecks,
+] begin
+    code(clean, plot) = """
+    p = tar_pipeline(
+        target(:raw, () -> 10),
+        target(:clean, raw -> $clean),
+        target(:model, clean -> clean * 2),
+        target(:plot, model -> $plot),
+    )
+    """
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        script = joinpath(dir, "_targets.jl")
+        c1 = code("raw + 1", "model + 100")
+        c2 = code("raw + 5", "model + 100")
+        c3 = code("raw + 1", "model + 999")
+
+        # Build C1 then C2 with cache enabled
+        build_source(c1, dir; cache = true)
+        build_source(c2, dir; cache = true)
+
+        # Revert script to C1 (store still has C2)
+        write(script, c1 * "\np\n")
+
+        # 1. on_cache = :warn / :error / on_outdated = :ignore
+        @test (
+            @test_logs (:warn, r"tar_restore\(\)") tar_read(
+                :model;
+                store,
+                script,
+                cache = true,
+                on_cache = :warn,
+            )
+        ) == 30
+        @test_throws "tar_restore()" tar_read(
+            :model;
+            store,
+            script,
+            cache = true,
+            on_cache = :error,
+        )
+        @test (
+            @test_logs tar_read(
+                :model;
+                store,
+                script,
+                cache = true,
+                on_outdated = :ignore,
+            )
+        ) == 30
+
+        # 2. Non-interactive :ask falls back to on_outdated (:warn or :error) without blocking
+        @test (
+            @test_logs (:warn, r"tar_restore\(\)") tar_read(
+                :model;
+                store,
+                script,
+                cache = true,
+                on_cache = :ask,
+                on_outdated = :warn,
+                interactive = false,
+            )
+        ) == 30
+        @test_throws "tar_restore()" tar_read(
+            :model;
+            store,
+            script,
+            cache = true,
+            on_cache = :ask,
+            on_outdated = :error,
+            interactive = false,
+        )
+
+        # 3. Interactive :ask — answer "n" keeps active (stale) store untouched
+        out = IOBuffer()
+        val_n = tar_read(
+            :model;
+            store,
+            script,
+            cache = true,
+            on_cache = :ask,
+            interactive = true,
+            input = IOBuffer("n\n"),
+            io = out,
+        )
+        prompt_text = String(take!(out))
+        @test occursin("whole pipeline", prompt_text)
+        @test occursin("clean", prompt_text) && occursin("plot", prompt_text)
+        @test val_n == 30
+
+        # 4. Interactive :ask — answer "exit" aborts without mutating store
+        @test_throws "aborted read" tar_read(
+            :model;
+            store,
+            script,
+            cache = true,
+            on_cache = :ask,
+            interactive = true,
+            input = IOBuffer("exit\n"),
+            io = IOBuffer(),
+        )
+        @test tar_read(:model; store, on_outdated = :ignore) == 30
+
+        # 5. Interactive :ask — invalid input re-prompts, then "y" restores whole pipeline
+        out = IOBuffer()
+        val_y = tar_read(
+            :model;
+            store,
+            script,
+            cache = true,
+            on_cache = :ask,
+            interactive = true,
+            input = IOBuffer("maybe\ny\n"),
+            io = out,
+        )
+        @test occursin("Please answer y", String(take!(out)))
+        @test val_y == 22
+        # Whole pipeline was restored, so reading :plot next is silent and up to date
+        @test (@test_logs tar_read(:plot; store, script, cache = true)) == 122
+
+        # 6. on_cache = :restore + on_outdated = :error auto-restores silently
+        write(script, c2 * "\np\n")
+        local model, plot
+        @test_logs @tar_load store = store script = script cache = true on_outdated = :error on_cache = :restore model plot
+        @test (model, plot) == (30, 130)
+
+        # 7. Mixed staleness (branch off C1 with edited plot = C3):
+        #    - tar_read(:plot) alone does NOT prompt (plot itself is uncached)
+        #    - @tar_load model plot restores model, then still warns/errors on plot
+        write(script, c3 * "\np\n")
+        out_plot = IOBuffer()
+        @test (
+            @test_logs (:warn, r"`plot` \(command_changed\)") tar_read(
+                :plot;
+                store,
+                script,
+                cache = true,
+                on_cache = :ask,
+                interactive = true,
+                input = IOBuffer("exit\n"),
+                io = out_plot,
+            )
+        ) == 130
+        @test isempty(String(take!(out_plot))) # did not prompt!
+
+        @test_logs (:warn, r"`plot` \(command_changed\)") begin
+            @tar_load store = store script = script cache = true on_outdated = :warn on_cache = :restore model plot
+            @test model == 22 # restored from C1 cache!
+            @test plot == 130 # still old active value, warned about
+        end
+
+        # With on_outdated = :error and on_cache = :restore, model restores, then plot errors
+        build_source(c2, dir; cache = true)
+        write(script, c3 * "\np\n")
+        @test_throws "`plot` (command_changed)" begin
+            @tar_load store = store script = script cache = true on_outdated = :error on_cache = :restore model plot
+        end
+        # model was restored before plot errored
+        @test tar_read(:model; store, script, cache = true) == 22
+        @test_call tar_read(:model; store, script, cache = true, on_cache = :restore)
     end
 end
