@@ -59,6 +59,13 @@ ParquetFormat
 CSVFormat
 ```
 
+## Several pipelines
+
+```@docs
+tar_pipelines
+include_pipeline
+```
+
 ## Building
 
 ```@docs

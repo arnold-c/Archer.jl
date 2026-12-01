@@ -348,8 +348,7 @@ tar_make(p::Pipeline; kwargs...) = Base.invokelatest(build_pipeline, p; kwargs..
 # build touches user bindings and types outside the target calls too (printing
 # stack frames and errors, saving values), which in an older world is a
 # world-age violation from Julia 1.12 on.
-function build_pipeline(
-    p::Pipeline;
+function build_pipeline(p::Pipeline;
     names = nothing,
     force::Bool = false,
     store::Union{Store, AbstractString} = default_store_path(),
@@ -363,6 +362,10 @@ function build_pipeline(
     io::IO = stdout,
     progress::Symbol = :auto,
     observe::Function = ctx -> nothing,
+    owner::Union{
+        Nothing,
+        Tuple{Symbol, String},
+    } = nothing, # (name, script), from `tar_make(; pipeline)`
 )
     exec = executor === nothing ? TaskExecutor(chosen_jobs(jobs)) : executor
     continues = chosen_keep_going(keep_going)
@@ -371,6 +374,7 @@ function build_pipeline(
     s = store isa Store ? store : open_store(store)
     # one build per store: nothing below runs while another holds it
     return with_store_lock(s, "tar_make") do
+        owner === nothing || claim_store!(s, owner..., rootdir)
         selected = selected_order(p, names)
         record_groups!(s, p.groups)
         check_supported(p, selected)
@@ -436,11 +440,19 @@ function log_errors!(ctx::BuildContext)
     return nothing
 end
 
-default_script() = joinpath(project_root(), "_targets.jl")
+"The script of the current pipeline (see [`pipeline_script`](@ref))."
+default_script() = pipeline_script(current_pipeline())
 
-"Load a pipeline script into a fresh module, so no state leaks from the REPL between runs."
-function load_pipeline(script::AbstractString)
+"""
+    load_pipeline(script; included = Set{String}())
+
+Load a pipeline script into a fresh module, so no state leaks from the REPL
+between runs. Every file the load includes (the script too) is added to
+`included`, as an absolute path.
+"""
+function load_pipeline(script::AbstractString; included::Set{String} = Set{String}())
     isfile(script) || error("no pipeline script at $script")
+    script = normpath(abspath(script))
     # a bare module plus `using Base`: from Julia 1.15 a standard module already
     # binds `include` and `eval`, so the definitions below could not replace them
     m = register_script!(script, Module(:TargetsScript, false))
@@ -448,10 +460,22 @@ function load_pipeline(script::AbstractString)
     Core.eval(m, :(using Targets))
     # top-level `@pipeline`/`@targets` blocks run a line at a time: much faster to lower
     split = ex -> split_toplevel(m, ex)
-    # scripts reasonably expect `include`/`eval`; `include` also splits included files
-    Core.eval(m, :(include(path::AbstractString) = Base.include($split, $m, path)))
+    load = PipelineLoad(m, script, split, included)
+    # scripts reasonably expect `include`/`eval`; `include` also splits included
+    # files, and notes them (relative paths are relative to the including file)
+    Core.eval(
+        m,
+        :(
+            include(path::AbstractString) = $include_into(
+                $load,
+                isabspath(path) ?
+                    path :
+                    joinpath(something(Base.source_dir(), pwd()), path),
+            )
+        ),
+    )
     Core.eval(m, :(eval(ex) = Core.eval($m, ex)))
-    p = Base.include(split, m, script)
+    p = with(() -> include_into(load, script), LOADING => load)
     p isa Pipeline ||
         error(
             "$script must end with a `tar_pipeline(...)` call, but returned `$(typeof(p))`",
@@ -460,18 +484,34 @@ function load_pipeline(script::AbstractString)
 end
 
 """
-    tar_make(; script = joinpath(project_root(), "_targets.jl"), kwargs...)
+    tar_make(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
 
-Load `script` into a fresh module and build the [`Pipeline`](@ref) its last
-expression returns.
+Load a pipeline's script into a fresh module and build the [`Pipeline`](@ref)
+its last expression returns, into the pipeline's store. `pipeline` names the
+pipeline (`:default` is the project's `_targets.jl`, any other name
+`pipelines/<name>/_targets.jl`); `script` gives the script instead; without
+either, it is the current pipeline. Its store is `_targets/<name>/`, unless
+`store` is given. A pipeline's store belongs to it: building it as another
+pipeline is an error. Building a pipeline in `pipelines/` warns about anything
+in its directory that is not code its script includes. Other keywords are
+those of `tar_make(p::Pipeline)`.
 """
 function tar_make(;
-    script::AbstractString = default_script(),
+    pipeline::Union{Nothing, Symbol} = nothing,
+    script::Union{Nothing, AbstractString} = nothing,
+    store::Union{Nothing, Store, AbstractString} = nothing,
+    root::Union{Nothing, AbstractString} = nothing,
     fresh::Bool = false,
     kwargs...,
 )
-    fresh && return tar_make_fresh(script; kwargs...)
-    return tar_make(load_pipeline(script); kwargs...)
+    chosen = resolve_pipeline(; pipeline, script, store, root)
+    fresh && return tar_make_fresh(chosen.script; store = chosen.store, root, kwargs...)
+    included = Set{String}()
+    p = load_pipeline(chosen.script; included)
+    rootdir = something(root, project_root())
+    check_pipeline_dir(chosen.script, included, rootdir)
+    owner = chosen.name === nothing ? nothing : (chosen.name, chosen.script)
+    return tar_make(p; store = chosen.store, root, owner, kwargs...)
 end
 
 # Drop a value from memory once its last consumer in this run has finished.

@@ -51,13 +51,14 @@ If the login nodes have a different CPU from the compute nodes, Julia may compil
 packages again on the compute nodes. Running the precompile step in a short job on a
 compute node avoids this.
 
-Put the store on a shared filesystem. It is `_targets/` in the project by default, which is
-shared if the project is; to keep it elsewhere, such as on scratch, set the `store`
-preference in the project's `LocalPreferences.toml`:
+Put the store on a shared filesystem. It is `_targets/default/` in the project by default
+(one directory per pipeline under `_targets/`), which is shared if the project is; to keep
+the stores elsewhere, such as on scratch, set the `stores_dir` preference in the project's
+`LocalPreferences.toml`:
 
 ```toml
 [Targets]
-store = "/scratch/me/my_analysis/_targets"
+stores_dir = "/scratch/me/my_analysis/_targets"
 ```
 
 ## A batch job

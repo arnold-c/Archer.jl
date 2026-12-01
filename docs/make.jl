@@ -20,6 +20,7 @@ makedocs(;
         "Example Workflow" => "tutorial.md",
         "Guide" => [
             "Declaring pipelines" => "guide/pipelines.md",
+            "Several pipelines" => "guide/multiple_pipelines.md",
             "Branching" => "guide/branching.md",
             "Kinds of targets" => "guide/target_kinds.md",
             "Running builds" => "guide/builds.md",

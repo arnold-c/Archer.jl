@@ -1108,31 +1108,6 @@ end
     @test !rendered_by_make(meta("targets-store" => "x"))
 end
 
-@testitem "the store preference sets the default store" begin
-    using Targets: default_store_path, project_root
-    @test default_store_path() == joinpath(project_root(), "_targets")
-    mktempdir() do dir
-        write(
-            joinpath(dir, "Project.toml"),
-            "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
-        )
-        prefs(store) = write(
-            joinpath(dir, "LocalPreferences.toml"),
-            "[Targets]\nstore = $(repr(store))\n",
-        )
-        pushfirst!(LOAD_PATH, dir)
-        try
-            prefs(joinpath(dir, "store"))
-            @test default_store_path() == joinpath(dir, "store")
-            prefs("../shared/_targets")
-            @test default_store_path() ==
-                normpath(joinpath(project_root(), "..", "shared", "_targets"))
-        finally
-            popfirst!(LOAD_PATH)
-        end
-    end
-end
-
 @testitem "report parameters are passed to Quarto, and changing one rebuilds" setup = [
     SourceFixtures,
     QuartoFixtures,

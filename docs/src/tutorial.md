@@ -231,7 +231,7 @@ tar_make()
 
 `tar_make` loads `_targets.jl`, works out which targets are outdated, and builds them in
 dependency order. Each target's line says why it was built: `missing`, because nothing has
-been stored yet. The results go to the store, `_targets/` in the project. (In a terminal,
+been stored yet. The results go to the pipeline's store, `_targets/default/` in the project. (In a terminal,
 the targets still running are shown in a live footer instead of the `▶` lines.)
 
 Nothing has changed, so a second build does nothing:

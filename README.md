@@ -228,11 +228,11 @@ output paths followed by the source paths. Paths are relative to `_targets.jl`.
 Inside the document, `tar_read` and `@tar_load` read the store of the build that
 is rendering it, wherever the document's Julia environment is (this needs
 Quarto's `engine: julia`). When rendering by hand, name the store in the front
-matter, relative to the document, or set a `store` preference for the project:
+matter, relative to the document:
 
 ```yaml
 engine: julia
-targets-store: ../_targets
+targets-store: ../_targets/default
 ```
 
 Each render restarts Quarto's Julia worker for the document, so edited code is
@@ -242,6 +242,36 @@ as the render runs, but only when the build runs one job at a time (with `jobs >
 it stays quiet, since concurrent output would interleave). Quarto
 projects (`_quarto.yml`) and rendering one document several times with different
 parameters are not supported.
+
+## Several pipelines
+
+A project can hold several pipelines, each with its own store. A single pipeline is
+`_targets.jl` at the project root; several each get a directory under `pipelines/`, named
+for the pipeline, with a `_targets.jl` that includes the code setting up its targets:
+
+```
+_targets.jl                 # pipeline `default` (or pipelines/default/_targets.jl)
+pipelines/
+  prep/_targets.jl          # pipeline `prep`
+  prep/cleaning.jl          #   included by prep/_targets.jl, e.g. with include_pipeline()
+_targets/
+  default/  prep/           # one store per pipeline
+```
+
+```julia
+tar_make()                    # the default pipeline, into _targets/default/
+tar_make(pipeline = :prep)    # pipelines/prep/_targets.jl, into _targets/prep/
+tar_pipelines()               # [:default, :prep]
+```
+
+Only the code that sets up a pipeline's targets belongs in `pipelines/`: keep documents,
+data and analysis scripts elsewhere (`reports/`, `data/`, `scripts/`). Building a
+pipeline warns about anything in its directory that is not Julia code, and about Julia
+files its `_targets.jl` never includes. In a pipeline's `_targets.jl`,
+`include_pipeline()` includes every `.jl` file of the pipeline's directory, and
+`include_pipeline("utils")` those under `utils/`. A store belongs to the pipeline that
+first built it, so building it as another pipeline is an error. See
+[Several pipelines](docs/src/guide/multiple_pipelines.md).
 
 ## Running builds
 
@@ -261,7 +291,7 @@ parameters are not supported.
 - `jobs = 4` (or `:auto`) runs independent targets and branches in parallel; see below.
 
 It returns a `BuildSummary` listing what was built, skipped, errored or blocked, and
-logs one line per finished target to the terminal and to `_targets/log/progress.log`:
+logs one line per finished target to the terminal and to `_targets/default/log/progress.log`:
 `✔ target 1.2s (reason)` in green, `✖ target: error` in red. In a terminal, the targets
 still running stay pinned below the log, each with a spinner and its time so far, above
 a count of the targets done, running and queued (`progress = :lines` prints a
@@ -363,7 +393,7 @@ target and branch, and `tar_poll()` prints a summary every few seconds until it 
   ```toml
   [Targets]
   on_outdated = "error"   # or "warn" (default), "ignore"
-  store = "/scratch/me/_targets"   # the default store, relative to the project root
+  stores_dir = "/scratch/me/_targets"   # where the stores go, relative to the project root
   jobs = "auto"   # tar_make's default jobs: a number, or "auto" (Threads.nthreads(:default))
   on_error = "continue"   # or "stop" (default): whether tar_make keeps going after a failure
   ```

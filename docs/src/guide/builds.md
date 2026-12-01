@@ -20,7 +20,7 @@ tar_make(fresh = true)              # build in a new Julia process
 
 `tar_make` returns a [`BuildSummary`](@ref) listing what was built, skipped, errored or
 blocked. It logs one line per finished target to the terminal and to
-`_targets/log/progress.log`: `✔ target 1.2s (reason)` in green, `✖ target: error` in red.
+`_targets/default/log/progress.log`: `✔ target 1.2s (reason)` in green, `✖ target: error` in red.
 In a terminal, the targets still running stay pinned below the log with a spinner;
 `progress = :lines` prints a `▶ target (reason)` line at each start instead.
 
@@ -153,5 +153,5 @@ removed when it ends, however it ends. Targets never touch it, so it costs nothi
 they compute. If a build is killed before it can remove the lock, the next build takes it
 over: at once if the killed build ran on the same machine, since its process no longer
 exists; after ten minutes if it ran on another machine, as a Slurm job does, since the
-lock's heartbeat stops. To take it over sooner, delete `_targets/lock` (the error names the
+lock's heartbeat stops. To take it over sooner, delete `_targets/default/lock` (the error names the
 path), once you are sure the other build has stopped.

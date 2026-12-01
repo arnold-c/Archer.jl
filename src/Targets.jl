@@ -70,6 +70,9 @@ export tar_meta
 
 include("lock.jl")
 
+include("pipelines.jl")
+export tar_pipelines, include_pipeline
+
 include("codedeps.jl")
 
 include("manifest.jl")

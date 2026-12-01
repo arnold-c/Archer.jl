@@ -2,8 +2,8 @@
 
 ## Values
 
-By default a target's value is stored with JLD2 in the store (`_targets/` at the project
-root). Even constants are targets, so changing a setting rebuilds exactly its consumers:
+By default a target's value is stored with JLD2 in the pipeline's store (`_targets/default/`
+at the project root). Even constants are targets, so changing a setting rebuilds exactly its consumers:
 
 ```julia
 @target settings = (alpha = 0.05, n_boot = 1000)
@@ -80,11 +80,11 @@ followed by the source paths. Paths are relative to `_targets.jl`.
 
 Inside the document, `tar_read` and `@tar_load` read the store of the build that is
 rendering it (this needs Quarto's `engine: julia`). When rendering by hand, name the store
-in the front matter, relative to the document, or set a `store` preference for the project:
+in the front matter, relative to the document:
 
 ```yaml
 engine: julia
-targets-store: ../_targets
+targets-store: ../_targets/default
 ```
 
 Each render restarts Quarto's Julia worker for the document, so edited code is never stale
