@@ -56,7 +56,8 @@ style_script(style = DEMO_STYLE) = joinpath(@__DIR__, "demo_$(style_name(style))
 ## Writing a project
 
 demo_dir(style = DEMO_STYLE) = joinpath(@__DIR__, ".demo-$(style_name(style))")
-demo_store(dir = demo_dir()) = joinpath(dir, "_targets")
+# the store of the project's own `_targets.jl` (the `default` pipeline), as `tar_make()` uses
+demo_store(dir = demo_dir()) = joinpath(dir, "_targets", "default")
 demo_script(dir = demo_dir()) = joinpath(dir, "_targets.jl")
 
 # Every demo environment has all three, so each way of plotting can be tried.
@@ -597,14 +598,268 @@ function features_walkthrough(
     return all_ok
 end
 
+## A third project with several pipelines: `prep` cleans the data, `analysis`
+## imports `prep`'s `clean` and fits it, and a script reads both.
+
+pipelines_dir(style = DEMO_STYLE) = joinpath(@__DIR__, ".pipelines-$(style_name(style))")
+
+"""
+    prep_targets(style)
+
+The code that ends `pipelines/prep/_targets.jl` and returns the `prep` pipeline.
+"""
+function prep_targets end
+
+"""
+    analysis_targets(style)
+
+The code that ends `pipelines/analysis/_targets.jl` and returns the `analysis`
+pipeline, which imports `clean` from `prep`.
+"""
+function analysis_targets end
+
+"""
+    write_pipelines(dir = pipelines_dir(); style = DEMO_STYLE,
+                    data = "1.0 2.0 NaN 4.0", offset = 0)
+
+Write the project with two pipelines into `dir`, declared in `style`:
+
+- `pipelines/prep/`: `raw_file` (`data/raw.csv`), `raw`, `clean`, with its helpers in
+  `cleaning.jl`;
+- `pipelines/analysis/`: `clean` imported from `prep`, then `fit` and `report`, with its
+  helpers in `models.jl`;
+- `scripts/figures.jl`: a script that reads `analysis` with `tar_use_locally!` and
+  `prep`'s `clean` with `tar_read(:clean; pipeline = :prep)`.
+
+The project has no `_targets.jl` of its own, so there is no `default` pipeline:
+choose one with `tar_use_globally!` or `pipeline = ...`. Each other keyword
+changes one thing: `data`, the input file; `offset`, a `const` in prep's
+`cleaning.jl` (a code edit in `prep`).
+"""
+function write_pipelines(
+    dir::AbstractString = pipelines_dir();
+    style::DemoStyle = DEMO_STYLE,
+    data = "1.0 2.0 NaN 4.0",
+    offset = 0,
+)
+    files = Dict(
+        "data/raw.csv" => data,
+        "pipelines/prep/cleaning.jl" =>
+            """
+        const OFFSET = $offset
+
+        drop_nan(xs) = filter(!isnan, xs) .+ OFFSET
+        """,
+        "pipelines/prep/_targets.jl" =>
+            """
+        using Targets
+        include_pipeline()   # every .jl file of pipelines/prep/: here, cleaning.jl
+
+        $(prep_targets(style))""",
+        "pipelines/analysis/models.jl" =>
+            """
+        fit_mean(xs) = (n = length(xs), mean = sum(xs) / length(xs))
+        summarize_fit(fit) = "n = \$(fit.n), mean = \$(round(fit.mean; digits = 2))"
+        """,
+        "pipelines/analysis/_targets.jl" =>
+            """
+        using Targets
+        include_pipeline()   # models.jl
+
+        $(analysis_targets(style))""",
+        "scripts/figures.jl" =>
+            """
+        # Run with `include("scripts/figures.jl")`. It reads the `analysis` pipeline
+        # whatever the session's current pipeline is, and leaves that unchanged.
+        using Targets
+        tar_use_locally!(:analysis)
+
+        @tar_load report                              # from _targets/analysis/
+        clean_values = tar_read(:clean; pipeline = :prep)  # from _targets/prep/
+        println("analysis report: ", report)
+        println("prep's clean values: ", clean_values)
+        """,
+    )
+    for (path, text) in files
+        mkpath(dirname(joinpath(dir, path)))
+        write(joinpath(dir, path), text)
+    end
+    return dir
+end
+
+"""
+    pipelines_setup(dir = pipelines_dir(); style = DEMO_STYLE)
+
+Write the project with two pipelines and give it its own environment, ready to
+`activate` and build.
+"""
+function pipelines_setup(
+    dir::AbstractString = pipelines_dir();
+    style::DemoStyle = DEMO_STYLE,
+)
+    write_pipelines(dir; style)
+    setup_environment(dir, String[])
+    println("Pipelines project ($(style_name(style))) ready in ", dir)
+    println("  cd(\"", relpath(dir), "\"); then start julia with --project=. and run:")
+    println("  using Targets")
+    println("  tar_pipelines()                 # [:analysis, :prep]")
+    println("  tar_make(pipeline = :prep)")
+    println("  tar_use_globally!(:analysis)")
+    println("  tar_make(); tar_read(:report)")
+    return dir
+end
+
+"Call `f()` with `dir` as the active project (names of pipelines resolve against it)."
+function in_project(f, dir)
+    file = joinpath(dir, "Project.toml")
+    isfile(file) ||
+        write(file, "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n")
+    previous = Base.active_project()
+    Base.set_active_project(file)
+    try
+        return f()
+    finally
+        Base.set_active_project(previous)
+    end
+end
+
+"""
+    pipelines_walkthrough(dir = mktempdir(); style = DEMO_STYLE)
+
+Build, read and edit the project with two pipelines, checking each step:
+importing a target from another pipeline, `tar_use_globally!`,
+`tar_use_locally!` in a script, and `tar_read(...; pipeline)`. Returns `true` if
+every check passed.
+"""
+function pipelines_walkthrough(dir = mktempdir(); style::DemoStyle = DEMO_STYLE)
+    results = Bool[]
+    function ok(label, cond, detail = "")
+        println(
+            cond ? "  \u2713 " : "  \u2717 ",
+            label,
+            (cond || isempty(detail)) ? "" : ": " * detail,
+        )
+        push!(results, cond)
+        return cond
+    end
+    make(; kwargs...) = tar_make(; io = devnull, kwargs...)
+    failure(f) = try
+        f()
+        ""
+    catch e
+        sprint(showerror, e)
+    end
+    script_values(file) = (m = Module(); Base.include(m, file); m)
+
+    println("Pipelines walkthrough (", style_name(style), ") in ", dir)
+    write_pipelines(dir; style)
+    in_project(dir) do
+        try
+            # 1. two pipelines, each with its own script and store
+            ok(
+                "two pipelines found",
+                tar_pipelines() == [:analysis, :prep],
+                "got $(tar_pipelines())",
+            )
+            msg = failure(() -> make(; pipeline = :analysis))
+            ok(
+                "an import needs its source built first",
+                occursin("build it there first", msg),
+                msg,
+            )
+            s = make(; pipeline = :prep)
+            ok("prep builds", s.built == [:raw_file, :raw, :clean], "built $(s.built)")
+
+            # 2. tar_use_globally!: every function without `pipeline` now means analysis
+            tar_use_globally!(:analysis)
+            s = make()
+            ok(
+                "tar_make() builds analysis",
+                s.built == [:clean, :fit, :report],
+                "built $(s.built)",
+            )
+            report = tar_read(:report)
+            ok(
+                "tar_read reads analysis",
+                report == "n = 3, mean = 2.33",
+                "got $(repr(report))",
+            )
+            ok(
+                "tar_read(...; pipeline = :prep) reads prep",
+                tar_read(:raw; pipeline = :prep)[1:2] == [1.0, 2.0],
+            )
+            ok(
+                "the import reads prep's value",
+                tar_read(:clean) == tar_read(:clean; pipeline = :prep),
+            )
+            ok("analysis is up to date", isempty(tar_outdated()))
+
+            # 3. tar_use_locally! in a script switches only while it runs
+            tar_use_globally!(:prep)
+            m = redirect_stdout(devnull) do
+                script_values(joinpath(dir, "scripts", "figures.jl"))
+            end
+            got(name) = Base.invokelatest(getfield, m, name)
+            ok("the script read analysis", got(:report) == "n = 3, mean = 2.33")
+            ok("and prep's clean values", got(:clean_values) == [1.0, 2.0, 4.0])
+            ok("the session is back on prep", Targets.current_pipeline() === :prep)
+
+            # 4. new data in prep: analysis follows once prep is rebuilt
+            write_pipelines(dir; style, data = "1.0 2.0 NaN 4.0 8.0")
+            s = make() # the current pipeline, prep
+            ok(
+                "prep rebuilds from the new data",
+                s.built == [:raw_file, :raw, :clean],
+                "built $(s.built)",
+            )
+            reasons = [r.reason for r in tar_outdated(; pipeline = :analysis)]
+            ok(
+                "analysis sees the import changed",
+                reasons == [:import_changed, :upstream_outdated, :upstream_outdated],
+                "got $reasons",
+            )
+            s = make(; pipeline = :analysis)
+            ok("analysis rebuilds", s.built == [:clean, :fit, :report], "built $(s.built)")
+            ok(
+                "with the new mean",
+                tar_read(:report; pipeline = :analysis) == "n = 4, mean = 3.75",
+            )
+
+            # 5. a code edit in prep reaches analysis only once prep is built
+            write_pipelines(dir; style, data = "1.0 2.0 NaN 4.0 8.0", offset = 1)
+            ok(
+                "until prep is built, analysis is up to date",
+                isempty(make(; pipeline = :analysis).built),
+            )
+            ok("prep rebuilds clean", make().built == [:clean])
+            s = make(; pipeline = :analysis)
+            ok(
+                "then analysis follows",
+                s.built == [:clean, :fit, :report],
+                "built $(s.built)",
+            )
+            ok(
+                "with the shifted mean",
+                tar_read(:report; pipeline = :analysis) == "n = 4, mean = 4.75",
+            )
+        finally
+            tar_use_globally!(:default)
+        end
+    end
+    all_ok = all(results)
+    println(all_ok ? "All pipeline checks passed." : "Some pipeline checks failed.")
+    return all_ok
+end
+
 """
     run_walkthroughs(args = ARGS; style = DEMO_STYLE)
 
-Both walkthroughs in `style`, on workers too if `args` has `--distributed`.
-Returns `true` if both passed.
+The three walkthroughs in `style`, the features one on workers too if `args`
+has `--distributed`. Returns `true` if all passed.
 """
 function run_walkthroughs(args = ARGS; style::DemoStyle = DEMO_STYLE)
     core = walkthrough(; style)
     features = features_walkthrough(; style, distributed = "--distributed" in args)
-    return core && features
+    pipelines = pipelines_walkthrough(; style)
+    return core && features && pipelines
 end

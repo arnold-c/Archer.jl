@@ -3,11 +3,13 @@
 # `demo_functions.jl` declares the same pipelines with functions; both give the
 # same targets, dependencies and values. See README.md in this directory.
 #
-# Set up the interactive projects (`examples/.demo-macros/` and
-# `examples/.features-macros/`, git-ignored) from the repository root:
+# Set up the interactive projects (`examples/.demo-macros/`,
+# `examples/.features-macros/` and `examples/.pipelines-macros/`, git-ignored)
+# from the repository root:
 #
 #   julia --project=. -e 'include("examples/demo_macros.jl"); demo_setup()'
 #   julia --project=. -e 'include("examples/demo_macros.jl"); features_setup()'
+#   julia --project=. -e 'include("examples/demo_macros.jl"); pipelines_setup()'
 #
 # Then, in `examples/.demo-macros/`:
 #
@@ -18,7 +20,7 @@
 #   julia> write_demo(; scale = 4)    # regenerate the project with one edit
 #   julia> tar_outdated(); tar_make()
 #
-# Or run both scripted walkthroughs in temporary directories:
+# Or run the three scripted walkthroughs in temporary directories:
 #
 #   julia --project=. -t 4 examples/demo_macros.jl [--distributed]
 
@@ -78,6 +80,25 @@ features_targets(::MacroStyle; seed, fast_format) = """
     # cues and formats
     @target cached_total = total(mus)  cue = Cue(code = false)
     @target fast         = Dict(:a => [1, 2, 3])  format = :$fast_format
+end
+"""
+
+# Several pipelines: `prep` cleans the data ...
+prep_targets(::MacroStyle) = """
+@pipeline begin
+    @target raw_file = "data/raw.csv"  format = :file
+    @target raw      = parse.(Float64, split(read(raw_file, String)))
+    @target clean    = drop_nan(raw)
+end
+"""
+
+# ... and `analysis` imports prep's `clean` (a `target(...)` inside the block):
+# read from prep's store, and its consumers rebuild when it changes there.
+analysis_targets(::MacroStyle) = """
+@pipeline begin
+    target(:clean; from = :prep)
+    @target fit    = fit_mean(clean)
+    @target report = summarize_fit(fit)
 end
 """
 

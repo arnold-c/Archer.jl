@@ -1,6 +1,6 @@
 # Examples
 
-Two small projects for trying Targets by hand, a scripted walkthrough of each,
+Three small projects for trying Targets by hand, a scripted walkthrough of each,
 and a check that hashes survive a Julia upgrade. Each project's pipeline is
 written two ways, which give the same targets, dependencies and values:
 
@@ -18,6 +18,7 @@ it throughout.
 | --- | --- | --- |
 | Core demo | `examples/.demo-<style>/` | file targets, change detection, early cutoff, dynamic and static branching, the DAG plot |
 | Feature demo | `examples/.features-<style>/` | seeds, concurrent jobs and slots, storage formats, pattern combinators, replication, error modes, retries, workspaces, tracebacks and warnings, cues, progress events, worker processes |
+| Pipelines demo | `examples/.pipelines-<style>/` | several pipelines in one project: `pipelines/<name>/`, `include_pipeline`, importing a target from another pipeline, `tar_use_globally!`, `tar_use_locally!` in a script, `tar_read(...; pipeline)` |
 | Version check | `examples/.version_check/<style>/` | hashes that do not change with the Julia version |
 
 The static branching of the core demo, in each style:
@@ -47,15 +48,16 @@ tar_pipeline(
 end
 ```
 
-Each project directory is a normal Julia project with its own environment, a
-`_targets.jl` pipeline and a `_targets/` store. Delete the directory to start
-over. All commands below are run from the repository root unless they say
+Each project directory is a normal Julia project with its own environment. The
+core and feature demos have one pipeline, `_targets.jl`, whose store is
+`_targets/default/`; the pipelines demo has two, under `pipelines/`, with a
+store each under `_targets/`. Delete the directory to start over. All commands below are run from the repository root unless they say
 otherwise.
 
 ## Quick check: the scripted walkthroughs
 
 ```sh
-julia --project=. -t 4 examples/demo_macros.jl                   # both walkthroughs
+julia --project=. -t 4 examples/demo_macros.jl                   # all three walkthroughs
 julia --project=. -t 4 examples/demo_macros.jl --distributed     # also build on 2 workers
 julia --project=. -t 4 examples/demo_functions.jl                # the same, with functions
 ```
@@ -306,7 +308,73 @@ server. Their tests in `src/urls.jl` use a local one.
 
 ---
 
-## 3. Version check
+## 3. Pipelines demo (several pipelines)
+
+### Set up
+
+```sh
+julia --project=. -e 'include("examples/demo_<style>.jl"); pipelines_setup()'
+```
+
+This writes `examples/.pipelines-<style>/` with an environment (Targets):
+
+```
+data/raw.csv                     # 1.0 2.0 NaN 4.0
+pipelines/prep/_targets.jl       # raw_file, raw, clean (include_pipeline() loads cleaning.jl)
+pipelines/prep/cleaning.jl       # drop_nan, and a const OFFSET
+pipelines/analysis/_targets.jl   # clean, imported from prep; fit; report
+pipelines/analysis/models.jl     # fit_mean, summarize_fit
+scripts/figures.jl               # reads analysis with tar_use_locally!, and prep's clean
+```
+
+There is no `_targets.jl` at the root, so no `default` pipeline: every call either names a
+pipeline or uses the one chosen with `tar_use_globally!`. `analysis` imports prep's target
+with `target(:clean; from = :prep)` (a `target(...)` inside the `@pipeline` block with
+macros): its value is read from prep's store, and `fit` and `report` rebuild when it
+changes there.
+
+### Run it interactively
+
+```
+cd examples/.pipelines-<style>
+julia --project=.
+julia> using Targets
+julia> tar_pipelines()                    # [:analysis, :prep]
+julia> tar_make(pipeline = :analysis)     # error: prep has no `clean`; build it there first
+julia> tar_make(pipeline = :prep)         # raw_file, raw, clean, into _targets/prep/
+julia> tar_use_globally!(:analysis)       # from now on, every call means analysis
+julia> tar_make()                         # clean (imported), fit, report
+julia> tar_read(:report)                  # "n = 3, mean = 2.33"
+julia> tar_read(:raw; pipeline = :prep)   # any function can name another pipeline
+julia> tar_use_globally!(:prep)
+julia> include("scripts/figures.jl")      # prints analysis' report and prep's clean values
+julia> tar_read(:raw)                     # the session is still on prep
+```
+
+`scripts/figures.jl` calls `tar_use_locally!(:analysis)`: inside the script, `@tar_load
+report` reads analysis, and once the `include` returns, the session is back on whatever it
+was. At the REPL itself, `tar_use_locally!` is an error; use `tar_use_globally!` there.
+
+### Make edits
+
+```
+julia> include("../demo_<style>.jl")
+```
+
+| Edit | Expect |
+| --- | --- |
+| `write_pipelines(; data = "1.0 2.0 NaN 4.0 8.0")`, then `tar_make(pipeline = :prep)` | prep rebuilds `raw_file`, `raw`, `clean`; `tar_outdated(pipeline = :analysis)` gives `clean` as `:import_changed`, then `fit` and `report`; building analysis gives `"n = 4, mean = 3.75"` |
+| `write_pipelines(; data = "1.0 2.0 NaN 4.0 8.0", offset = 1)` | a code edit in prep: analysis stays up to date until prep is built, then follows (`"n = 4, mean = 4.75"`) |
+| `touch("pipelines/analysis/notes.txt")`, then build analysis | a warning: only the code that sets up a pipeline belongs in `pipelines/` |
+
+### The scripted version
+
+`pipelines_walkthrough()` does all of the above in a temporary directory, as 19 checks,
+and ends with `All pipeline checks passed.`
+
+---
+
+## 4. Version check
 
 `version_check.jl` builds the core demo once in each style, then rebuilds
 them under other Julia versions against the same stores

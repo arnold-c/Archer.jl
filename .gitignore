@@ -4,4 +4,5 @@ docs/build/
 .pi/
 examples/.demo-*/
 examples/.features-*/
+examples/.pipelines-*/
 examples/.version_check/
