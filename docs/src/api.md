@@ -95,6 +95,18 @@ tar_prune
 tar_destroy
 ```
 
+## Historical cache
+
+```@docs
+Cache
+LocalCache
+tar_restore
+RestoreSummary
+tar_cache_prune
+tar_cache_info
+tar_cache_clear
+```
+
 ## Failures
 
 ```@docs
