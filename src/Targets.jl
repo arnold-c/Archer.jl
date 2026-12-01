@@ -81,6 +81,9 @@ include("files.jl")
 
 include("urls.jl")
 
+include("cache.jl")
+export Cache, LocalCache, tar_cache_prune, tar_cache_info, tar_cache_clear
+
 include("outdated.jl")
 
 include("scheduler.jl")
