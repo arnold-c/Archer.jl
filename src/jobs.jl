@@ -204,6 +204,7 @@ function persist_value(job::Job, value)
             file_scalar = scalar,
             file_signatures = state.signatures,
             file_hashes = state.hashes,
+            import_fields(t.f, job.root)...,
         )
         (job.pattern_use === nothing || !scalar) ||
             error(

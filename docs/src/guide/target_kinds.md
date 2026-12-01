@@ -76,7 +76,9 @@ code loads with `include("analysis.jl")`, recursively. Add any whose names are c
 The report is rebuilt when one of those targets changes, when the text of the document or
 an included file changes, or when an output file is deleted or edited. Code loaded from
 packages (`using MyAnalysis`) is not tracked. `tar_read(:report)` gives the output paths
-followed by the source paths. Paths are relative to `_targets.jl`.
+followed by the source paths. Paths are relative to `_targets.jl`. A read of another
+pipeline's target, `tar_read(:clean; pipeline = :prep)`, is tracked too: the report
+rebuilds when it changes there (see [Several pipelines](multiple_pipelines.md)).
 
 Inside the document, `tar_read` and `@tar_load` read the store of the build that is
 rendering it (this needs Quarto's `engine: julia`). When rendering by hand, they read the

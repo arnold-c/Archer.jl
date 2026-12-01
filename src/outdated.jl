@@ -78,6 +78,9 @@ function outdated_reason(
         for d in t.deps
             record.dep_hashes[string(d)] == dep_hashes[d] || return :upstream_changed
         end
+        # a report's reads of other pipelines' targets
+        imports_changed(t, record, something(root, project_root())) &&
+            return :import_changed
     end
     checks(t.cue, :file) || return nothing
     if t.format == :url

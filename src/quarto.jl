@@ -147,31 +147,68 @@ positional_args(call::Expr) = [
     if !Meta.isexpr(a, (:parameters, :kw))
 ]
 
+"The value of keyword argument `key` in call `ex` (`f(x; key = v)` or `f(x, key = v)`), or `nothing`."
+function keyword_value(ex::Expr, key::Symbol)
+    for a in ex.args[2:end]
+        if Meta.isexpr(a, :parameters)
+            for p in a.args
+                Meta.isexpr(p, :kw) && p.args[1] === key && return p.args[2]
+            end
+        elseif Meta.isexpr(a, :kw) && a.args[1] === key
+            return a.args[2]
+        end
+    end
+    return nothing
+end
+
+literal_symbol(x) = (x isa QuoteNode && x.value isa Symbol) ? x.value : nothing
+
 """
-    read_targets!(found, dynamic, ex)
+    read_targets!(found, dynamic, ex, imports = [])
 
 Collect into `found` the target names `ex` reads with `tar_read(:name, ...)`
-or `@tar_load name...` (plain or qualified), and into `dynamic` the reads
-whose names are not literals.
+or `@tar_load name...` (plain or qualified), into `imports` the reads of
+another pipeline's targets (`tar_read(:name; pipeline = :other)`, `@tar_load
+pipeline = :other name`) as `(pipeline, name)`, and into `dynamic` the reads
+whose names, or pipelines, are not literals.
 """
-function read_targets!(found::Vector{Symbol}, dynamic::Vector{String}, ex)
+function read_targets!(
+    found::Vector{Symbol},
+    dynamic::Vector{String},
+    ex,
+    imports::Vector{Tuple{Symbol, Symbol}} = Tuple{Symbol, Symbol}[],
+)
     ex isa Expr || return nothing
     Meta.isexpr(ex, :quote) && return nothing
     if Meta.isexpr(ex, :call) && is_named(ex.args[1], :tar_read)
         args = positional_args(ex)
-        name = isempty(args) ? nothing : args[1]
-        name isa QuoteNode && name.value isa Symbol ?
-            push!(found, name.value) :
+        name = literal_symbol(isempty(args) ? nothing : args[1])
+        pipeline = keyword_value(ex, :pipeline)
+        if name === nothing ||
+                (pipeline !== nothing && literal_symbol(pipeline) === nothing)
             push!(dynamic, string(ex))
+        elseif pipeline === nothing
+            push!(found, name)
+        else
+            push!(imports, (literal_symbol(pipeline)::Symbol, name))
+        end
     elseif Meta.isexpr(ex, :macrocall) && is_named(ex.args[1], Symbol("@tar_load"))
+        options = filter(a -> Meta.isexpr(a, :(=)), ex.args[3:end])
+        option = findfirst(o -> o.args[1] === :pipeline, options)
+        pipeline = option === nothing ? nothing : literal_symbol(options[option].args[2])
         for a in ex.args[3:end]
-            a isa LineNumberNode && continue
-            Meta.isexpr(a, :(=)) && continue # an option such as `store = ...`
-            a isa Symbol ? push!(found, a) : push!(dynamic, string(ex))
+            (a isa LineNumberNode || Meta.isexpr(a, :(=))) && continue # options
+            if !(a isa Symbol) || (option !== nothing && pipeline === nothing)
+                push!(dynamic, string(ex))
+            elseif pipeline === nothing
+                push!(found, a)
+            else
+                push!(imports, (pipeline, a))
+            end
         end
         return nothing
     end
-    foreach(a -> read_targets!(found, dynamic, a), ex.args)
+    foreach(a -> read_targets!(found, dynamic, a, imports), ex.args)
     return nothing
 end
 
@@ -222,34 +259,45 @@ function code_includes(code::AbstractString; file::AbstractString = "none")
 end
 
 """
-    code_reads(code; file = "none")
+    code_reads(code; file = "none", imports = [])
 
 `(names, dynamic)`: the targets Julia `code` reads, in order of first use, and
-the reads (as text) whose target name is not a literal. Code that does not
-parse contributes what parses.
+the reads (as text) whose target name is not a literal. Reads of another
+pipeline's targets go to `imports` instead (see [`read_targets!`](@ref)). Code
+that does not parse contributes what parses.
 """
-function code_reads(code::AbstractString; file::AbstractString = "none")
+function code_reads(
+    code::AbstractString;
+    file::AbstractString = "none",
+    imports::Vector{Tuple{Symbol, Symbol}} = Tuple{Symbol, Symbol}[],
+)
     found, dynamic = Symbol[], String[]
-    read_targets!(found, dynamic, Meta.parseall(code; filename = file))
+    read_targets!(found, dynamic, Meta.parseall(code; filename = file), imports)
+    unique!(imports)
     return unique!(found), unique!(dynamic)
 end
 
 """
-    quarto_reads(path)
+    quarto_reads(path; imports = [])
 
 `(names, dynamic)` for a document and the files it uses (see
 [`code_reads`](@ref) and [`quarto_sources`](@ref)); `dynamic` also holds the
-includes whose path is not a literal.
+includes whose path is not a literal, and `imports` gets the reads of other
+pipelines' targets.
 """
-function quarto_reads(path::AbstractString)
+function quarto_reads(
+    path::AbstractString;
+    imports::Vector{Tuple{Symbol, Symbol}} = Tuple{Symbol, Symbol}[],
+)
     found, dynamic = Symbol[], String[]
     for file in quarto_sources(path; dynamic)
         for code in source_code(file)
-            names, dyn = code_reads(code; file)
+            names, dyn = code_reads(code; file, imports)
             append!(found, names)
             append!(dynamic, dyn)
         end
     end
+    unique!(imports)
     return unique!(found), unique!(dynamic)
 end
 
@@ -375,10 +423,17 @@ struct QuartoReport
     restart::Bool
     quiet::Bool
     runner::Any
+    imports::Vector{Tuple{Symbol, Symbol}} # (pipeline, name): reads of other pipelines
 end
 
 # A report reads the store itself (see `passes_values`).
 passes_values(::QuartoReport) = false
+
+# Reads of other pipelines' targets, tracked like imports (see imports.jl).
+report_imports(r::QuartoReport) = r.imports
+import_fields(r::QuartoReport, root::AbstractString) = isempty(r.imports) ?
+    (;) :
+    (; import_hashes = import_hashes(r.imports, root))
 
 portable(r::QuartoReport, path::AbstractString) = replace(
     relpath(path, r.base),
@@ -388,14 +443,19 @@ portable(r::QuartoReport, path::AbstractString) = replace(
 # What goes into a report's command hash: its options, with paths relative to
 # `base` so that a moved project does not rebuild, and without the machine's
 # Quarto location, the runner or `quiet`, which do not change the output.
-closure_captures(r::QuartoReport) = (
-    path = portable(r, r.path),
-    extra_files = [portable(r, f) for f in r.extra_files],
-    output = [portable(r, f) for f in r.output],
-    params = r.params,
-    quarto_args = r.quarto_args,
-    restart = r.restart,
-)
+# (Imports only when there are any, so other reports keep their hashes.)
+function closure_captures(r::QuartoReport)
+    captured = (
+        path = portable(r, r.path),
+        extra_files = [portable(r, f) for f in r.extra_files],
+        output = [portable(r, f) for f in r.output],
+        params = r.params,
+        quarto_args = r.quarto_args,
+        restart = r.restart,
+    )
+    isempty(r.imports) && return captured
+    return merge(captured, (; imports = sort(r.imports)))
+end
 
 """
     expected_outputs(r::QuartoReport)
@@ -621,6 +681,8 @@ function tar_quarto(
     endswith(lowercase(file), ".qmd") ||
         throw(ArgumentError("tar_quarto `$name`: `$path` is not a `.qmd` file"))
     isfile(file) || throw(ArgumentError("tar_quarto `$name`: `$file` does not exist"))
+    imports = Tuple{Symbol, Symbol}[]
+    reads, dynamic = quarto_reads(file; imports)
     report = QuartoReport(
         file,
         base,
@@ -632,9 +694,9 @@ function tar_quarto(
         restart,
         quiet,
         render,
+        imports,
     )
     expected_outputs(report) # report problems when the pipeline is built
-    reads, dynamic = quarto_reads(file)
     isempty(dynamic) ||
         @warn "report `$name` reads targets or includes files whose names are not " *
             "literals, so they are not tracked; list them in `deps` or `extra_files`" calls = dynamic
@@ -714,7 +776,10 @@ the document's front matter. `nothing` outside a notebook or without one.
 function notebook_store(options = notebook_options(), dir = nothing)
     value = notebook_value(options, "targets-store")
     value isa AbstractString || return nothing
-    return normpath(joinpath(String(something(dir, notebook_dir())), String(expanduser(value))))
+    return normpath(joinpath(
+        String(something(dir, notebook_dir())),
+        String(expanduser(value)),
+    ))
 end
 
 "Whether the notebook is being rendered by `tar_make` (see [`tar_quarto`](@ref))."

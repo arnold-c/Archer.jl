@@ -184,6 +184,32 @@ read_import(imp::Import, root::AbstractString) = retrieve_value(
     imp.name,
 )
 
+## Reads of other pipelines by a target's function (a report's documents)
+
+"The `(pipeline, name)` of other pipelines' targets that `f` reads itself (none by default)."
+report_imports(f) = Tuple{Symbol, Symbol}[]
+
+import_key(from, name::Symbol) = "$from/$name"
+
+"The source value hash of each import, by [`import_key`](@ref) (empty if a source is missing)."
+import_hashes(imports, root::AbstractString) = Dict{String, String}(
+    import_key(from, name) => something(
+        source_hash(Import(from, name, :recorded), root),
+        "",
+    )
+    for (from, name) in imports
+)
+
+"Record fields of `f`'s reads of other pipelines, as of now (none by default)."
+import_fields(f, ::AbstractString) = (;)
+
+"Whether a source that `t`'s function reads changed since `record` was written."
+function imports_changed(t::Target, record::Record, root::AbstractString)
+    imports = report_imports(t.f)
+    isempty(imports) && return false
+    return import_hashes(imports, root) != record.import_hashes
+end
+
 "The value of an imported target outside a build, from the source its record names."
 read_import(s::Store, name::Symbol) = read_import(
     Import(recorded_source((read_meta(s, name)::Record).import_from), name, :recorded),
@@ -242,6 +268,56 @@ read_import(s::Store, name::Symbol) = read_import(
         )
         @test build().built == [:clean, :model]
         @test tar_read(:model) == 40
+    end
+end
+
+@testitem "a document's reads of other pipelines are imports, not dependencies" begin
+    using Targets: code_reads
+    imports = Tuple{Symbol, Symbol}[]
+    code = """
+    a = tar_read(:own)
+    b = tar_read(:clean; pipeline = :prep)
+    c = tar_read(:other, pipeline = :prep)
+    @tar_load pipeline = :analysis fits summary
+    d = tar_read(:x; pipeline = p)
+    @tar_load pipeline = q y
+    """
+    names, dynamic = code_reads(code; imports)
+    @test names == [:own]
+    @test imports ==
+        [(:prep, :clean), (:prep, :other), (:analysis, :fits), (:analysis, :summary)]
+    @test length(dynamic) == 2 # the pipeline is not a literal: not tracked
+end
+
+@testitem "a report reading another pipeline's target rebuilds when it changes there" setup = [
+    PipelineFixtures,
+] begin
+    using Targets: read_meta, open_store
+    prep(value) = "tar_pipeline(target(:clean, () -> $value))"
+    root = project(
+        "pipelines/prep/_targets.jl" => prep(1),
+        "reports/report.qmd" => "```{julia}\ntar_read(:clean; pipeline = :prep)\n```\n",
+        "_targets.jl" => """
+        fake(args, dir) = write(splitext(args[2])[1] * ".html", "rendered")
+        tar_pipeline(
+            target(:n, () -> 1),
+            tar_quarto(:report, "reports/report.qmd"; render = fake),
+        )
+        """,
+    )
+    in_project(root) do
+        build(; kwargs...) = tar_make(; io = devnull, kwargs...)
+        build(; pipeline = :prep)
+        @test build().built == [:n, :report]
+        record = read_meta(open_store(joinpath(root, "_targets", "default")), :report)
+        @test collect(keys(record.import_hashes)) == ["prep/clean"]
+        @test isempty(build().built)
+        write(joinpath(root, "pipelines", "prep", "_targets.jl"), prep(2))
+        @test isempty(tar_outdated()) # until prep is built
+        build(; pipeline = :prep)
+        @test tar_outdated() == [(name = :report, reason = :import_changed)]
+        @test build().built == [:report]
+        @test isempty(build().built)
     end
 end
 

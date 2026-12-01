@@ -326,6 +326,9 @@ Base.@kwdef struct Record
     # An imported target (`format = "import"`): where its value lives, a
     # pipeline name or an absolute store path (see imports.jl).
     import_from::String = ""
+    # A report reading other pipelines' targets: the value hash of each, by
+    # "pipeline/name", when it was rendered.
+    import_hashes::Dict{String, String} = Dict{String, String}()
     # A branching target lists its branches (ids and value hashes, in pattern order);
     # a target that is some target's pattern lists the identity hashes of its elements.
     branches::Vector{String} = String[]

@@ -160,10 +160,12 @@ targets-pipeline: prep
 
 ## Revisions
 
-1. `pipelines`: the layout, resolving names, scripts and stores, ownership,
-   `include_pipeline`, and the warnings.
-2. `pipeline =` on every function that reads or inspects a store.
-3. `tar_use_globally!` and `tar_use_locally!`.
-4. Imports, and reads of other pipelines from documents.
+1. "pipelines: one directory and one store per pipeline": the layout, resolving names,
+   scripts and stores, ownership, `include_pipeline`, and the warnings.
+2. "pipelines: take pipeline in every read and inspection".
+3. "pipelines: choose the current pipeline with tar_use_globally! and _locally!".
+4. "imports: read a target from another pipeline's store".
+5. "imports: track a document's reads of other pipelines".
 
-Each revision updates the user documentation it affects.
+Each revision updates the user documentation it affects. User documentation:
+[Several pipelines](docs/src/guide/multiple_pipelines.md).

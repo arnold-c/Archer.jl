@@ -167,6 +167,21 @@ tar_pipeline(
   whose source is missing or failed as `:import_missing`. Graphs show it as
   `clean ← prep`.
 
+## Documents
+
+A Quarto document that a pipeline renders ([`tar_quarto`](@ref)) reads that pipeline's
+store. It can also read another pipeline's target, by naming the pipeline:
+
+```julia
+clean = tar_read(:clean; pipeline = :prep)
+@tar_load pipeline = :prep clean summary
+```
+
+Such a read is tracked like an import: the report rebuilds when `prep`'s `clean` changes
+(and `prep` has been built). The pipeline must be written as a literal, `pipeline = :prep`,
+for the read to be found. A document rendered by a build cannot switch its current
+pipeline: `tar_use_locally!` naming another pipeline is an error there.
+
 ## Stores belong to their pipeline
 
 A pipeline's first build records it in its store. Building that store as another pipeline,

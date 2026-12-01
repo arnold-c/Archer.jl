@@ -225,7 +225,9 @@ names are computed with `deps = [...]` (and computed include paths with
 the text of the document or an included file changes (by content: touching it
 does nothing), or when an output file is deleted or edited. Code loaded from
 packages (`using MyAnalysis`) is not tracked. `tar_read(:report)` gives the
-output paths followed by the source paths. Paths are relative to `_targets.jl`.
+output paths followed by the source paths. Paths are relative to `_targets.jl`. A read
+of another pipeline's target, `tar_read(:clean; pipeline = :prep)`, is tracked too: the
+report rebuilds when it changes there.
 
 Inside the document, `tar_read` and `@tar_load` read the store of the build that
 is rendering it, wherever the document's Julia environment is (this needs
