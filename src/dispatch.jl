@@ -167,6 +167,8 @@ end
 # Branching targets are planned as usual: whether a branch needs a job is
 # decided branch by branch.
 function needs_job(ctx::BuildContext, t::Target)
+    is_import(t) &&
+        return false # settled before any job starts, so a failed check stops at once
     t.pattern === nothing || return true
     isempty(upstream_failures(ctx, t)) || return false
     return decision_for!(ctx, t).reason !== nothing

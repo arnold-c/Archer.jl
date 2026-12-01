@@ -86,6 +86,7 @@ retrieve_value(s::Store, name::Symbol) = stored_value(s, name, stored_kind(s, na
 function stored_kind(s::Store, name::Symbol)
     record = read_meta(s, name)
     record === nothing && return :object
+    record.format == "import" && return :import      # from the store it was imported from
     record.format in ("file", "url") && return :file # paths or URLs, from the record
     # a branching target has a record but no object of its own: its value is its branches
     return has_object(s, name) ? :object : :branches
@@ -116,12 +117,12 @@ check_on_outdated(mode::Symbol) = mode in ON_OUTDATED ?
 # directory is the root), else the script of the pipeline that built the store
 # (recorded in it, relative to the project root).
 function read_script(s::Store, script)
-    script === nothing || return (; path = script, root = dirname(abspath(script)))
+    script === nothing || return (; path = String(script), root = dirname(abspath(String(script))))
     Base.active_project() === nothing && return nothing
     info = isfile(joinpath(s.root, "store.toml")) ? read_store_info(s) : Dict()
     recorded = get(info, "script", nothing)
     recorded isa AbstractString || return nothing
-    path = joinpath(project_root(), recorded)
+    path = joinpath(project_root(), String(recorded))::String
     return isfile(path) ? (; path, root = project_root()) : nothing
 end
 

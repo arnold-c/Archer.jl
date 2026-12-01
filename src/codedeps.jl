@@ -428,6 +428,7 @@ Combined hash of every user function, type and global reachable from `t`'s
 function, excluding that function itself (covered by its command hash).
 """
 function code_hash(d::Discovery, t::Target)
+    t.f isa Import && return "" # an import has no code
     w = Walk(
         d,
         Set{Method}(),

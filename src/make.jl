@@ -151,6 +151,7 @@ The stored value of a finished target of `kind`: `:file` gives its path(s),
 `:branches` the vector of its branch values, `:object` its object.
 """
 function stored_value(s::Store, name::Symbol, kind::Symbol)
+    kind === :import && return read_import(s, name)
     kind === :file && return file_value(read_meta(s, name)::Record)
     kind === :branches && return load_branches(s, name)
     return read_object(s, name)
@@ -160,11 +161,11 @@ end
 value_kind(t::Target) = is_external(t) ? :file : t.pattern === nothing ? :object : :branches
 
 "The stored value of a finished target during a build: its kind comes from the pipeline."
-retrieve_value(ctx::BuildContext, name::Symbol) = stored_value(
-    ctx.store,
-    name,
-    value_kind(get_target(ctx.pipeline, name)),
-)
+function retrieve_value(ctx::BuildContext, name::Symbol)
+    t = get_target(ctx.pipeline, name)
+    is_import(t) && return read_import(t.f::Import, ctx.root)
+    return stored_value(ctx.store, name, value_kind(t))
+end
 
 "Value of a finished target, loaded from the store on first use."
 get_value!(ctx::BuildContext, name::Symbol) = get!(
@@ -616,6 +617,7 @@ function plan!(ctx::BuildContext, t::Target)
         log!(ctx, "⊘ $(t.name) skipped: upstream $(join(upstream_failed, ", ")) failed")
         return Job[]
     end
+    is_import(t) && return plan_import!(ctx, t)
     cmd = command_for!(ctx, t)
     code = code_for!(ctx, t)
     t.pattern === nothing || return plan_branching!(ctx, t, cmd, code)

@@ -38,6 +38,7 @@ function outdated_reason(
     now::Dates.DateTime = Dates.now(Dates.UTC),
     refresh_signatures::Bool = false,
 )
+    is_import(t) && return import_reason(store, t, something(root, project_root()))
     forced && return :forced
     t.cue == :always && return :always
     t.cue isa ForceCue && t.cue.condition && return :condition

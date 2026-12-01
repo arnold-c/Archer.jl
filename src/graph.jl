@@ -145,9 +145,14 @@ function branch_counts(p::Pipeline, nodes, store)
     return counts
 end
 
-node_label(t::Target, counts::AbstractDict) = haskey(counts, t.name) ?
-    "$(t.name) [$(counts[t.name])]" :
-    string(t.name)
+function node_label(t::Target, counts::AbstractDict)
+    is_import(t) && return "$(t.name) ← $(import_label((t.f::Import).from))"
+    return haskey(counts, t.name) ? "$(t.name) [$(counts[t.name])]" : string(t.name)
+end
+
+# Where an import comes from, briefly: its pipeline, or its store's directory name.
+import_label(from::Symbol) = string(from)
+import_label(from::AbstractString) = basename(rstrip(from, ['/', '\\']))
 
 """
     DotGraph

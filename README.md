@@ -200,6 +200,8 @@ packages that moved, and `track_manifest = true` rebuilds everything.
   one element rebuilds one branch (and, through `pattern = :branching_target`, one
   chain of branches). Downstream targets receive the vector of branch values.
 - **Quarto reports** (`tar_quarto`, or `@quarto` in `@pipeline` and `@targets`): see below.
+- **Imports** (`target(:clean; from = :prep)`): another pipeline's target, read from its
+  store; see [Several pipelines](#several-pipelines).
 
 ## Quarto reports
 
@@ -275,8 +277,10 @@ pipeline warns about anything in its directory that is not Julia code, and about
 files its `_targets.jl` never includes. In a pipeline's `_targets.jl`,
 `include_pipeline()` includes every `.jl` file of the pipeline's directory, and
 `include_pipeline("utils")` those under `utils/`. A store belongs to the pipeline that
-first built it, so building it as another pipeline is an error. See
-[Several pipelines](docs/src/guide/multiple_pipelines.md).
+first built it, so building it as another pipeline is an error. To use another
+pipeline's target, import it: `target(:clean; from = :prep)` reads prep's stored `clean`,
+and its consumers rebuild when it changes there (a build checks it is recorded, and never
+builds prep). See [Several pipelines](docs/src/guide/multiple_pipelines.md).
 
 ## Running builds
 

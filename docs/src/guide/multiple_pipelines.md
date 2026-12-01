@@ -138,6 +138,35 @@ Building a pipeline warns about what does not belong:
 Included files need not declare targets: helper functions next to the targets that use them
 are fine, and changes to them rebuild the targets that call them.
 
+## Importing a target from another pipeline
+
+When pipelines are mostly separate but share a few targets, the pipeline that needs one
+imports it, and says where from:
+
+```julia
+# _targets.jl (pipeline default)
+tar_pipeline(
+    target(:clean; from = :prep),                 # prep's `clean`
+    target(:model, clean -> fit(clean)),
+)
+```
+
+- **The value is read from the other store**, never copied: consumers receive prep's
+  stored `clean`, and `tar_read(:clean)` here reads it too.
+- **Consumers follow it exactly**: the import takes the value hash prep recorded, so
+  `model` rebuilds when prep's `clean` changes, and only then.
+- **A build checks the source first**, before any target runs. `clean` must be recorded in
+  prep's store, and its last build must not have failed; otherwise the build stops: "build
+  it there first". With `check = :current`, it must also be up to date in prep, which loads
+  prep's script.
+- **A build never builds the other pipeline.** Build prep first (`tar_make(pipeline =
+  :prep)`), then this one. Until prep is built, edits to its code change nothing here.
+- `from` can also be the path of a store, for one outside this project:
+  `target(:clean; from = "/data/shared/_targets/prep")`.
+- `tar_outdated()` reports an import whose source changed as `:import_changed`, and one
+  whose source is missing or failed as `:import_missing`. Graphs show it as
+  `clean ← prep`.
+
 ## Stores belong to their pipeline
 
 A pipeline's first build records it in its store. Building that store as another pipeline,

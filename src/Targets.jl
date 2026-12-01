@@ -99,6 +99,8 @@ export tar_make, tar_outdated, BuildSummary
 
 include("branching.jl")
 
+include("imports.jl")
+
 include("errors.jl")
 export tar_workspace, @tar_workspace, tar_rerun, tar_errored, tar_traceback
 

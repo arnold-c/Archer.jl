@@ -31,6 +31,7 @@ Which section of [`tar_list`](@ref) `t` belongs to: file and URL targets are
 `:constants` without dependencies and `:computations` with them.
 """
 function list_section(t::Target)
+    is_import(t) && return :inputs
     external = is_external(t)
     isempty(t.deps) && return external ? :inputs : :constants
     return external ? :outputs : :computations
