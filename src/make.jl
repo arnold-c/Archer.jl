@@ -1,16 +1,17 @@
 """
     BuildSummary
 
-Names of targets that were `built`, found up to date (`skipped`), failed
-(`errored`) or not attempted because an upstream target failed (`blocked`),
-each in build order. `branches` maps each branching target to the ids of the
-branches that were (re)built in this run, and `trimmed` each `error = :trim`
-target to the ids of the failed branches left out of its value. `errors` maps
-the key of every target (`"name"`) and branch (`"name/id"`) that failed in
-this run to its error message.
+Names of targets that were `built`, restored from cache (`restored`), found up
+to date (`skipped`), failed (`errored`) or not attempted because an upstream
+target failed (`blocked`), each in build order. `branches` maps each branching
+target to the ids of the branches that were (re)built in this run, and `trimmed`
+each `error = :trim` target to the ids of the failed branches left out of its
+value. `errors` maps the key of every target (`"name"`) and branch (`"name/id"`)
+that failed in this run to its error message.
 """
 struct BuildSummary
     built::Vector{Symbol}
+    restored::Vector{Symbol}
     skipped::Vector{Symbol}
     errored::Vector{Symbol}
     blocked::Vector{Symbol}
@@ -19,6 +20,7 @@ struct BuildSummary
     errors::Dict{String, String}
 end
 BuildSummary() = BuildSummary(
+    Symbol[],
     Symbol[],
     Symbol[],
     Symbol[],
@@ -33,6 +35,7 @@ function Base.show(io::IO, s::BuildSummary)
         io,
         "BuildSummary(built = ",
         s.built,
+        isempty(s.restored) ? "" : ", restored = " * string(s.restored),
         ", skipped = ",
         s.skipped,
         ", errored = ",
@@ -48,20 +51,24 @@ end
 
 """
 Whether a target that does not branch must be built (`reason`, `nothing` when
-it is up to date), with the upstream value hashes and the seed it is judged by.
+it is up to date), with the upstream value hashes, the seed it is judged by,
+and `(action_hash, record)` if a cached build can satisfy it without running.
 """
 struct Decision
     reason::Union{Nothing, Symbol}
     dep_hashes::Dict{Symbol, String}
     seed::Union{Nothing, UInt64}
+    cached::Union{Nothing, Tuple{String, Record}}
 end
 
 "State for one `tar_make` run."
 struct BuildContext
     pipeline::Pipeline
     store::Store
+    cache::Union{Nothing, Cache}
     root::String
     forced::Set{Symbol}
+    invalidated::Set{Symbol}
     display::BuildDisplay
     discovery::Discovery
     commands::Dict{Symbol, CommandHash}
@@ -103,8 +110,10 @@ end
 function BuildContext(
     p::Pipeline,
     store::Store,
+    cache::Union{Nothing, Cache},
     root::AbstractString,
     forced,
+    invalidated::Set{Symbol},
     display::BuildDisplay,
     discovery::Discovery,
     selected,
@@ -113,8 +122,10 @@ function BuildContext(
     return BuildContext(
         p,
         store,
+        cache,
         String(root),
         Set{Symbol}(forced),
+        invalidated,
         display,
         discovery,
         Dict{Symbol, CommandHash}(),
@@ -354,6 +365,8 @@ function build_pipeline(p::Pipeline;
     force::Bool = false,
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
+    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache_dir::Union{Nothing, AbstractString} = nothing,
     keep_going::Union{Nothing, Bool} = nothing,
     track_manifest::Bool = false,
     check_stale::Bool = true,
@@ -373,6 +386,7 @@ function build_pipeline(p::Pipeline;
     slots = capacity(exec)
     rootdir = something(root, project_root())
     s = store isa Store ? store : open_store(store)
+    c = open_cache(s; cache, cache_dir)
     # one build per store: nothing below runs while another holds it
     return with_store_lock(s, "tar_make") do
         owner === nothing || claim_store!(s, owner..., rootdir)
@@ -382,8 +396,10 @@ function build_pipeline(p::Pipeline;
         ctx = BuildContext(
             p,
             s,
+            c,
             rootdir,
             Symbol[],
+            invalidated_targets(s),
             open_display(progress, io, length(selected)),
             Discovery(user_roots(rootdir, p.track)),
             selected,
@@ -418,11 +434,20 @@ function build_pipeline(p::Pipeline;
             event!(ctx, "", :run_finished)
         end
         sm = sort_summary!(ctx.summary, p)
-        isempty(sm.errored) && record_manifest!(s, rootdir)
+        if isempty(sm.errored)
+            record_manifest!(s, rootdir)
+            if c !== nothing
+                keep_last = cache_keep_last_preference()
+                keep_last === nothing ||
+                    cache_prune(c; keep_last, protected_blobs = active_store_blobs(s))
+            end
+        end
         log_errors!(ctx)
         log!(
             ctx,
-            "summary: $(length(sm.built)) built, $(length(sm.skipped)) up to date, " *
+            "summary: $(length(sm.built)) built" *
+                (isempty(sm.restored) ? "" : ", $(length(sm.restored)) restored") *
+                ", $(length(sm.skipped)) up to date, " *
                 "$(length(sm.errored)) errored, $(length(sm.blocked)) blocked" *
                 (isempty(ctx.warned) ? "" : ", $(length(ctx.warned)) with warnings"),
         )
@@ -524,7 +549,7 @@ function release!(ctx::BuildContext, t::Target)
     return nothing
 end
 
-const SUMMARY_LISTS = (:built, :skipped, :errored, :blocked)
+const SUMMARY_LISTS = (:built, :restored, :skipped, :errored, :blocked)
 
 function write_summary(path::AbstractString, s::BuildSummary)
     d = Dict{String, Any}(string(f) => string.(getfield(s, f)) for f in SUMMARY_LISTS)
@@ -536,7 +561,7 @@ end
 
 function read_summary(path::AbstractString)
     d = TOML.parsefile(path)
-    lists = [Symbol.(d[string(f)]) for f in SUMMARY_LISTS]
+    lists = [Symbol.(get(d, string(f), String[])) for f in SUMMARY_LISTS]
     ids(key) = Dict{Symbol, Vector{String}}(
         Symbol(k) => Vector{String}(v)
         for (k, v) in get(d, key, Dict())
@@ -556,6 +581,8 @@ function tar_make_fresh(
     force::Bool = false,
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
+    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache_dir::Union{Nothing, AbstractString} = nothing,
     keep_going::Union{Nothing, Bool} = nothing,
     track_manifest::Bool = false,
     check_stale::Bool = true,
@@ -567,6 +594,9 @@ function tar_make_fresh(
     check_progress(progress)
     summary_path = tempname()
     store_path = store isa Store ? store.root : String(store)
+    cache_arg = cache isa LocalCache ? true : cache
+    cache_dir_arg = cache isa LocalCache ? cache.root :
+        (cache_dir === nothing ? nothing : String(cache_dir))
     program = """
     using Targets
     summary = tar_make(;
@@ -575,12 +605,14 @@ function tar_make_fresh(
         force = $(repr(force)),
         store = $(repr(store_path)),
         root = $(repr(root === nothing ? nothing : String(root))),
+        cache = $(repr(cache_arg)),
+        cache_dir = $(repr(cache_dir_arg)),
         keep_going = $(repr(chosen_keep_going(keep_going))),
         track_manifest = $(repr(track_manifest)),
         check_stale = $(repr(check_stale)),
         jobs = $(repr(chosen_jobs(jobs))),
         check_mutation = $(repr(check_mutation)),
-    progress = $(repr(progress)),
+        progress = $(repr(progress)),
     )
     Targets.write_summary($(repr(summary_path)), summary)
     """
@@ -629,6 +661,16 @@ function plan!(ctx::BuildContext, t::Target)
         log!(ctx, "· $(t.name) up to date")
         return Job[]
     end
+    if decision.cached !== nothing && ctx.cache !== nothing
+        ah, cached_rec = decision.cached
+        if restore_object_from_cache!(ctx.store, ctx.cache, t.name, ah, cached_rec)
+            ctx.value_hashes[t.name] = cached_rec.value_hash
+            push!(sm.restored, t.name)
+            event!(ctx, t.name, :restored)
+            log!(ctx, styled"{info:↺ $(t.name) (cached)}")
+            return Job[]
+        end
+    end
     args, load_error = resolve_args(() -> Any[get_value!(ctx, d) for d in value_deps(t)])
     return [Job(
         t,
@@ -663,18 +705,30 @@ decision_for!(ctx::BuildContext, t::Target) = get!(
 function decide(ctx::BuildContext, t::Target)
     dep_hashes = Dict{Symbol, String}(d => ctx.value_hashes[d] for d in t.deps)
     seed = resolve_seed(ctx.pipeline, t)
+    cmd = command_for!(ctx, t)
+    code = code_for!(ctx, t)
+    seed_str = seed_string(seed)
     reason = outdated_reason(
         ctx.store,
         t,
-        command_for!(ctx, t),
-        code_for!(ctx, t),
+        cmd,
+        code,
         dep_hashes;
-        seed = seed_string(seed),
+        seed = seed_str,
         forced = t.name in ctx.forced,
         root = ctx.root,
         refresh_signatures = true,
     )
-    return Decision(reason, dep_hashes, seed)
+    cached = nothing
+    if reason !== nothing &&
+            ctx.cache !== nothing &&
+            !(t.name in ctx.invalidated) &&
+            can_read_cache(t, cmd, reason)
+        ah = action_hash(t, cmd, code, dep_hashes; seed = seed_str)
+        rec = lookup_cached(ctx.cache, t, ah)
+        rec === nothing || (cached = (ah, rec))
+    end
+    return Decision(reason, dep_hashes, seed, cached)
 end
 
 # Load a job's arguments; a failure becomes the job's error rather than ending the run.
@@ -713,7 +767,22 @@ function commit!(ctx::BuildContext, r::JobResult; keep_going::Bool)
         return true
     end
     fault_point(:before_record, job.key)
-    write_meta(ctx.store, t.name, job_record(r))
+    rec = job_record(r)
+    write_meta(ctx.store, t.name, rec)
+    if t.name in ctx.invalidated
+        delete!(ctx.invalidated, t.name)
+        clear_invalidated!(ctx.store, (t.name,))
+    end
+    if ctx.cache !== nothing && cacheable(t, job.cmd)
+        ah = action_hash(
+            t,
+            job.cmd,
+            job.code,
+            job.dep_hashes;
+            seed = seed_string(job.seed),
+        )
+        cache_store_object!(ctx.store, ctx.cache, t.name, ah, rec)
+    end
     # a value computed on another process is loaded from the store when needed
     ctx.remaining[t.name] > 0 && !(r.value isa Unloaded) && (ctx.values[t.name] = r.value)
     ctx.value_hashes[t.name] = r.value_hash

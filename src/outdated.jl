@@ -131,27 +131,45 @@ function tar_outdated(
     names = nothing,
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
+    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache_dir::Union{Nothing, AbstractString} = nothing,
 )
     s = as_store(store)
+    c = open_cache(s; cache, cache_dir)
+    invalidated = invalidated_targets(s)
     rootdir = something(root, project_root())
     discovery = Discovery(user_roots(rootdir, p.track))
     outdated = Dict{Symbol, Symbol}()
+    known_hashes = Dict{Symbol, String}()
     result = NamedTuple{(:name, :reason), Tuple{Symbol, Symbol}}[]
     for name in selected_order(p, names)
         t = get_target(p, name)
-        reason = if any(d -> haskey(outdated, d), t.deps)
+        reason = if any(d -> haskey(outdated, d) && !haskey(known_hashes, d), t.deps)
             :upstream_outdated
         else
-            dep_hashes = Dict{Symbol, String}(d => stored_value_hash(s, d) for d in t.deps)
-            outdated_reason(
-                s,
-                t,
-                command_hash(t),
-                code_hash(discovery, t),
-                dep_hashes;
-                seed = seed_string(resolve_seed(p, t)),
-                root = rootdir,
+            dep_hashes = Dict{Symbol, String}(
+                d => get(known_hashes, d, stored_value_hash(s, d))
+                for d in t.deps
             )
+            cmd = command_hash(t)
+            code = code_hash(discovery, t)
+            seed = seed_string(resolve_seed(p, t))
+            r = outdated_reason(s, t, cmd, code, dep_hashes; seed, root = rootdir)
+            if r === nothing
+                known_hashes[name] = stored_value_hash(s, name)
+                nothing
+            elseif c !== nothing && !(name in invalidated) && can_read_cache(t, cmd, r)
+                ah = action_hash(t, cmd, code, dep_hashes; seed)
+                cached = lookup_cached(c, t, ah)
+                if cached !== nothing
+                    known_hashes[name] = cached.value_hash
+                    :cached
+                else
+                    r
+                end
+            else
+                r
+            end
         end
         reason === nothing && continue
         outdated[name] = reason

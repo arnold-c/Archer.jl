@@ -107,6 +107,46 @@ function stored_groups(s::Store)
     )
 end
 
+"Targets explicitly invalidated by `tar_invalidate` (bypasses cache reads until rebuilt)."
+function invalidated_targets(s::Store)
+    isfile(joinpath(s.root, "store.toml")) || return Set{Symbol}()
+    raw = get(read_store_info(s), "invalidated", String[])
+    return Set{Symbol}(Symbol.(raw))
+end
+
+function mark_invalidated!(s::Store, names)
+    isfile(joinpath(s.root, "store.toml")) || return nothing
+    info = read_store_info(s)
+    current = Set{String}(string.(get(info, "invalidated", String[])))
+    before = length(current)
+    for n in names
+        push!(current, string(n))
+    end
+    length(current) == before && return nothing
+    info["invalidated"] = sort!(collect(current))
+    write_store_info(s, info)
+    return nothing
+end
+
+function clear_invalidated!(s::Store, names)
+    isfile(joinpath(s.root, "store.toml")) || return nothing
+    info = read_store_info(s)
+    haskey(info, "invalidated") || return nothing
+    current = Set{String}(string.(info["invalidated"]))
+    before = length(current)
+    for n in names
+        delete!(current, string(n))
+    end
+    length(current) == before && return nothing
+    if isempty(current)
+        delete!(info, "invalidated")
+    else
+        info["invalidated"] = sort!(collect(current))
+    end
+    write_store_info(s, info)
+    return nothing
+end
+
 """
 The file for `key` (plus `suffix`) under the store's `dir`. A branch key such as
 `fits/1a2b3c4d` names a file in a subdirectory; its parts are joined so that the

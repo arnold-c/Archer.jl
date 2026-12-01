@@ -251,10 +251,12 @@ function tar_invalidate(;
                 io,
             ) &&
             return nothing
-        for name in stored_target_names(s, names)
+        targets = stored_target_names(s, names)
+        for name in targets
             delete_meta(s, name)
             rm(joinpath(s.root, "meta", string(name)); recursive = true, force = true)
         end
+        mark_invalidated!(s, targets)
         return nothing
     end
 end

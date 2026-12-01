@@ -197,23 +197,26 @@ function plan_branching!(ctx::BuildContext, t::Target, cmd, code)
         fill("", length(elements)),
         Int[],
         Int[],
+        Int[],
         read_meta(ctx.store, t.name),
         0,
         nothing,
     )
     forced = t.name in ctx.forced
+    bypass_cache = forced || (t.name in ctx.invalidated)
     jobs = Job[]
     for (i, el) in enumerate(elements)
         key = "$(t.name)/$(el.id)"
         dep_hashes = branch_dep_hashes(ctx, t, el)
         seed = resolve_seed(ctx.pipeline, t, key)
+        seed_str = seed_string(seed)
         reason = outdated_reason(
             ctx.store,
             t,
             cmd,
             code,
             dep_hashes;
-            seed = seed_string(seed),
+            seed = seed_str,
             forced,
             root = ctx.root,
             key,
@@ -222,6 +225,17 @@ function plan_branching!(ctx::BuildContext, t::Target, cmd, code)
         if reason === nothing
             progress.hashes[i] = stored_value_hash(ctx.store, key)
             continue
+        end
+        if !bypass_cache && ctx.cache !== nothing && can_read_cache(t, cmd, reason)
+            ah = action_hash(t, cmd, code, dep_hashes; seed = seed_str, key)
+            cached = lookup_cached(ctx.cache, t, ah; key)
+            if cached !== nothing &&
+                    restore_object_from_cache!(ctx.store, ctx.cache, key, ah, cached)
+                progress.hashes[i] = cached.value_hash
+                push!(progress.restored, i)
+                event!(ctx, key, :restored)
+                continue
+            end
         end
         args, load_error = resolve_args() do
             Any[branch_arg(ctx, el, d) for d in t.deps]
@@ -260,7 +274,19 @@ function commit_branch!(ctx::BuildContext, r::JobResult; keep_going::Bool)
         event!(ctx, job.key, :errored; r.seconds)
     else
         fault_point(:before_record, job.key)
-        write_meta(ctx.store, job.key, job_record(r))
+        rec = job_record(r)
+        write_meta(ctx.store, job.key, rec)
+        if ctx.cache !== nothing && cacheable(t, job.cmd)
+            ah = action_hash(
+                t,
+                job.cmd,
+                job.code,
+                job.dep_hashes;
+                seed = seed_string(job.seed),
+                key = job.key,
+            )
+            cache_store_object!(ctx.store, ctx.cache, job.key, ah, rec)
+        end
         event!(ctx, job.key, :built; r.seconds)
     end
     log!(ctx, done_line(r))
@@ -308,42 +334,57 @@ function finish_branching!(ctx::BuildContext, progress::BranchProgress)
     hashes = progress.hashes[kept]
     value_hash = combined_hash(hashes)
     deps = Dict{String, String}(string(d) => ctx.value_hashes[d] for d in t.deps)
-    fault_point(:before_parent_record, t.name)
-    write_meta(
-        ctx.store,
-        t.name,
-        Record(;
-            command_hash = something(progress.cmd.hash, ""),
-            code_hash = progress.code,
-            hash_source = string(progress.cmd.kind),
-            dep_hashes = deps,
-            value_hash,
-            format_fields(t)...,
-            built_at = string(Dates.now(Dates.UTC)),
-            seed = seed_string(resolve_seed(ctx.pipeline, t)),
-            branches = ids,
-            branch_hashes = hashes,
-            trimmed,
-            # a trimmed target stays outdated until every branch succeeds
-            error = isempty(trimmed) ?
-                "" :
-                "branches failed and were trimmed: $(join(trimmed, ", "))",
-        ),
+    parent_seed = seed_string(resolve_seed(ctx.pipeline, t))
+    parent_rec = Record(;
+        command_hash = something(progress.cmd.hash, ""),
+        code_hash = progress.code,
+        hash_source = string(progress.cmd.kind),
+        dep_hashes = deps,
+        value_hash,
+        format_fields(t)...,
+        built_at = string(Dates.now(Dates.UTC)),
+        seed = parent_seed,
+        branches = ids,
+        branch_hashes = hashes,
+        trimmed,
+        # a trimmed target stays outdated until every branch succeeds
+        error = isempty(trimmed) ?
+            "" :
+            "branches failed and were trimmed: $(join(trimmed, ", "))",
     )
+    fault_point(:before_parent_record, t.name)
+    write_meta(ctx.store, t.name, parent_rec)
+    if t.name in ctx.invalidated
+        delete!(ctx.invalidated, t.name)
+        clear_invalidated!(ctx.store, (t.name,))
+    end
+    if ctx.cache !== nothing && isempty(trimmed) && cacheable(t, progress.cmd)
+        dep_syms = Dict{Symbol, String}(d => ctx.value_hashes[d] for d in t.deps)
+        parent_ah = action_hash(t, progress.cmd, progress.code, dep_syms; seed = parent_seed)
+        cache_store_parent!(ctx.cache, t.name, parent_ah, parent_rec)
+    end
     prune_branches!(ctx.store, t.name, all_ids)
     ctx.value_hashes[t.name] = value_hash
     previous = progress.previous
     changed = !isempty(built) ||
+        !isempty(progress.restored) ||
         previous === nothing ||
         previous.branches != ids ||
         previous.value_hash != value_hash ||
         !isempty(previous.error)
-    if changed
+    if !isempty(built) || (changed && isempty(progress.restored))
         push!(ctx.summary.built, t.name)
         event!(ctx, t.name, :built)
         log!(
             ctx,
             styled"{success:✔ $(t.name): $(length(built)) of $(length(ids)) branches built}",
+        )
+    elseif !isempty(progress.restored)
+        push!(ctx.summary.restored, t.name)
+        event!(ctx, t.name, :restored)
+        log!(
+            ctx,
+            styled"{info:↺ $(t.name): $(length(progress.restored)) of $(length(ids)) branches restored (cached)}",
         )
     else
         push!(ctx.summary.skipped, t.name)

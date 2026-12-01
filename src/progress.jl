@@ -10,6 +10,7 @@ const EVENT_STATUSES = (
     :queued,
     :started,
     :built,
+    :restored,
     :skipped,
     :errored,
     :blocked,
@@ -144,7 +145,10 @@ function progress_line(s::Store)
     count(status) = Base.count(r -> r.status === status, rows)
     pending = [r.key for r in rows if r.status in (:queued, :started)]
     eta = sum((something(read_meta(s, k), Record()).seconds for k in pending); init = 0.0)
-    return "$(count(:built)) built, $(count(:skipped)) up to date, $(count(:errored)) errored, " *
+    restored = count(:restored)
+    return "$(count(:built)) built" *
+        (restored > 0 ? ", $restored restored" : "") *
+        ", $(count(:skipped)) up to date, $(count(:errored)) errored, " *
         "$(count(:blocked)) blocked, $(count(:started)) running, $(count(:queued)) queued" *
         (isempty(pending) ? "" : ", about $(round(eta; digits = 1))s left")
 end

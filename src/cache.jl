@@ -801,3 +801,207 @@ end
         @test read_object(s, :model) == 100
     end
 end
+
+@testitem "tar_make and tar_outdated restore reverted and branched pipelines from cache" setup = [
+    SourceFixtures,
+] begin
+    code(clean, plot) = """
+    p = tar_pipeline(
+        target(:raw, () -> 10),
+        target(:clean, raw -> $clean),
+        target(:model, clean -> clean * 2),
+        target(:plot, model -> $plot),
+    )
+    """
+    mktempdir() do dir
+        # Commit C1 on main
+        c1 = code("raw + 1", "model + 100")
+        s1 = build_source(c1, dir; cache = true)
+        @test s1.built == [:raw, :clean, :model, :plot]
+        @test isempty(s1.restored)
+        @test read_values(dir, :clean, :model, :plot) == (11, 22, 122)
+
+        # Commit C2 on main: edit clean
+        c2 = code("raw + 5", "model + 100")
+        s2 = build_source(c2, dir; cache = true)
+        @test s2.built == [:clean, :model, :plot]
+        @test s2.skipped == [:raw]
+        @test read_values(dir, :clean, :model, :plot) == (15, 30, 130)
+
+        # Revert to C1: tar_outdated sees entire chain as :cached
+        out_c1 = outdated_source(c1, dir; cache = true)
+        @test out_c1 == [
+            (name = :clean, reason = :cached),
+            (name = :model, reason = :cached),
+            (name = :plot, reason = :cached),
+        ]
+
+        # Branch off C1 with a brand-new edit to plot (C3):
+        # clean and model are :cached; plot is :code_changed/:command_changed
+        c3 = code("raw + 1", "model + 999")
+        out_c3 = outdated_source(c3, dir; cache = true)
+        @test out_c3[1] == (name = :clean, reason = :cached)
+        @test out_c3[2] == (name = :model, reason = :cached)
+        @test out_c3[3].name == :plot && out_c3[3].reason != :cached
+
+        s3 = build_source(c3, dir; cache = true)
+        @test s3.skipped == [:raw]
+        @test s3.restored == [:clean, :model]
+        @test s3.built == [:plot]
+        @test read_values(dir, :clean, :model, :plot) == (11, 22, 1021)
+
+        # Switching back to C2 restores all three without rebuilding anything
+        s_back = build_source(c2, dir; cache = true)
+        @test isempty(s_back.built)
+        @test s_back.restored == [:clean, :model, :plot]
+        @test s_back.skipped == [:raw]
+        @test read_values(dir, :clean, :model, :plot) == (15, 30, 130)
+    end
+end
+
+@testitem "force and tar_invalidate bypass cache reads; pruned cache falls back to rebuild" setup = [
+    SourceFixtures,
+] begin
+    code(x) = """
+    p = tar_pipeline(
+        target(:a, () -> $x),
+        target(:b, a -> a * 10),
+    )
+    """
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        build_source(code(1), dir; cache = true)
+        build_source(code(2), dir; cache = true)
+
+        # force = true rebuilds even when cached
+        sf = build_source(code(1), dir; cache = true, force = true)
+        @test sf.built == [:a, :b] && isempty(sf.restored)
+
+        # tar_invalidate bypasses cache on next build, then clears invalidated flag
+        tar_invalidate(; names = :a, store)
+        @test outdated_source(code(1), dir; cache = true)[1] == (name = :a, reason = :missing)
+        si = build_source(code(1), dir; cache = true)
+        @test si.built == [:a] && si.skipped == [:b] # early cutoff skips b
+
+        # After pruning cache completely (keep_last = 0), reverting cleanly rebuilds
+        tar_cache_prune(; store, keep_last = 0)
+        @test outdated_source(code(2), dir; cache = true) == [
+            (name = :a, reason = :command_changed),
+            (name = :b, reason = :upstream_outdated),
+        ]
+        sr = build_source(code(2), dir; cache = true)
+        @test sr.built == [:a, :b] && isempty(sr.restored)
+        @test read_values(dir, :a, :b) == (2, 20)
+    end
+end
+
+@testitem "file targets are not cached, but reverting input files restores downstream targets" setup = [
+    SourceFixtures,
+] begin
+    mktempdir() do dir
+        data_file = joinpath(dir, "input.txt")
+        code = """
+        p = tar_pipeline(
+            target(:input, () -> "input.txt"; format = :file),
+            target(:parsed, input -> parse(Int, read(input, String)) * 2),
+            target(:out, parsed -> (write("out.txt", string(parsed)); "out.txt"); format = :file),
+        )
+        """
+        write(data_file, "10")
+        build_source(code, dir; cache = true)
+        @test read_values(dir, :parsed) == (20,)
+        # Only `:parsed` is stored in cache (not :input or :out)
+        @test tar_cache_info(; store = joinpath(dir, "_targets")).targets == 1
+
+        write(data_file, "25")
+        build_source(code, dir; cache = true)
+        @test read_values(dir, :parsed) == (50,)
+
+        # Revert input file back to "10": :input re-hashes, :parsed restores from cache, :out rewrites
+        write(data_file, "10")
+        s = build_source(code, dir; cache = true)
+        @test s.restored == [:parsed]
+        @test s.built == [:input, :out]
+        @test read_values(dir, :parsed) == (20,)
+        @test read(joinpath(dir, "out.txt"), String) == "20"
+    end
+end
+
+@testitem "dynamic branching targets restore from cache and survive partial branch pruning" setup = [
+    SourceFixtures,
+    BranchFixtures,
+] begin
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        c1 = grid_code(; elements = "[1, 2, 3]", fit = "g * 10 + offset")
+        c2 = grid_code(; elements = "[1, 2, 3]", fit = "g * 20 + offset")
+
+        build_source(c1, dir; cache = true)
+        @test read_values(dir, :summary) == (75,)
+
+        build_source(c2, dir; cache = true)
+        @test read_values(dir, :summary) == (135,)
+
+        # Revert to c1: tar_outdated sees fits and summary as :cached
+        out = outdated_source(c1, dir; cache = true)
+        @test out == [(name = :fits, reason = :cached), (name = :summary, reason = :cached)]
+
+        # tar_make restores all branches and summary without rebuilding
+        s = build_source(c1, dir; cache = true)
+        @test isempty(s.built)
+        @test s.restored == [:fits, :summary]
+        @test read_values(dir, :fits, :summary) == ([15, 25, 35], 75)
+
+        # Delete one branch blob of c2 from cache: reverting to c2 restores 2 branches, builds 1
+        build_source(c2, dir; cache = true)
+        fits_rec_c2 = Targets.read_meta(Targets.open_store(store), :fits)
+        c2_blob = Targets.blob_path(
+            LocalCache(joinpath(store, "cache")),
+            fits_rec_c2.branch_hashes[1],
+            "jld2",
+        )
+        build_source(c1, dir; cache = true) # active store is back on c1
+        rm(c2_blob) # remove one c2 branch blob
+        s_partial = build_source(c2, dir; cache = true)
+        @test s_partial.built == [:fits]
+        @test length(s_partial.branches[:fits]) == 1 # only the missing branch rebuilt
+        @test s_partial.restored == [:summary] # summary still hit cache via deterministic value_hash!
+        @test read_values(dir, :summary) == (135,)
+    end
+end
+
+@testitem "tar_make auto-prunes cache when cache_keep_last preference is set" setup = [
+    SourceFixtures,
+] begin
+    code(x) = """
+    p = tar_pipeline(
+        target(:a, () -> $x),
+    )
+    """
+    mktempdir() do dir
+        pref_dir = mktempdir()
+        write(
+            joinpath(pref_dir, "Project.toml"),
+            "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+        )
+        write(
+            joinpath(pref_dir, "LocalPreferences.toml"),
+            "[Targets]\ncache = true\ncache_keep_last = 2\n",
+        )
+        pushfirst!(LOAD_PATH, pref_dir)
+        try
+            for x in 1:4
+                build_source(code(x), dir)
+            end
+            info = tar_cache_info(; store = joinpath(dir, "_targets"))
+            @test info.actions == 2
+            @test info.blobs == 2
+            # Versions 3 and 4 survive; version 1 was pruned
+            @test outdated_source(code(3), dir) == [(name = :a, reason = :cached)]
+            @test outdated_source(code(1), dir) == [(name = :a, reason = :command_changed)]
+        finally
+            popfirst!(LOAD_PATH)
+        end
+    end
+end
+

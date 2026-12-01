@@ -171,7 +171,8 @@ function needs_job(ctx::BuildContext, t::Target)
         return false # settled before any job starts, so a failed check stops at once
     t.pattern === nothing || return true
     isempty(upstream_failures(ctx, t)) || return false
-    return decision_for!(ctx, t).reason !== nothing
+    d = decision_for!(ctx, t)
+    return d.reason !== nothing && d.cached === nothing
 end
 
 # Plan ready targets until some job is waiting to start (or nothing is ready).
@@ -283,7 +284,7 @@ end
 "Sort the summary's lists into build order, whatever order jobs finished in."
 function sort_summary!(s::BuildSummary, p::Pipeline)
     position = Dict(name => i for (i, name) in enumerate(p.order))
-    for list in (s.built, s.skipped, s.errored, s.blocked)
+    for list in (s.built, s.restored, s.skipped, s.errored, s.blocked)
         sort!(list; by = n -> position[n])
     end
     return s
