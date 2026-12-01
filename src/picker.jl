@@ -11,7 +11,7 @@ const PICKER_ACTIONS = (
 """
     tar_picker(p::Pipeline; store = default_store_path(), root = nothing,
                input = stdin, io = stdout)
-    tar_picker(; script = default_script(), kwargs...)
+    tar_picker(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
 
 Pick targets with a fuzzy finder in the terminal, then an action to run on them,
 for exploring a pipeline at the REPL.
@@ -32,7 +32,9 @@ Then choose the action the same way, by typing part of its name:
 - `tar_visnetwork`: plot them and their dependencies (needs a Makie backend).
 
 The equivalent call is printed before it runs, and its result is returned
-(`nothing` if cancelled). `tar_picker()` loads `_targets.jl`.
+(`nothing` if cancelled). `tar_picker()` loads the current pipeline's script,
+or the one `pipeline` names or `script` gives, with its store unless `store`
+is given.
 """
 function tar_picker(
     p::Pipeline;
@@ -53,10 +55,7 @@ function tar_picker(
     println(io, actions[action], "(names = ", repr(selected), ")")
     return PICKER_ACTIONS[action](p, selected; store, root, io)
 end
-tar_picker(; script::AbstractString = default_script(), kwargs...) = tar_picker(
-    load_pipeline(script);
-    kwargs...,
-)
+tar_picker(; kwargs...) = on_chosen(tar_picker; kwargs...)
 
 @testitem "tar_picker runs an action on the picked targets" begin
     p = tar_pipeline(

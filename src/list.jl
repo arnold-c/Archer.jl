@@ -86,10 +86,11 @@ function tar_list(p::Pipeline; names = nothing, descendants::Bool = false)
     nodes = graph_nodes(p, names, descendants)
     return TargetList([list_component(p, c) for c in connected_components(p, nodes)])
 end
-tar_list(; script::AbstractString = default_script(), kwargs...) = tar_list(
-    load_pipeline(script);
+tar_list(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    script::Union{Nothing, AbstractString} = nothing,
     kwargs...,
-)
+) = tar_list(load_chosen(; pipeline, script).pipeline; kwargs...)
 
 count_targets(c::ListComponent) = sum(length, c)
 plural(n, word) = n == 1 ? "$n $word" : "$n $(word)s"

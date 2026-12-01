@@ -223,10 +223,14 @@ function tar_dot(
     println(io, "}")
     return DotGraph(String(take!(io)))
 end
-tar_dot(; script::AbstractString = default_script(), kwargs...) = tar_dot(
-    load_pipeline(script);
-    kwargs...,
-)
+"""
+    tar_dot(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
+
+`tar_dot` of a pipeline: `pipeline` names it, `script` gives its script, and
+without either it is the current pipeline; its store is the pipeline's unless
+`store` is given.
+"""
+tar_dot(; kwargs...) = on_chosen(tar_dot; kwargs...)
 
 """
     NetworkData
@@ -362,10 +366,12 @@ function tar_visnetwork(
     fig, _ = network_figure(data; figure_size, interactive)
     return interactive ? open_interactive(fig) : fig
 end
-tar_visnetwork(; script::AbstractString = default_script(), kwargs...) = tar_visnetwork(
-    load_pipeline(script);
-    kwargs...,
-)
+"""
+    tar_visnetwork(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
+
+`tar_visnetwork` of a pipeline, chosen as for [`tar_dot`](@ref).
+"""
+tar_visnetwork(; kwargs...) = on_chosen(tar_visnetwork; kwargs...)
 
 @testmodule GraphFixtures begin
     using Targets

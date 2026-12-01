@@ -36,6 +36,27 @@ tar_pipelines()               # [:default, :analysis, :prep]
 `tar_make(script = "pipelines/prep/_targets.jl")` builds the same pipeline. A script
 anywhere else has no pipeline, so it needs `store` too.
 
+## Reading and inspecting a pipeline
+
+Every function that reads or inspects a store takes `pipeline` the same way, and without
+it uses the default pipeline:
+
+```julia
+tar_read(:clean; pipeline = :prep)
+@tar_load pipeline = :prep clean model
+tar_outdated(pipeline = :prep)
+tar_status(pipeline = :prep)
+tar_meta(pipeline = :prep)
+tar_progress(pipeline = :prep)
+tar_delete(names = :model, pipeline = :prep)
+```
+
+The functions that load a pipeline's script (`tar_outdated`, `tar_status`, `tar_list`,
+`tar_manifest`, `tar_dot`, `tar_visnetwork`, `tar_picker`, `tar_prune`, `tar_rerun`)
+load that pipeline's. A read checks whether a value is up to date against the script of
+the pipeline that built the store, so editing `prep`'s code makes
+`tar_read(:clean; pipeline = :prep)` warn.
+
 ## A pipeline's files
 
 A pipeline's `_targets.jl` includes the files that set it up. [`include_pipeline`](@ref)

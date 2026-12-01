@@ -551,7 +551,8 @@ function param_value(name::Symbol, key, value)
 end
 
 as_paths(base, paths::AbstractString) = as_paths(base, [paths])
-as_paths(base, paths) = String[normpath(joinpath(base, p)) for p in paths]
+# (`String` throughout: a loaded URIs.jl adds `joinpath` methods for URIs)
+as_paths(base, paths) = String[normpath(joinpath(String(base), String(p))) for p in paths]
 
 """
     tar_quarto([name,] path; deps = [], extra_files = [], output = nothing,
@@ -713,7 +714,7 @@ the document's front matter. `nothing` outside a notebook or without one.
 function notebook_store(options = notebook_options(), dir = nothing)
     value = notebook_value(options, "targets-store")
     value isa AbstractString || return nothing
-    return normpath(joinpath(something(dir, notebook_dir()), expanduser(value)))
+    return normpath(joinpath(String(something(dir, notebook_dir())), String(expanduser(value))))
 end
 
 "Whether the notebook is being rendered by `tar_make` (see [`tar_quarto`](@ref))."

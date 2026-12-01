@@ -261,6 +261,7 @@ _targets/
 ```julia
 tar_make()                    # the default pipeline, into _targets/default/
 tar_make(pipeline = :prep)    # pipelines/prep/_targets.jl, into _targets/prep/
+tar_read(:clean; pipeline = :prep)   # every reading and inspecting function takes it
 tar_pipelines()               # [:default, :prep]
 ```
 

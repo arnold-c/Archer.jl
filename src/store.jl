@@ -383,11 +383,15 @@ function meta_keys(s::Store)
 end
 
 """
-    tar_meta(; store = default_store_path())
+    tar_meta(; pipeline = nothing, store = nothing)
 
-All metadata records as a vector of `NamedTuple`s (a Tables.jl-compatible table).
+All metadata records as a vector of `NamedTuple`s (a Tables.jl-compatible table),
+from `pipeline`'s store (or `store`, or the current pipeline's).
 """
-function tar_meta(; store::Union{Store, AbstractString} = default_store_path())
+function tar_meta(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
+)
     s = as_store(store)
     return [meta_row(s, k) for k in meta_keys(s)]
 end

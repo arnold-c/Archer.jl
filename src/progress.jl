@@ -80,13 +80,17 @@ function read_events(s::Store)
 end
 
 """
-    tar_progress(; store = default_store_path())
+    tar_progress(; pipeline = nothing, store = nothing)
 
 The latest run's progress: a vector of `(; key, status, seconds)` with the most
 recent status of every target and branch it touched, in the order they first
-appeared. Works while a build runs in another session.
+appeared. Works while a build runs in another session. The store is
+`pipeline`'s, or `store`, or the current pipeline's.
 """
-function tar_progress(; store::Union{Store, AbstractString} = default_store_path())
+function tar_progress(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
+)
     events = read_events(as_store(store))
     isempty(events) &&
         return NamedTuple{(:key, :status, :seconds), Tuple{String, Symbol, Float64}}[]
@@ -111,7 +115,7 @@ function run_finished(s::Store)
 end
 
 """
-    tar_poll(; interval = 2, store = default_store_path(), io = stdout, timeout = Inf)
+    tar_poll(; interval = 2, pipeline = nothing, store = nothing, io = stdout, timeout = Inf)
 
 Print a one-line summary of the latest run every `interval` seconds until it
 finishes (or `timeout` seconds pass), for following a build from another Julia
@@ -120,7 +124,8 @@ the targets still queued or running.
 """
 function tar_poll(;
     interval::Real = 2,
-    store::Union{Store, AbstractString} = default_store_path(),
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
     io::IO = stdout,
     timeout::Real = Inf,
 )

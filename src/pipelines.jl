@@ -94,6 +94,7 @@ function resolve_pipeline(;
     script::Union{Nothing, AbstractString} = nothing,
     store = nothing,
     root::Union{Nothing, AbstractString} = nothing,
+    strict::Bool = true,
 )
     rootdir = abspath(something(root, project_root()))
     (pipeline === nothing || script === nothing) ||
@@ -105,6 +106,8 @@ function resolve_pipeline(;
         script_pipeline(script, rootdir), abspath(script)
     end
     if store === nothing
+        # inspecting a script outside a pipeline's place: the default store, as ever
+        name === nothing && !strict && return (; name, script = path, store = default_store_path())
         name === nothing &&
             error(
                 "$path is not the script of a pipeline of the project at $rootdir " *
@@ -114,6 +117,47 @@ function resolve_pipeline(;
         store = pipeline_store(name, rootdir)
     end
     return (; name, script = path, store)
+end
+
+"The store of `pipeline`, or the default store without one."
+store_of(pipeline::Union{Nothing, Symbol}) = pipeline === nothing ? default_store_path() :
+    pipeline_store(pipeline)
+
+"""
+    load_chosen(; pipeline, script, store, root)
+
+The [`Pipeline`](@ref) that `pipeline` or `script` chooses (the current
+pipeline without either), loaded, and its store: `store` if given, else the
+pipeline's (or, for a script outside a pipeline's place, the default store).
+For the functions that inspect a pipeline.
+"""
+function load_chosen(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    script::Union{Nothing, AbstractString} = nothing,
+    store = nothing,
+    root::Union{Nothing, AbstractString} = nothing,
+)
+    chosen = resolve_pipeline(; pipeline, script, store, root, strict = false)
+    return (; pipeline = load_pipeline(chosen.script), chosen.store)
+end
+
+"""
+    on_chosen(f; pipeline, script, store, root, kwargs...)
+
+`f(p; store, root, kwargs...)` for the pipeline and store
+[`load_chosen`](@ref) chooses: the keyword form of the functions that inspect
+a pipeline and its store.
+"""
+function on_chosen(
+    f;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    script::Union{Nothing, AbstractString} = nothing,
+    store = nothing,
+    root::Union{Nothing, AbstractString} = nothing,
+    kwargs...,
+)
+    chosen = load_chosen(; pipeline, script, store, root)
+    return f(chosen.pipeline; store = chosen.store, root, kwargs...)
 end
 
 """
@@ -275,7 +319,20 @@ end
 
 @testmodule PipelineFixtures begin
     using Targets
-    export project, build
+    export project, build, in_project
+
+    "Call `f()` with `root` (given a Project.toml) as the active project."
+    function in_project(f, root)
+        file = joinpath(root, "Project.toml")
+        isfile(file) || write(file, "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n")
+        previous = Base.active_project()
+        Base.set_active_project(file)
+        try
+            return f()
+        finally
+            Base.set_active_project(previous)
+        end
+    end
 
     """
     A throwaway project: `files` maps paths, relative to its root, to their
@@ -392,6 +449,42 @@ end
         r"unused\.jl is in the directory of pipeline `prep` but",
     ) match_mode = :any build(root; pipeline = :prep)
     @test tar_pipelines(; root, warn = false) == [:prep]
+end
+
+@testitem "reads and inspections take the pipeline to look at" setup = [
+    PipelineFixtures,
+] begin
+    root = project(
+        "_targets.jl" => "tar_pipeline(target(:x, () -> 1))",
+        "pipelines/prep/_targets.jl" =>
+            "tar_pipeline(target(:x, () -> 2), target(:y, x -> x + 1))",
+    )
+    in_project(root) do
+        tar_make(; io = devnull)
+        tar_make(; pipeline = :prep, io = devnull)
+        @test tar_read(:x) == 1 # the current pipeline, default
+        @test tar_read(:x; pipeline = :prep) == 2
+        @tar_load pipeline = :prep y
+        @test y == 3
+        @test isempty(tar_outdated(; pipeline = :prep))
+        @test [r.name for r in tar_meta(; pipeline = :prep)] == ["x", "y"]
+        @test [r.name for r in tar_manifest(; pipeline = :prep)] == [:x, :y]
+        @test [r.key for r in tar_progress(; pipeline = :prep)] == ["x", "y"]
+        @test isempty(tar_errored(; pipeline = :prep))
+        @test occursin("y", string(tar_dot(; pipeline = :prep)))
+        # a read checks against the script of the pipeline that built the store
+        write(
+            joinpath(root, "pipelines", "prep", "_targets.jl"),
+            "tar_pipeline(target(:x, () -> 20), target(:y, x -> x + 1))",
+        )
+        @test_logs (:warn, r"`x` \(command_changed\)") tar_read(:x; pipeline = :prep)
+        @test tar_read(:x) == 1 # the default pipeline is unaffected
+        tar_delete(; names = :y, pipeline = :prep)
+        @test [r.name for r in tar_meta(; pipeline = :prep)] == ["x"]
+        @test tar_destroy(; pipeline = :prep, ask = false)
+        @test !isdir(joinpath(root, "_targets", "prep"))
+        @test isdir(joinpath(root, "_targets", "default"))
+    end
 end
 
 @testitem "the stores and pipelines directories follow their preferences" begin

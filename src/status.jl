@@ -34,7 +34,7 @@ reason they would rebuild), errored ones red and targets not built yet blue;
 targets that a build in progress is running are not coloured. Statuses are
 those of [`tar_dot`](@ref), and as conservative as [`tar_outdated`](@ref):
 everything downstream of an outdated target is outdated. `tar_status()` loads
-`_targets.jl`.
+the current pipeline's script.
 """
 function tar_status(
     p::Pipeline;
@@ -51,10 +51,23 @@ function tar_status(
     reason = Dict(n => reasons[n] for n in nodes if status[n] === :outdated)
     return TargetStatus(list, status, reason)
 end
-tar_status(; script::AbstractString = default_script(), kwargs...) = tar_status(
-    load_pipeline(script);
+"""
+    tar_status(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
+
+`tar_status` of a pipeline: `pipeline` names it, `script` gives its script, and
+without either it is the current pipeline (see [`tar_make`](@ref)); its store
+is the pipeline's unless `store` is given.
+"""
+function tar_status(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    script::Union{Nothing, AbstractString} = nothing,
+    store::Union{Nothing, Store, AbstractString} = nothing,
+    root::Union{Nothing, AbstractString} = nothing,
     kwargs...,
 )
+    chosen = load_chosen(; pipeline, script, store, root)
+    return tar_status(chosen.pipeline; store = chosen.store, root, kwargs...)
+end
 
 listed_names(l::TargetList) = Symbol[n for c in l.components for s in c for n in s]
 

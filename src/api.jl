@@ -1,5 +1,5 @@
 """
-    tar_read(name; store = default_store_path(), script = nothing,
+    tar_read(name; pipeline = nothing, store = nothing, script = nothing,
              on_outdated = default_on_outdated())
 
 The stored value of target `name`. For a file target this is its path (or vector
@@ -16,13 +16,13 @@ The value is the last one stored, even if the target is no longer up to date.
 on_outdated = "error"
 ```
 
-When reading the project's own store, the check is [`tar_outdated`](@ref) on the
-project's `_targets.jl` (or on `script`), so code edits count. Otherwise, and for
-targets no longer in the pipeline, only an invalidated target (one with no
-build record) counts as outdated.
+The check is [`tar_outdated`](@ref) on the script of the pipeline that built
+the store (or on `script`), so code edits count. Otherwise (a store with no
+script to check against), and for targets no longer in the pipeline, only an
+invalidated target (one with no build record) counts as outdated.
 
-Without `store`, the store is `_targets` in the project root, or the path in
-the `store` preference of Targets (relative to the project root). In a Quarto
+`pipeline` names the pipeline whose store to read, `_targets/<name>/`; `store`
+gives a store instead. Without either, it is the current pipeline's. In a Quarto
 notebook (the `julia` engine) rendered by [`tar_quarto`](@ref) during
 `tar_make`, it is the store that build uses, and the check is skipped since
 the build has just updated what the document reads. A notebook rendered by
@@ -36,7 +36,7 @@ tar_read(name::Symbol; kwargs...) = only(read_targets([name]; kwargs...))
 
 """
     @tar_load names...
-    @tar_load store = path script = path on_outdated = :error names...
+    @tar_load pipeline = :prep store = path script = path on_outdated = :error names...
 
 Assign the stored value of each target to a variable of the same name in the
 caller's scope, so it works at the REPL, inside functions and inside modules.
@@ -48,7 +48,7 @@ macro tar_load(args...)
     options = Expr[]
     while !isempty(names) &&
             Meta.isexpr(names[1], :(=)) &&
-            is_option(names[1].args[1], (:store, :script, :on_outdated))
+            is_option(names[1].args[1], (:pipeline, :store, :script, :on_outdated))
         opt = popfirst!(names)
         push!(options, Expr(:kw, opt.args[1], esc(opt.args[2])))
     end
@@ -68,7 +68,8 @@ end
 "The stored values of `names`, after checking them together (see [`tar_read`](@ref))."
 function read_targets(
     names::Vector{Symbol};
-    store::Union{Store, AbstractString} = default_store_path(),
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
     script::Union{Nothing, AbstractString} = nothing,
     on_outdated::Symbol = default_on_outdated(),
 )
@@ -111,24 +112,27 @@ check_on_outdated(mode::Symbol) = mode in ON_OUTDATED ?
     mode :
     throw(ArgumentError("on_outdated must be one of $ON_OUTDATED, got `$mode`"))
 
-# The pipeline to check reads against: `script`, or the project's `_targets.jl`
-# when reading the project's own store.
+# The pipeline to check reads against, and its project root: `script` (whose
+# directory is the root), else the script of the pipeline that built the store
+# (recorded in it, relative to the project root).
 function read_script(s::Store, script)
-    script === nothing || return script
+    script === nothing || return (; path = script, root = dirname(abspath(script)))
     Base.active_project() === nothing && return nothing
-    s.root == abspath(default_store_path()) || return nothing
-    path = default_script()
-    return isfile(path) ? path : nothing
+    info = isfile(joinpath(s.root, "store.toml")) ? read_store_info(s) : Dict()
+    recorded = get(info, "script", nothing)
+    recorded isa AbstractString || return nothing
+    path = joinpath(project_root(), recorded)
+    return isfile(path) ? (; path, root = project_root()) : nothing
 end
 
 "`(name, reason)` for each of `names` whose stored value is not up to date."
 function outdated_reads(s::Store, names::Vector{Symbol}, script)
-    path = read_script(s, script)
-    path === nothing && return store_outdated(s, names)
-    p = load_pipeline(path)
+    found = read_script(s, script)
+    found === nothing && return store_outdated(s, names)
+    p = load_pipeline(found.path)
     checked = filter(n -> haskey(p.index, n), names)
     return vcat(
-        pipeline_outdated(p, s, checked, dirname(path)),
+        pipeline_outdated(p, s, checked, found.root),
         store_outdated(s, setdiff(names, checked)),
     )
 end
@@ -170,7 +174,8 @@ end
     tar_manifest(p::Pipeline)
 
 One row per target (`name`, `deps`, `format`, `pattern`, `cue`, `slots`,
-`deployment`), without touching the store. `tar_manifest()` loads `_targets.jl`.
+`deployment`), without touching the store. `tar_manifest()` loads the current
+pipeline's script, or the one `pipeline` names or `script` gives.
 """
 tar_manifest(p::Pipeline) = [
     (
@@ -184,9 +189,10 @@ tar_manifest(p::Pipeline) = [
     )
     for t in p.targets
 ]
-tar_manifest(; script::AbstractString = default_script()) = tar_manifest(load_pipeline(
-    script,
-))
+tar_manifest(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    script::Union{Nothing, AbstractString} = nothing,
+) = tar_manifest(load_chosen(; pipeline, script).pipeline)
 
 # Everything stored under a target's name: its object, its record, and any branches.
 function remove_target_files!(s::Store, name)
@@ -214,7 +220,7 @@ function stored_target_names(s::Store, names)
 end
 
 """
-    tar_invalidate(; names = nothing, store = default_store_path(), ask = true,
+    tar_invalidate(; names = nothing, pipeline = nothing, store = nothing, ask = true,
                    input = stdin, io = stdout)
 
 Delete the metadata of the targets in `names` (a vector of symbols, or one symbol)
@@ -224,11 +230,13 @@ keeps working in the meantime. A [`tar_map`](@ref) group name (as of the last
 that one, and the next `tar_make` rebuilds only it and what depends on it.
 
 Without `names`, every stored target is invalidated, so the whole pipeline
-rebuilds; this asks for confirmation first unless `ask = false`.
+rebuilds; this asks for confirmation first unless `ask = false`. The store is
+`pipeline`'s, or `store`, or the current pipeline's.
 """
 function tar_invalidate(;
     names::Union{Nothing, Symbol, AbstractVector{Symbol}} = nothing,
-    store::Union{Store, AbstractString} = default_store_path(),
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
     ask::Bool = true,
     input::IO = stdin,
     io::IO = stdout,
@@ -251,14 +259,16 @@ function tar_invalidate(;
 end
 
 """
-    tar_delete(; names, store = default_store_path())
+    tar_delete(; names, pipeline = nothing, store = nothing)
 
 Delete the stored object and metadata of the targets in `names`. As with
-[`tar_invalidate`](@ref), a [`tar_map`](@ref) group name stands for all of its targets.
+[`tar_invalidate`](@ref), a [`tar_map`](@ref) group name stands for all of its
+targets, and the store is `pipeline`'s, or `store`, or the current pipeline's.
 """
 function tar_delete(;
     names::Union{Symbol, AbstractVector{Symbol}},
-    store::Union{Store, AbstractString} = default_store_path(),
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
 )
     s = as_store(store)
     with_store_lock(s, "tar_delete") do
@@ -285,6 +295,8 @@ end
 
 Delete the objects and records of targets that are no longer in the pipeline
 (including targets that were renamed). Returns the names removed.
+`tar_prune(; pipeline, script, store)` prunes a pipeline's store against its
+script (the current pipeline's without either).
 """
 function tar_prune(p::Pipeline; store::Union{Store, AbstractString} = default_store_path())
     s = as_store(store)
@@ -294,19 +306,25 @@ function tar_prune(p::Pipeline; store::Union{Store, AbstractString} = default_st
         return stale
     end
 end
-tar_prune(; script::AbstractString = default_script(), kwargs...) = tar_prune(
-    load_pipeline(script);
-    kwargs...,
+function tar_prune(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    script::Union{Nothing, AbstractString} = nothing,
+    store::Union{Nothing, Store, AbstractString} = nothing,
 )
+    chosen = load_chosen(; pipeline, script, store)
+    return tar_prune(chosen.pipeline; store = chosen.store)
+end
 
 """
-    tar_destroy(; store = default_store_path(), ask = true, input = stdin, io = stdout)
+    tar_destroy(; pipeline = nothing, store = nothing, ask = true, input = stdin, io = stdout)
 
-Delete the whole store, after asking for confirmation unless `ask = false`.
-Returns whether it was deleted. Refuses to delete a directory that is not a store.
+Delete the whole store (`pipeline`'s, or `store`, or the current pipeline's),
+after asking for confirmation unless `ask = false`. Returns whether it was
+deleted. Refuses to delete a directory that is not a store.
 """
 function tar_destroy(;
-    store::Union{Store, AbstractString} = default_store_path(),
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
     ask::Bool = true,
     input::IO = stdin,
     io::IO = stdout,

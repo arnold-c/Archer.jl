@@ -120,7 +120,7 @@ of `(; name, reason)` in build order. Conservative: without building, it cannot
 know whether a rebuilt upstream will produce the same value, so every descendant
 of an outdated target is reported as `:upstream_outdated` (a real build may still
 skip some of them through early cutoff). `tar_outdated()` with no argument loads
-`_targets.jl`.
+the current pipeline's script.
 """
 function tar_outdated(
     p::Pipeline;
@@ -156,8 +156,22 @@ function tar_outdated(
     return result
 end
 
-function tar_outdated(; script::AbstractString = default_script(), kwargs...)
-    return tar_outdated(load_pipeline(script); kwargs...)
+"""
+    tar_outdated(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
+
+`tar_outdated` of a pipeline: `pipeline` names it, `script` gives its script,
+and without either it is the current pipeline (see [`tar_make`](@ref)); its
+store is the pipeline's unless `store` is given.
+"""
+function tar_outdated(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    script::Union{Nothing, AbstractString} = nothing,
+    store::Union{Nothing, Store, AbstractString} = nothing,
+    root::Union{Nothing, AbstractString} = nothing,
+    kwargs...,
+)
+    chosen = load_chosen(; pipeline, script, store, root)
+    return tar_outdated(chosen.pipeline; store = chosen.store, root, kwargs...)
 end
 
 @testitem "a record that no longer describes its object is :object_changed" begin

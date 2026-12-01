@@ -42,12 +42,16 @@ function between_frame(fr)
 end
 
 """
-    tar_errored(; store = default_store_path())
+    tar_errored(; pipeline = nothing, store = nothing)
 
 Targets (and branches) whose last build failed, as a vector of
-`(; name, error, built_at)`.
+`(; name, error, built_at)`, in `pipeline`'s store (or `store`, or the current
+pipeline's).
 """
-function tar_errored(; store::Union{Store, AbstractString} = default_store_path())
+function tar_errored(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
+)
     s = as_store(store)
     rows = NamedTuple{(:name, :error, :built_at), Tuple{String, String, String}}[]
     for key in meta_keys(s)
@@ -59,12 +63,16 @@ function tar_errored(; store::Union{Store, AbstractString} = default_store_path(
 end
 
 """
-    tar_traceback(key; store = default_store_path())
+    tar_traceback(key; pipeline = nothing, store = nothing)
 
 The stack frames of the target's (or branch's) last failure, from its own code
 inward, without Targets' frames.
 """
-function tar_traceback(key; store::Union{Store, AbstractString} = default_store_path())
+function tar_traceback(
+    key;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
+)
     r = read_meta(as_store(store), key)
     r === nothing && error("no record for `$key`")
     return r.traceback
@@ -194,18 +202,19 @@ function load_workspace(s::Store, key)
 end
 
 """
-    tar_workspace(key; store = default_store_path())
+    tar_workspace(key; pipeline = nothing, store = nothing)
 
 The arguments of the last failed call of target `key` (or branch `"name/id"`) as a
 `NamedTuple` named after its dependencies.
 """
 tar_workspace(
     key;
-    store::Union{Store, AbstractString} = default_store_path(),
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
 ) = load_workspace(as_store(store), key)["args"]
 
 """
-    @tar_workspace name [store = ...]
+    @tar_workspace name [pipeline = ...] [store = ...]
 
 Assign the arguments of the last failed call of `name` to global variables
 named after its dependencies in the calling module (the names are only known at
@@ -231,7 +240,9 @@ Call target `key`'s current function on the arguments saved by its last failure,
 with the same seed, in this session, so the error can be inspected (for example
 with Infiltrator.jl or Debugger.jl). As in `tar_make`, it runs with the working
 directory set to the project `root` (default: the active project), so relative
-paths mean the same. `tar_rerun(key)` loads `_targets.jl`.
+paths mean the same. `tar_rerun(key)` loads the current pipeline's script, or
+the one `pipeline` names or `script` gives, and uses its store unless `store`
+is given.
 """
 function tar_rerun(
     p::Pipeline,
@@ -246,11 +257,16 @@ function tar_rerun(
     args = collect(Any, values(ws["args"]))
     return cd(() -> call_target(t.f, args, ws["seed"]), something(root, project_root()))
 end
-tar_rerun(key; script::AbstractString = default_script(), kwargs...) = tar_rerun(
-    load_pipeline(script),
+function tar_rerun(
     key;
-    kwargs...,
+    pipeline::Union{Nothing, Symbol} = nothing,
+    script::Union{Nothing, AbstractString} = nothing,
+    store::Union{Nothing, Store, AbstractString} = nothing,
+    root::Union{Nothing, AbstractString} = nothing,
 )
+    chosen = load_chosen(; pipeline, script, store, root)
+    return tar_rerun(chosen.pipeline, key; store = chosen.store, root)
+end
 
 @testitem "error modes: stop, continue and null on a chain" setup = [SourceFixtures] begin
     code(mode) = """
