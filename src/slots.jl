@@ -1,8 +1,7 @@
 ## Slot accounting
 ##
 ## One `SlotPool`, owned by the scheduler task, decides whether a job may start
-## and where it runs. Executors only move jobs and results. Checked as a design
-## in spec/WorkerPool.tla (`Fixed = TRUE`).
+## and where it runs. Executors only move jobs and results.
 
 """
     SlotPool
