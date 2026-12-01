@@ -472,8 +472,11 @@ function record_include(::Module, path::String)
 end
 
 function __init__()
-    filter!(!=(record_include), Base.include_callbacks)
-    push!(Base.include_callbacks, record_include)
+    # (`forget_file_pipeline`: each run of a file starts without its tar_use_locally!)
+    for callback in (record_include, forget_file_pipeline)
+        filter!(!=(callback), Base.include_callbacks)
+        push!(Base.include_callbacks, callback)
+    end
 end
 
 # Lets tests pretend Revise is (not) loaded: JET, used in the same test processes,

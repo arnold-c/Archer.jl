@@ -64,6 +64,8 @@ CSVFormat
 ```@docs
 tar_pipelines
 include_pipeline
+tar_use_globally!
+tar_use_locally!
 ```
 
 ## Building

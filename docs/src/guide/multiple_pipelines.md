@@ -57,6 +57,58 @@ load that pipeline's. A read checks whether a value is up to date against the sc
 the pipeline that built the store, so editing `prep`'s code makes
 `tar_read(:clean; pipeline = :prep)` warn.
 
+## The current pipeline
+
+Without `pipeline`, `script` or `store`, every function uses the *current* pipeline, which
+is `default` unless you choose another.
+
+[`tar_use_globally!`](@ref) chooses it for the session: the REPL, a notebook, or a script
+run with `julia script.jl`. It lasts until the next call:
+
+```julia
+tar_use_globally!(:prep)
+tar_make()                    # builds prep
+tar_read(:clean)              # from _targets/prep/
+tar_use_globally!(:default)
+```
+
+[`tar_use_locally!`](@ref) chooses it for the file being run only. In a script run with
+`include("scripts/figures.jl")`, the choice lasts until that `include` returns, and then
+the session's choice is back, whatever it was:
+
+```julia
+# scripts/figures.jl
+using Targets
+tar_use_locally!(:analysis)
+@tar_load fits summary        # from _targets/analysis/
+```
+
+- A file the script includes starts from the session's choice again, unless it calls
+  `tar_use_locally!` too. A function the script defines, called later, uses the session's
+  choice too.
+- Each run of a file starts afresh: once you delete its `tar_use_locally!` line, the next
+  run uses the session's choice.
+- In a Quarto document, the choice lasts for the document.
+- At the REPL, or in an editor cell, no file is being run, so it is an error: use
+  `tar_use_globally!` there.
+- `tar_use_locally!(:prep) do … end` chooses it for a block, anywhere.
+
+The first that applies wins:
+
+1. an explicit `pipeline`, `script` or `store` keyword;
+2. a `tar_use_locally!(name) do … end` block;
+3. in a document a build is rendering, that build's pipeline;
+4. `tar_use_locally!(name)` in the file being run;
+5. `tar_use_globally!(name)`;
+6. a `targets-pipeline:` (or `targets-store:`) key in a Quarto document's front matter;
+7. the `TARGETS_PIPELINE` environment variable, for example in a batch job;
+8. `default`.
+
+A pipeline's own `_targets.jl` cannot choose a pipeline: calling either function while it
+loads is an error. In a document a build is rendering, naming the pipeline being built
+changes nothing, and naming another is an error; read another pipeline's targets with
+`tar_read(name; pipeline = …)` instead.
+
 ## A pipeline's files
 
 A pipeline's `_targets.jl` includes the files that set it up. [`include_pipeline`](@ref)

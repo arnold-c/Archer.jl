@@ -79,12 +79,13 @@ packages (`using MyAnalysis`) is not tracked. `tar_read(:report)` gives the outp
 followed by the source paths. Paths are relative to `_targets.jl`.
 
 Inside the document, `tar_read` and `@tar_load` read the store of the build that is
-rendering it (this needs Quarto's `engine: julia`). When rendering by hand, name the store
-in the front matter, relative to the document:
+rendering it (this needs Quarto's `engine: julia`). When rendering by hand, they read the
+current pipeline's store; name another pipeline, or a store relative to the document, in
+the front matter:
 
 ```yaml
 engine: julia
-targets-store: ../_targets/default
+targets-pipeline: prep              # or: targets-store: ../_targets/prep
 ```
 
 Each render restarts Quarto's Julia worker for the document, so edited code is never stale

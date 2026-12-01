@@ -227,12 +227,13 @@ output paths followed by the source paths. Paths are relative to `_targets.jl`.
 
 Inside the document, `tar_read` and `@tar_load` read the store of the build that
 is rendering it, wherever the document's Julia environment is (this needs
-Quarto's `engine: julia`). When rendering by hand, name the store in the front
-matter, relative to the document:
+Quarto's `engine: julia`). When rendering by hand, they read the current
+pipeline's store; name another pipeline, or a store relative to the document, in
+the front matter:
 
 ```yaml
 engine: julia
-targets-store: ../_targets/default
+targets-pipeline: prep              # or: targets-store: ../_targets/prep
 ```
 
 Each render restarts Quarto's Julia worker for the document, so edited code is
@@ -263,6 +264,9 @@ tar_make()                    # the default pipeline, into _targets/default/
 tar_make(pipeline = :prep)    # pipelines/prep/_targets.jl, into _targets/prep/
 tar_read(:clean; pipeline = :prep)   # every reading and inspecting function takes it
 tar_pipelines()               # [:default, :prep]
+
+tar_use_globally!(:prep)      # make prep the current pipeline for the session
+tar_use_locally!(:prep)       # ... or only for the script being run (`include`d)
 ```
 
 Only the code that sets up a pipeline's targets belongs in `pipelines/`: keep documents,

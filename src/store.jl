@@ -29,13 +29,20 @@ as_store(store::AbstractString) = Store(abspath(String(store)))
 """
     default_store_path()
 
-The store used when none is given. In a Quarto notebook, the store named by
-the document's `targets-store` metadata: the store of the `tar_make` that is
-rendering it, else a `targets-store:` key in its front matter (relative to the
-document). Otherwise the current pipeline's store, `_targets/<name>/` (see
-[`stores_dir`](@ref)).
+The store used when none is given: in a document a build is rendering, that
+build's store; else the store of a pipeline chosen with `tar_use_locally!` or
+`tar_use_globally!`; else a notebook's `targets-store:` front matter (relative
+to the document); else the current pipeline's store, `_targets/<name>/` (see
+[`current_pipeline`](@ref)).
 """
-default_store_path() = something(notebook_store(), pipeline_store(current_pipeline()))
+function default_store_path()
+    options = notebook_options()
+    rendered_by_make(options) &&
+        return something(notebook_store(options), pipeline_store(current_pipeline()))
+    chosen = chosen_pipeline()
+    chosen === nothing || return pipeline_store(chosen)
+    return something(notebook_store(options), pipeline_store(current_pipeline()))
+end
 
 """
     open_store(root = default_store_path())

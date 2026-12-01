@@ -71,7 +71,7 @@ export tar_meta
 include("lock.jl")
 
 include("pipelines.jl")
-export tar_pipelines, include_pipeline
+export tar_pipelines, include_pipeline, tar_use_globally!, tar_use_locally!
 
 include("codedeps.jl")
 
