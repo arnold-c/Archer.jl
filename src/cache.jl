@@ -65,7 +65,7 @@ function cache_dir_preference(store::Store)
         throw(ArgumentError(
             "the `cache_dir` preference of Targets must be a path, got `$(repr(path))`",
         ))
-    expanded = expanduser(String(path))
+    expanded = expanduser(String(path))::String
     isabspath(expanded) && return normpath(expanded)
     return normpath(joinpath(project_root(), expanded))
 end
@@ -88,7 +88,7 @@ end
 
 function resolve_cache_dir(store::Store, cache_dir::Union{Nothing, AbstractString})
     cache_dir === nothing && return cache_dir_preference(store)
-    expanded = expanduser(String(cache_dir))
+    expanded = expanduser(String(cache_dir))::String
     isabspath(expanded) && return normpath(expanded)
     return normpath(joinpath(project_root(), expanded))
 end
