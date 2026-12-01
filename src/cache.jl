@@ -652,6 +652,268 @@ function tar_cache_clear(;
     return isdir(s.root) ? with_store_lock(run, s, "tar_cache_clear") : run()
 end
 
+"""
+    RestoreSummary
+
+Outcome of [`tar_restore`](@ref): targets `restored` from the cache, targets
+already up to date (`skipped`), and outdated targets with no cache entry
+(`uncached`, as `(; name, reason)` pairs), each in build order.
+"""
+struct RestoreSummary
+    restored::Vector{Symbol}
+    skipped::Vector{Symbol}
+    uncached::Vector{NamedTuple{(:name, :reason), Tuple{Symbol, Symbol}}}
+end
+RestoreSummary() = RestoreSummary(
+    Symbol[],
+    Symbol[],
+    NamedTuple{(:name, :reason), Tuple{Symbol, Symbol}}[],
+)
+
+function Base.show(io::IO, s::RestoreSummary)
+    print(
+        io,
+        "RestoreSummary(restored = ",
+        s.restored,
+        ", skipped = ",
+        s.skipped,
+        isempty(s.uncached) ? "" : ", uncached = " * string(s.uncached),
+        ")",
+    )
+end
+
+function restore_pattern_elements(store::Store, up::Target, t::Target)
+    record = read_meta(store, up.name)
+    record === nothing && return nothing
+    if up.pattern !== nothing
+        return [
+            PatternElement(id, h)
+            for (id, h) in zip(record.branches, record.branch_hashes)
+        ]
+    end
+    hashes = if is_external(up)
+        record.file_scalar && return nothing
+        file_element_hashes(record)
+    elseif record.elements_recorded
+        record.element_hashes
+    else
+        has_object(store, up.name) || return nothing
+        hs = element_hashes(read_object(store, up.name))::Vector{String}
+        write_meta(
+            store,
+            up.name,
+            update(record; element_hashes = hs, elements_recorded = true),
+        )
+        hs
+    end
+    return [PatternElement(id, h) for (id, h) in zip(branch_ids(hashes), hashes)]
+end
+
+function restore_pattern_branches(p::Pipeline, store::Store, t::Target)
+    cache_els = Dict{Symbol, Vector{PatternElement}}()
+    for name in pattern_names(t.pattern)
+        els = restore_pattern_elements(store, get_target(p, name), t)
+        els === nothing && return nothing
+        cache_els[name] = els
+    end
+    combos = select_combinations(
+        t.pattern,
+        name -> cache_els[name],
+        resolve_seed(p, t),
+    )
+    if all(c -> length(c) == 1, combos)
+        return [Branch(only(c).element.id, only(c).element.hash, c) for c in combos]
+    end
+    hashes = disambiguate([
+        canonical_hash(Tuple(pick.element.hash for pick in c))
+        for c in combos
+    ])
+    return [Branch(id, h, c) for (id, h, c) in zip(branch_ids(hashes), hashes, combos)]
+end
+
+function restore_branch_dep_hashes(
+    t::Target,
+    b::Branch,
+    dep_hashes::AbstractDict{Symbol, String},
+)
+    function dep_hash(d)
+        hashes = [pick.element.hash for pick in b.picks if pick.name == d]
+        isempty(hashes) && return dep_hashes[d]
+        return length(hashes) == 1 ? only(hashes) : canonical_hash(Tuple(hashes))
+    end
+    return Dict{Symbol, String}(d => dep_hash(d) for d in t.deps)
+end
+
+function restore_branching_from_cache!(
+    p::Pipeline,
+    store::Store,
+    cache::Cache,
+    t::Target,
+    cmd::CommandHash,
+    code::AbstractString,
+    dep_hashes::AbstractDict{Symbol, String},
+    parent_ah::AbstractString,
+    parent_rec::Record;
+    now::Dates.DateTime = Dates.now(Dates.UTC),
+)
+    elements = restore_pattern_branches(p, store, t)
+    elements === nothing && return false
+    [el.id for el in elements] == parent_rec.branches || return false
+    branch_plans = Tuple{String, String, Record}[]
+    for (el, expected_hash) in zip(elements, parent_rec.branch_hashes)
+        key = "$(t.name)/$(el.id)"
+        b_deps = restore_branch_dep_hashes(t, el, dep_hashes)
+        b_seed = seed_string(resolve_seed(p, t, key))
+        b_ah = action_hash(t, cmd, code, b_deps; seed = b_seed, key)
+        b_rec = lookup_cached(cache, t, b_ah; key, now)
+        (b_rec !== nothing && b_rec.value_hash == expected_hash) || return false
+        push!(branch_plans, (key, b_ah, b_rec))
+    end
+    for (key, b_ah, b_rec) in branch_plans
+        restore_object_from_cache!(store, cache, key, b_ah, b_rec; now) || return false
+    end
+    write_meta(store, t.name, update(parent_rec; object_signature = ""))
+    prune_branches!(store, t.name, parent_rec.branches)
+    cache_touch(cache, t.name, parent_ah; now)
+    return true
+end
+
+"""
+    tar_restore(p::Pipeline; names = nothing, store = default_store_path(),
+                root = nothing, cache = nothing, cache_dir = nothing,
+                io = stdout) -> RestoreSummary
+
+Restore every outdated target of `p` (or of `names` and their ancestors) that
+has a matching entry in the cache, without running any target functions. Returns
+a [`RestoreSummary`](@ref) listing targets `restored`, already up to date
+(`skipped`), and still `uncached`.
+
+If caching is disabled or a cached entry has been pruned, affected targets are
+reported in `uncached` and left untouched.
+"""
+function tar_restore(
+    p::Pipeline;
+    names = nothing,
+    store::Union{Store, AbstractString} = default_store_path(),
+    root::Union{Nothing, AbstractString} = nothing,
+    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache_dir::Union{Nothing, AbstractString} = nothing,
+    io::IO = stdout,
+)
+    return Base.invokelatest(
+        restore_pipeline,
+        p;
+        names,
+        store,
+        root,
+        cache,
+        cache_dir,
+        io,
+    )
+end
+
+function restore_pipeline(
+    p::Pipeline;
+    names = nothing,
+    store::Union{Store, AbstractString} = default_store_path(),
+    root::Union{Nothing, AbstractString} = nothing,
+    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache_dir::Union{Nothing, AbstractString} = nothing,
+    io::IO = stdout,
+)
+    rootdir = something(root, project_root())
+    s = store isa Store ? store : open_store(store)
+    c = open_cache(s; cache, cache_dir)
+    return with_store_lock(s, "tar_restore") do
+        selected = selected_order(p, names)
+        invalidated = invalidated_targets(s)
+        discovery = Discovery(user_roots(rootdir, p.track))
+        summary = RestoreSummary()
+        known_hashes = Dict{Symbol, String}()
+        uncached_set = Set{Symbol}()
+        for name in selected
+            t = get_target(p, name)
+            if any(d -> d in uncached_set, t.deps)
+                push!(uncached_set, name)
+                push!(summary.uncached, (; name, reason = :upstream_outdated))
+                continue
+            end
+            dep_hashes = Dict{Symbol, String}(
+                d => get(known_hashes, d, stored_value_hash(s, d))
+                for d in t.deps
+            )
+            cmd = command_hash(t)
+            code = code_hash(discovery, t)
+            seed_str = seed_string(resolve_seed(p, t))
+            reason = outdated_reason(
+                s,
+                t,
+                cmd,
+                code,
+                dep_hashes;
+                seed = seed_str,
+                root = rootdir,
+                refresh_signatures = true,
+            )
+            if reason === nothing
+                known_hashes[name] = stored_value_hash(s, name)
+                push!(summary.skipped, name)
+                continue
+            end
+            restored_ok = false
+            if c !== nothing && !(name in invalidated) && can_read_cache(t, cmd, reason)
+                ah = action_hash(t, cmd, code, dep_hashes; seed = seed_str)
+                cached = lookup_cached(c, t, ah)
+                if cached !== nothing
+                    restored_ok = if t.pattern !== nothing
+                        restore_branching_from_cache!(
+                            p,
+                            s,
+                            c,
+                            t,
+                            cmd,
+                            code,
+                            dep_hashes,
+                            ah,
+                            cached,
+                        )
+                    else
+                        restore_object_from_cache!(s, c, name, ah, cached)
+                    end
+                    if restored_ok
+                        known_hashes[name] = cached.value_hash
+                        push!(summary.restored, name)
+                        println(io, styled"{info:↺ $name (cached)}")
+                    end
+                end
+            end
+            if !restored_ok
+                push!(uncached_set, name)
+                push!(summary.uncached, (; name, reason))
+            end
+        end
+        return summary
+    end
+end
+
+"""
+    tar_restore(; pipeline = nothing, script = nothing, store = nothing,
+                root = nothing, kwargs...) -> RestoreSummary
+
+Restore cached targets for a pipeline loaded from its script: `pipeline` names
+it, `script` gives its script, and without either it is the current pipeline.
+"""
+function tar_restore(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    script::Union{Nothing, AbstractString} = nothing,
+    store::Union{Nothing, Store, AbstractString} = nothing,
+    root::Union{Nothing, AbstractString} = nothing,
+    kwargs...,
+)
+    chosen = load_chosen(; pipeline, script, store, root)
+    return tar_restore(chosen.pipeline; store = chosen.store, root, kwargs...)
+end
+
 ## Tests
 
 @testitem "cache preferences default to opt-in and validate values" begin
@@ -1004,4 +1266,97 @@ end
         end
     end
 end
+
+@testitem "tar_restore restores cached targets without executing uncached ones" setup = [
+    SourceFixtures,
+    BranchFixtures,
+    JETChecks,
+] begin
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        ran = joinpath(dir, "ran.txt")
+        code(clean, plot) = """
+        p = tar_pipeline(
+            target(:raw, () -> 10),
+            target(:clean, raw -> $clean),
+            target(:model, clean -> clean * 2),
+            target(:plot, model -> (write($(repr(ran)), "ran"); $plot)),
+        )
+        """
+        c1 = code("raw + 1", "model + 100")
+        c2 = code("raw + 5", "model + 100")
+        c3 = code("raw + 1", "model + 999")
+
+        build_source(c1, dir; cache = true)
+        build_source(c2, dir; cache = true)
+        rm(ran; force = true)
+
+        # Branch off C1 with edited plot (C3): tar_restore restores clean + model,
+        # never executes plot, and reports plot as uncached
+        m3, _ = load_source(c3; dir)
+        p3 = Base.invokelatest(getproperty, m3, :p)
+        res = tar_restore(p3; store, root = dir, cache = true, io = devnull)
+        @test_call tar_restore(p3; store, root = dir, cache = true, io = devnull)
+        @test res isa RestoreSummary
+        @test res.skipped == [:raw]
+        @test res.restored == [:clean, :model]
+        @test length(res.uncached) == 1 && res.uncached[1].name == :plot
+        @test !isfile(ran) # plot was NOT executed
+        @test tar_read(:clean; store) == 11
+        @test tar_read(:model; store) == 22
+
+        # Now tar_make only builds plot
+        s3 = tar_make(p3; store, root = dir, cache = true, io = devnull)
+        @test s3.built == [:plot]
+        @test s3.skipped == [:raw, :clean, :model]
+        @test isempty(s3.restored)
+        @test isfile(ran)
+
+        # Script-based tar_restore restores C2 completely
+        script = joinpath(dir, "_targets.jl")
+        write(script, c2 * "\np\n")
+        res2 = tar_restore(; script, store, root = dir, cache = true, io = devnull)
+        @test res2.restored == [:clean, :model, :plot]
+        @test res2.skipped == [:raw]
+        @test isempty(res2.uncached)
+        @test tar_read(:plot; store, script) == 130
+
+        # Pruned cache degrades cleanly
+        tar_cache_prune(; store, keep_last = 0)
+        m1, _ = load_source(c1; dir)
+        p1 = Base.invokelatest(getproperty, m1, :p)
+        res_empty = tar_restore(p1; store, root = dir, cache = true, io = devnull)
+        @test isempty(res_empty.restored)
+        @test map(r -> r.name, res_empty.uncached) == [:clean, :model, :plot]
+    end
+end
+
+@testitem "tar_restore restores dynamic branching targets so tar_make skips them" setup = [
+    SourceFixtures,
+    BranchFixtures,
+] begin
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        c1 = grid_code(; elements = "[1, 2, 3]", fit = "g * 10 + offset")
+        c2 = grid_code(; elements = "[1, 2, 3]", fit = "g * 20 + offset")
+
+        build_source(c1, dir; cache = true)
+        build_source(c2, dir; cache = true)
+
+        m1, _ = load_source(c1; dir)
+        p1 = Base.invokelatest(getproperty, m1, :p)
+        res = tar_restore(p1; store, root = dir, cache = true, io = devnull)
+        @test res.restored == [:fits, :summary]
+        @test res.skipped == [:offset, :grid]
+        @test isempty(res.uncached)
+        @test tar_read(:fits; store) == [15, 25, 35]
+        @test tar_read(:summary; store) == 75
+
+        # Subsequent tar_make skips every branch and target
+        sm = tar_make(p1; store, root = dir, cache = true, io = devnull)
+        @test isempty(sm.built) && isempty(sm.restored)
+        @test sm.skipped == [:offset, :grid, :fits, :summary]
+    end
+end
+
 
