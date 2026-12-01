@@ -4,6 +4,7 @@ using CodeTracking: CodeTracking
 using Dates: Dates
 using Downloads: Downloads
 using ExpressionExplorer: ExpressionExplorer
+using FileWatching: FileWatching
 using Graphs:
     SimpleDiGraph,
     add_edge!,
@@ -66,6 +67,8 @@ export tar_seed
 
 include("store.jl")
 export tar_meta
+
+include("lock.jl")
 
 include("codedeps.jl")
 

@@ -369,57 +369,60 @@ function build_pipeline(
     slots = capacity(exec)
     rootdir = something(root, project_root())
     s = store isa Store ? store : open_store(store)
-    selected = selected_order(p, names)
-    record_groups!(s, p.groups)
-    check_supported(p, selected)
-    ctx = BuildContext(
-        p,
-        s,
-        rootdir,
-        Symbol[],
-        open_display(progress, io, length(selected)),
-        Discovery(user_roots(rootdir, p.track)),
-        selected,
-        observe,
-    )
-    prepare!(ctx, selected; check_stale)
-    union!(
-        ctx.forced,
-        force ? selected : manifest_forced(s, rootdir, selected, track_manifest),
-    )
-    # Relative paths in file targets are relative to the project root.
-    priority = slots == 1 ?
-        Dict{Symbol, Float64}() :
-        critical_path(p, selected, last_seconds(s, selected))
-    queue = ReadyQueue(p, selected; priority)
-    event!(ctx, "", :run_started)
-    try
-        with(CHECK_MUTATION => check_mutation, BUILD_JOBS => slots) do
-            cd(rootdir) do
-                start!(exec, ctx)
-                try
-                    showing(
-                        () -> run_jobs!(ctx, queue, exec; keep_going = continues),
-                        ctx.display,
-                    )
-                finally
-                    stop!(exec)
+    # one build per store: nothing below runs while another holds it
+    return with_store_lock(s, "tar_make") do
+        selected = selected_order(p, names)
+        record_groups!(s, p.groups)
+        check_supported(p, selected)
+        ctx = BuildContext(
+            p,
+            s,
+            rootdir,
+            Symbol[],
+            open_display(progress, io, length(selected)),
+            Discovery(user_roots(rootdir, p.track)),
+            selected,
+            observe,
+        )
+        prepare!(ctx, selected; check_stale)
+        union!(
+            ctx.forced,
+            force ? selected : manifest_forced(s, rootdir, selected, track_manifest),
+        )
+        # Relative paths in file targets are relative to the project root.
+        priority = slots == 1 ?
+            Dict{Symbol, Float64}() :
+            critical_path(p, selected, last_seconds(s, selected))
+        queue = ReadyQueue(p, selected; priority)
+        event!(ctx, "", :run_started)
+        try
+            with(CHECK_MUTATION => check_mutation, BUILD_JOBS => slots) do
+                cd(rootdir) do
+                    start!(exec, ctx)
+                    try
+                        showing(
+                            () -> run_jobs!(ctx, queue, exec; keep_going = continues),
+                            ctx.display,
+                        )
+                    finally
+                        stop!(exec)
+                    end
                 end
             end
+        finally
+            event!(ctx, "", :run_finished)
         end
-    finally
-        event!(ctx, "", :run_finished)
+        sm = sort_summary!(ctx.summary, p)
+        isempty(sm.errored) && record_manifest!(s, rootdir)
+        log_errors!(ctx)
+        log!(
+            ctx,
+            "summary: $(length(sm.built)) built, $(length(sm.skipped)) up to date, " *
+                "$(length(sm.errored)) errored, $(length(sm.blocked)) blocked" *
+                (isempty(ctx.warned) ? "" : ", $(length(ctx.warned)) with warnings"),
+        )
+        return sm
     end
-    sm = sort_summary!(ctx.summary, p)
-    isempty(sm.errored) && record_manifest!(s, rootdir)
-    log_errors!(ctx)
-    log!(
-        ctx,
-        "summary: $(length(sm.built)) built, $(length(sm.skipped)) up to date, " *
-            "$(length(sm.errored)) errored, $(length(sm.blocked)) blocked" *
-            (isempty(ctx.warned) ? "" : ", $(length(ctx.warned)) with warnings"),
-    )
-    return sm
 end
 
 "List every failure of the run once more, in build order, so they can be read together."

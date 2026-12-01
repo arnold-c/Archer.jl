@@ -234,18 +234,20 @@ function tar_invalidate(;
     io::IO = stdout,
 )
     s = as_store(store)
-    (names === nothing && ask) &&
-        !confirm(
-            "Invalidate every target in $(s.root), so the whole pipeline rebuilds?";
-            input,
-            io,
-        ) &&
+    return with_store_lock(s, "tar_invalidate") do
+        (names === nothing && ask) &&
+            !confirm(
+                "Invalidate every target in $(s.root), so the whole pipeline rebuilds?";
+                input,
+                io,
+            ) &&
+            return nothing
+        for name in stored_target_names(s, names)
+            delete_meta(s, name)
+            rm(joinpath(s.root, "meta", string(name)); recursive = true, force = true)
+        end
         return nothing
-    for name in stored_target_names(s, names)
-        delete_meta(s, name)
-        rm(joinpath(s.root, "meta", string(name)); recursive = true, force = true)
     end
-    return nothing
 end
 
 """
@@ -259,7 +261,9 @@ function tar_delete(;
     store::Union{Store, AbstractString} = default_store_path(),
 )
     s = as_store(store)
-    foreach(name -> remove_target_files!(s, name), stored_target_names(s, names))
+    with_store_lock(s, "tar_delete") do
+        foreach(name -> remove_target_files!(s, name), stored_target_names(s, names))
+    end
     return nothing
 end
 
@@ -284,9 +288,11 @@ Delete the objects and records of targets that are no longer in the pipeline
 """
 function tar_prune(p::Pipeline; store::Union{Store, AbstractString} = default_store_path())
     s = as_store(store)
-    stale = filter(name -> !haskey(p.index, name), stored_names(s))
-    foreach(name -> remove_target_files!(s, name), stale)
-    return stale
+    return with_store_lock(s, "tar_prune") do
+        stale = filter(name -> !haskey(p.index, name), stored_names(s))
+        foreach(name -> remove_target_files!(s, name), stale)
+        return stale
+    end
 end
 tar_prune(; script::AbstractString = default_script(), kwargs...) = tar_prune(
     load_pipeline(script);
@@ -311,9 +317,11 @@ function tar_destroy(;
         error(
             "$(s.root) does not look like a Targets store (no store.toml); not deleting it",
         )
-    (!ask || confirm("Delete the store at $(s.root)?"; input, io)) || return false
-    rm(s.root; recursive = true)
-    return true
+    return with_store_lock(s, "tar_destroy") do
+        (!ask || confirm("Delete the store at $(s.root)?"; input, io)) || return false
+        rm(s.root; recursive = true)
+        return true
+    end
 end
 
 "Ask a yes/no `question` on `io`; true only for an answer of y or yes on `input`."

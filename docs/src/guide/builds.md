@@ -138,3 +138,20 @@ integer, or `nothing` leaves the session's random number generator alone.
 tar_progress()      # the latest status of every target and branch of the latest run
 tar_poll()          # print a one-line summary every few seconds until the run finishes
 ```
+
+## One build per store
+
+A store holds one build at a time. While `tar_make` runs, a second `tar_make` on the same
+store, from any session or machine, stops at once with an error naming the build that holds
+it (its process, host and start time). So do [`tar_delete`](@ref), [`tar_invalidate`](@ref),
+[`tar_prune`](@ref) and [`tar_destroy`](@ref), which would otherwise remove what the build
+is using. Reading never waits: `tar_read`, `tar_progress` and `tar_poll` work during a
+build.
+
+The build marks the store as its own with a `lock` directory, made when it starts and
+removed when it ends, however it ends. Targets never touch it, so it costs nothing while
+they compute. If a build is killed before it can remove the lock, the next build takes it
+over: at once if the killed build ran on the same machine, since its process no longer
+exists; after ten minutes if it ran on another machine, as a Slurm job does, since the
+lock's heartbeat stops. To take it over sooner, delete `_targets/lock` (the error names the
+path), once you are sure the other build has stopped.

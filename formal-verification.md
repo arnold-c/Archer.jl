@@ -4,7 +4,7 @@ Nov 30, 2026 · @CA · implemented the same day; this document now describes wha
 
 ## Status
 
-Every phase has landed. The three suspected bugs were confirmed by everystate and in Julia, and are fixed, along with three more found on the way. One decision is still open (two builds sharing a store, under "Risks and open questions"), and the issues for the confirmed bugs are not filed yet.
+Every phase has landed. The three suspected bugs were confirmed by everystate and in Julia, and are fixed, along with three more found on the way. The open decision about two builds sharing a store is settled: a store holds one build at a time (see "Risks and open questions").
 
 | Command | What it runs | Expected |
 | --- | --- | --- |
@@ -263,7 +263,7 @@ Killing a worker makes Distributed print an `EOFError` trace from its message lo
 
 All done, each fix with a test that fails without it. The revisions, oldest first (titles, as change ids can change):
 
-1. **Quick everystate check.** All seven configs gave the expected results; each failure reproduced in Julia. Revisions "spec: reproduce the three suspected bugs in Julia" and "spec: format the reproductions with fatou". *Left to do: open an issue per confirmed bug, with its trace attached.*
+1. **Quick everystate check.** All seven configs gave the expected results; each failure reproduced in Julia. Revisions "spec: reproduce the three suspected bugs in Julia" and "spec: format the reproductions with fatou". The plan's step of opening an issue per bug was dropped: the revisions, this document and the tests record each bug.
 2. **Slot pool, worker loss, crash consistency (phases 3–5, first pass).** Revision "scheduler: fix worker slots, worker loss and stale object records": `SlotPool`, `SharedSlots` and `WorkerSlots` (R1) replace `state.used`, `e.used` and `e.assigned`; `WorkerLost` and the fail policy (R2); fault points `:object_written` and `:before_record` (R4); `object_signature` on `Record` and the `:object_changed` reason; the first `ScriptedExecutor` (R0); the slot-pool, worker-loss and crash-consistency properties. Fixes bugs 1–3.
    - `object_signature` holds size, modification time and inode: every write replaces the file, so a new inode shows a rewrite even within the clock's resolution. A changed signature alone doesn't mean `:object_changed` (copying a store changes it): the object's hash must also differ from the recorded value hash. An empty signature on an old record means "accept", and `Record(d)` ignores missing fields, so no store-format bump was needed. Hashing the object on every check instead would be exact, but would make every no-op run read every object.
 3. **Inline interrupts (bug 4).** Revision "dispatch: let an interrupt in an inline job stop the build".
@@ -292,5 +292,5 @@ The main risk now is a scripted executor that doesn't behave like the real ones,
 
 - [x] Fail or requeue a job lost to a worker crash. **Fail, if it had started; requeue, if it had not.** A job that kills its worker would kill the next one too, and `retries` runs inside `execute` on the worker, so a crash is never retried. A job that never reached its worker is safe to run elsewhere.
 - [x] Whether capacity shrinks when a worker dies. **Yes.** Each worker's slots leave with it, and the build-wide count drops by `slots_per_worker`; a job needing more than what is left runs alone, as a job larger than the build always has.
-- [ ] Whether two `tar_make` processes may share one store. Nothing prevents it. If yes, add a lock file, and settle its stale-lock rule with a short TLA+ spec first. **Still open.**
+- [x] Whether two `tar_make` processes may share one store. **No: one build per store.** No realistic workflow runs two builds of one store at once, so a second build fails fast instead of interleaving with the first (`src/lock.jl`). The lock is a directory created atomically, with its owner's process, host and a heartbeat. A lock is taken over when its owner is a process on the same host that no longer exists (exact, never by age, so a long target that blocks the heartbeat can't lose it), or on another host whose heartbeat is ten minutes old (a killed Slurm job). Julia's `Pidfile` was not used because it also expires a live same-host lock by age. With these rules there was no stale-lock design question left for TLA+. `tar_delete`, `tar_invalidate`, `tar_prune` and `tar_destroy` take the lock too; reading never does. Two *pipelines* sharing one store is a separate question, left for a design note on naming pipelines and importing targets from another pipeline's store.
 - [x] Whether `tar_slots()` reports the slots a job was charged or the slots it was granted on its worker. **Granted**, as it already did: a 3-slot job on 2-slot workers is charged 3 in the build-wide count and granted 2 on its worker, and `tar_slots()` returns 2.
