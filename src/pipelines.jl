@@ -263,8 +263,7 @@ function resolve_pipeline(;
     if store === nothing
         # inspecting a script outside a pipeline's place: the default store, as ever
         name === nothing &&
-            !strict &&
-            return (; name, script = path, store = default_store_path())
+            !strict && return (; name, script = path, store = default_store_path())
         name === nothing &&
             error(
                 "$path is not the script of a pipeline of the project at $rootdir " *

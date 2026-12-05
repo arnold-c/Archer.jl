@@ -188,7 +188,9 @@ check_on_cache(mode::Symbol) = mode in ON_CACHE ?
 # directory is the root), else the script of the pipeline that built the store
 # (recorded in it, relative to the project root).
 function read_script(s::Store, script)
-    script === nothing || return (; path = String(script), root = dirname(abspath(String(script))))
+    script === nothing || return (; path = String(script), root = dirname(abspath(String(
+        script,
+    ))))
     Base.active_project() === nothing && return nothing
     info = isfile(joinpath(s.root, "store.toml")) ? read_store_info(s) : Dict()
     recorded = get(info, "script", nothing)
@@ -271,7 +273,8 @@ function prompt_restore(
     n = length(all_cached)
     question = "$req_list can be restored from cache. " *
         "Run tar_restore() on the whole pipeline ($n cached " *
-        (n == 1 ? "target" : "targets") * ": $all_list)? [y/n/exit] "
+        (n == 1 ? "target" : "targets") *
+        ": $all_list)? [y/n/exit] "
     while true
         print(io, question)
         flush(io)
@@ -326,7 +329,9 @@ function handle_cached_reads!(
         error(cached_read_message(cached))
     elseif action === :exit
         req_list = join(("`$n`" for (n, _) in cached), ", ")
-        error("aborted read of cached targets: $req_list; run tar_restore() to restore them")
+        error(
+            "aborted read of cached targets: $req_list; run tar_restore() to restore them",
+        )
     end
     return nothing
 end
@@ -409,8 +414,7 @@ function tar_invalidate(;
                 "Invalidate every target in $(s.root), so the whole pipeline rebuilds?";
                 input,
                 io,
-            ) &&
-            return nothing
+            ) && return nothing
         targets = stored_target_names(s, names)
         for name in targets
             delete_meta(s, name)
@@ -827,7 +831,8 @@ end
                 cache = true,
                 on_cache = :warn,
             )
-        ) == 30
+        ) ==
+            30
         @test_throws "tar_restore()" tar_read(
             :model;
             store,
@@ -836,14 +841,9 @@ end
             on_cache = :error,
         )
         @test (
-            @test_logs tar_read(
-                :model;
-                store,
-                script,
-                cache = true,
-                on_outdated = :ignore,
-            )
-        ) == 30
+            @test_logs tar_read(:model; store, script, cache = true, on_outdated = :ignore)
+        ) ==
+            30
 
         # 2. Non-interactive :ask falls back to on_outdated (:warn or :error) without blocking
         @test (
@@ -856,7 +856,8 @@ end
                 on_outdated = :warn,
                 interactive = false,
             )
-        ) == 30
+        ) ==
+            30
         @test_throws "tar_restore()" tar_read(
             :model;
             store,
@@ -936,7 +937,8 @@ end
                 input = IOBuffer("exit\n"),
                 io = out_plot,
             )
-        ) == 130
+        ) ==
+            130
         @test isempty(String(take!(out_plot))) # did not prompt!
 
         @test_logs (:warn, r"`plot` \(command_changed\)") begin

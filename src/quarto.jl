@@ -225,8 +225,7 @@ function literal_path(p::Expr)
             Meta.isexpr(parts[1], :macrocall) &&
             parts[1].args[1] === Symbol("@__DIR__") &&
             all(x -> x isa AbstractString, parts[2:end])
-    ) ||
-        return nothing
+    ) || return nothing
     return joinpath(String.(parts[2:end])...)
 end
 literal_path(_) = nothing
@@ -600,10 +599,12 @@ function param_value(name::Symbol, key, value)
     Base.isidentifier(string(key)) ||
         throw(ArgumentError("report `$name`: parameter `$key` is not a valid Julia name"))
     value isa Bool && return string(value)
-    (value isa Integer || (value isa AbstractFloat && isfinite(value))) &&
-        return string(value)
-    value isa Union{AbstractString, Symbol} &&
-        return "\"" * escape_string(string(value), '"') * "\""
+    (value isa Integer || (value isa AbstractFloat && isfinite(value))) && return string(
+        value,
+    )
+    value isa Union{AbstractString, Symbol} && return "\"" *
+        escape_string(string(value), '"') *
+        "\""
     throw(ArgumentError(
         "report `$name`: parameter `$key` must be a number, boolean, string or symbol, " *
             "got `$(repr(value))`",

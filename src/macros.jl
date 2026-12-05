@@ -256,8 +256,7 @@ function parse_line(ex, line::LineNumberNode)
     (
         is_macro_line(ex, "@map") ||
             (Meta.isexpr(ex, :do) && is_macro_line(ex.args[1], "@map"))
-    ) &&
-        return parse_map_line(ex, line)
+    ) && return parse_map_line(ex, line)
     is_assignment(ex) && return AssignLine(ex, line)
     Meta.isexpr(ex, :(=)) &&
         error(
@@ -668,8 +667,9 @@ function block_macro(mod::Module, name)
     else
         (nothing, nothing)
     end
-    (owner === nothing || !(binding isa Symbol) || !latest_isdefined(owner, binding)) &&
-        return nothing
+    (
+        owner === nothing || !(binding isa Symbol) || !latest_isdefined(owner, binding)
+    ) && return nothing
     value = latest_getglobal(owner, binding)
     value === getglobal(@__MODULE__, Symbol("@pipeline")) && return :pipeline
     value === getglobal(@__MODULE__, Symbol("@targets")) && return :targets

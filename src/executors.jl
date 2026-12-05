@@ -204,8 +204,14 @@ function run_remote(
     # output is not the user's terminal, so its jobs count as concurrent (quiet)
     run() = cd(() -> Base.invokelatest(execute_granted, job, slots), root)
     r = with(run, BUILD_JOBS => 2)
-    failed(r) ||
-        return RemoteResult(r.value_hash, r.stored, r.seconds, nothing, String[], r.retried)
+    failed(r) || return RemoteResult(
+        r.value_hash,
+        r.stored,
+        r.seconds,
+        nothing,
+        String[],
+        r.retried,
+    )
     return RemoteResult(
         "",
         (;),
@@ -218,17 +224,16 @@ end
 
 "The main process's `JobResult` for a worker's answer."
 function from_remote(job::Job, rr::RemoteResult)
-    rr.error === nothing &&
-        return JobResult(
-            job,
-            Unloaded(),
-            rr.value_hash,
-            rr.stored,
-            rr.seconds,
-            nothing,
-            nothing,
-            rr.retried,
-        )
+    rr.error === nothing && return JobResult(
+        job,
+        Unloaded(),
+        rr.value_hash,
+        rr.stored,
+        rr.seconds,
+        nothing,
+        nothing,
+        rr.retried,
+    )
     return JobResult(
         job,
         nothing,

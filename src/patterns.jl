@@ -235,8 +235,9 @@ end
         any(isnothing, s) && return nothing
         p isa Map && return allequal(s) ? first(s) : nothing
         p isa Cross && return prod(s)
-        p isa Slice &&
-            return all(i -> 1 <= i <= only(s), p.indices) ? length(p.indices) : nothing
+        p isa Slice && return all(i -> 1 <= i <= only(s), p.indices) ?
+            length(p.indices) :
+            nothing
         return min(only(s), p.n) # Head, Sample
     end
 
@@ -287,8 +288,10 @@ end
             for c in combos
                 # one pick per leaf, each the element at its index
                 [pick.name for pick in c] == leaves(x) || return false
-                all(pick -> pick.element == elements(pick.name)[pick.index], c) ||
-                    return false
+                all(
+                    pick -> pick.element == elements(pick.name)[pick.index],
+                    c,
+                ) || return false
             end
             node_lawful(x, select) || return false
         end
@@ -301,8 +304,7 @@ end
             same(p, Cross(p)),
             same(Map(p, q, r), Map(Map(p, q), r)),
             same(Map(p, q, r), Map(p, Map(q, r))),
-        )) ||
-            return false
+        )) || return false
         if something(size_of(Cross(p, q, r), n), 0) <= 1000
             # products grow fast
             same(Cross(p, q, r), Cross(Cross(p, q), r)) || return false

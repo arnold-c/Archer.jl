@@ -97,11 +97,10 @@ function execute(job::Job)
         retry = failed(r) &&
             job.load_error === nothing &&
             length(retried) < job.target.retries
-        retry ||
-            return JobResult(
-                (getfield(r, f) for f in fieldnames(JobResult) if f !== :retried)...,
-                retried,
-            )
+        retry || return JobResult(
+            (getfield(r, f) for f in fieldnames(JobResult) if f !== :retried)...,
+            retried,
+        )
         push!(retried, error_message(r.exception; limit = 200))
         sleep(job.target.retry_delay)
     end

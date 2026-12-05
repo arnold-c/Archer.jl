@@ -188,8 +188,10 @@ end
             names = [names; :draws],
             jobs,
         )
-        all(r -> tar_read(r; store = other) == tar_read(r; store = reference), names) ||
-            return false
+        all(
+            r -> tar_read(r; store = other) == tar_read(r; store = reference),
+            names,
+        ) || return false
         before, after = branch_values(grid, reference), branch_values(moved, other)
         return all(g -> after[g] == before[g], grid)
     end

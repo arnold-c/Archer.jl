@@ -185,8 +185,10 @@ source text are still told apart.
 """
 function command_hash(t::Target)
     # an import has no code: what it is, is where it reads from
-    t.f isa Import &&
-        return CommandHash(canonical_hash((:import, string(t.f.from), t.f.check)), :source)
+    t.f isa Import && return CommandHash(
+        canonical_hash((:import, string(t.f.from), t.f.check)),
+        :source,
+    )
     own = t.source === nothing ?
         method_hash(single_method(t.f, t.name)) :
         CommandHash(canonical_hash(t.source), :source)

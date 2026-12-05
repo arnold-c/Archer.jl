@@ -325,7 +325,8 @@ end
         @test !occursin("▶", out)
         @test endswith(
             out,
-            "\e[?25h" * "failures in this run:\n✖ bad: boom\n" *
+            "\e[?25h" *
+                "failures in this run:\n✖ bad: boom\n" *
                 "summary: 2 built, 0 up to date, 1 errored, 0 blocked\n",
         )
         # the log file keeps every line

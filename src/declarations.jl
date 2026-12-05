@@ -384,8 +384,9 @@ end
 
 function without_suffix(name::String, suffix::String, prefix::Bool)
     affix = prefix ? suffix * "_" : "_" * suffix
-    (length(name) > length(affix) && (prefix ? startswith : endswith)(name, affix)) ||
-        return nothing
+    (
+        length(name) > length(affix) && (prefix ? startswith : endswith)(name, affix)
+    ) || return nothing
     return prefix ?
         chop(name; head = length(affix), tail = 0) :
         chop(name; head = 0, tail = length(affix))

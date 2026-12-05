@@ -93,8 +93,10 @@ function tar_progress(;
     store::Union{Store, AbstractString} = store_of(pipeline),
 )
     events = read_events(as_store(store))
-    isempty(events) &&
-        return NamedTuple{(:key, :status, :seconds), Tuple{String, Symbol, Float64}}[]
+    isempty(events) && return NamedTuple{
+        (:key, :status, :seconds),
+        Tuple{String, Symbol, Float64},
+    }[]
     run = events[end].run_id
     latest = Dict{String, ProgressEvent}()
     order = String[]

@@ -64,12 +64,15 @@ function outdated_reason(
     t.cue == :never && stored && return nothing
     record === nothing || isempty(record.error) || return :errored
     (record === nothing || !stored) && return :missing
-    object_changed(store, key, record; refresh = refresh_signatures) &&
-        return :object_changed
+    object_changed(
+        store,
+        key,
+        record;
+        refresh = refresh_signatures,
+    ) && return :object_changed
     expired(t.cue, record.built_at, now) && return :expired
     record.hash_source == "lowered" &&
-        record.julia_version != string(VERSION) &&
-        return :julia_version_changed
+        record.julia_version != string(VERSION) && return :julia_version_changed
     if checks(t.cue, :command)
         record.command_hash == cmd.hash || return :command_changed
         record.seed == seed || return :seed_changed
@@ -82,15 +85,18 @@ function outdated_reason(
             record.dep_hashes[string(d)] == dep_hashes[d] || return :upstream_changed
         end
         # a report's reads of other pipelines' targets
-        imports_changed(t, record, something(root, project_root())) &&
-            return :import_changed
+        imports_changed(
+            t,
+            record,
+            something(root, project_root()),
+        ) && return :import_changed
     end
     checks(t.cue, :file) || return nothing
     if t.format == :url
         url_state(record).value_hash == record.value_hash || return :url_changed
     elseif t.format == :file
-        file_state(file_root(root), record).value_hash == record.value_hash ||
-            return :file_changed
+        file_state(file_root(root), record).value_hash ==
+            record.value_hash || return :file_changed
     end
     return nothing
 end

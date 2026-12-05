@@ -360,7 +360,13 @@ function finish_branching!(ctx::BuildContext, progress::BranchProgress)
     end
     if ctx.cache !== nothing && isempty(trimmed) && cacheable(t, progress.cmd)
         dep_syms = Dict{Symbol, String}(d => ctx.value_hashes[d] for d in t.deps)
-        parent_ah = action_hash(t, progress.cmd, progress.code, dep_syms; seed = parent_seed)
+        parent_ah = action_hash(
+            t,
+            progress.cmd,
+            progress.code,
+            dep_syms;
+            seed = parent_seed,
+        )
         cache_store_parent!(ctx.cache, t.name, parent_ah, parent_rec)
     end
     prune_branches!(ctx.store, t.name, all_ids)

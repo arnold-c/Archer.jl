@@ -131,8 +131,8 @@ function cacheable(t::Target, cmd::CommandHash)
 end
 
 "Whether an outdated target with `reason` may be satisfied by a cache read."
-can_read_cache(t::Target, cmd::CommandHash, reason::Symbol) =
-    cacheable(t, cmd) && !(reason in (:forced, :always, :condition, :no_source))
+can_read_cache(t::Target, cmd::CommandHash, reason::Symbol) = cacheable(t, cmd) &&
+    !(reason in (:forced, :always, :condition, :no_source))
 
 """
     action_hash(t, cmd, code, dep_hashes; seed, key = t.name) -> String
@@ -217,8 +217,10 @@ function link_or_copy_atomic(src::AbstractString, dest::AbstractString)
     return dest
 end
 
-cache_has_blob(c::LocalCache, value_hash::AbstractString, ext::AbstractString) =
-    !isempty(value_hash) && isfile(blob_path(c, value_hash, ext))
+cache_has_blob(c::LocalCache, value_hash::AbstractString, ext::AbstractString) = !isempty(
+    value_hash,
+) &&
+    isfile(blob_path(c, value_hash, ext))
 
 function cache_put_blob(
     c::LocalCache,
@@ -443,13 +445,18 @@ function cache_prune(
     blobs_dir = joinpath(c.root, "blobs")
 
     # Group action files by target key (e.g. "model", "fits/1a2b3c4d").
-    by_key = Dict{String, Vector{@NamedTuple{
-        path::String,
-        ahash::String,
-        last_used::String,
-        built_at::String,
-        blobs::Vector{Tuple{String, String}},
-    }}}()
+    by_key = Dict{
+        String,
+        Vector{
+            @NamedTuple{
+                path::String,
+                ahash::String,
+                last_used::String,
+                built_at::String,
+                blobs::Vector{Tuple{String, String}},
+            },
+        },
+    }()
     if isdir(actions_dir)
         for (dir, _, files) in walkdir(actions_dir), f in files
             (endswith(f, ".toml") && !occursin(".tmp-", f)) || continue
@@ -592,7 +599,9 @@ function tar_cache_prune(;
             "pass `keep_last = N` or set the `cache_keep_last` preference in LocalPreferences.toml",
         ))
     keep_last isa Bool &&
-        throw(ArgumentError("keep_last must be a non-negative integer, got `$(repr(keep_last))`"))
+        throw(ArgumentError(
+            "keep_last must be a non-negative integer, got `$(repr(keep_last))`",
+        ))
     s = as_store(store === nothing ? store_of(pipeline) : store)
     c = maintenance_cache(s; cache, cache_dir)
     if isdir(s.root)
@@ -716,11 +725,7 @@ function restore_pattern_branches(p::Pipeline, store::Store, t::Target)
         els === nothing && return nothing
         cache_els[name] = els
     end
-    combos = select_combinations(
-        t.pattern,
-        name -> cache_els[name],
-        resolve_seed(p, t),
-    )
+    combos = select_combinations(t.pattern, name -> cache_els[name], resolve_seed(p, t))
     if all(c -> length(c) == 1, combos)
         return [Branch(only(c).element.id, only(c).element.hash, c) for c in combos]
     end
@@ -800,16 +805,7 @@ function tar_restore(
     cache_dir::Union{Nothing, AbstractString} = nothing,
     io::IO = stdout,
 )
-    return Base.invokelatest(
-        restore_pipeline,
-        p;
-        names,
-        store,
-        root,
-        cache,
-        cache_dir,
-        io,
-    )
+    return Base.invokelatest(restore_pipeline, p; names, store, root, cache, cache_dir, io)
 end
 
 function restore_pipeline(
@@ -1002,10 +998,19 @@ end
         c = LocalCache(joinpath(s.root, "cache"))
         t = target(:model, clean -> clean)
         @test cacheable(t, CommandHash("c1", :source))
-        @test !cacheable(target(:f, () -> "a.txt"; format = :file), CommandHash("c1", :source))
-        @test !cacheable(target(:u, () -> "https://x"; format = :url), CommandHash("c1", :source))
+        @test !cacheable(
+            target(:f, () -> "a.txt"; format = :file),
+            CommandHash("c1", :source),
+        )
+        @test !cacheable(
+            target(:u, () -> "https://x"; format = :url),
+            CommandHash("c1", :source),
+        )
         @test !cacheable(target(:a, () -> 1; cue = :always), CommandHash("c1", :source))
-        @test !cacheable(target(:fc, () -> 1; cue = cue_force(true)), CommandHash("c1", :source))
+        @test !cacheable(
+            target(:fc, () -> 1; cue = cue_force(true)),
+            CommandHash("c1", :source),
+        )
 
         # Write and cache three versions at distinct timestamps
         hashes = String[]
@@ -1023,7 +1028,13 @@ end
                 format_fields(t)...,
             )
             write_meta(s, :model, rec)
-            ah = action_hash(t, CommandHash("c$i", :source), "k1", Dict(:clean => "d1"); seed = "")
+            ah = action_hash(
+                t,
+                CommandHash("c$i", :source),
+                "k1",
+                Dict(:clean => "d1");
+                seed = "",
+            )
             push!(hashes, ah)
             push!(vhashes, vh)
             cache_store_object!(s, c, :model, ah, rec; now = DateTime(2025, 1, i))
@@ -1036,7 +1047,14 @@ end
         # Active store currently holds version 3; restore version 1 from cache
         rec1 = cache_lookup(c, :model, hashes[1])
         @test rec1 !== nothing && rec1.value_hash == vhashes[1]
-        @test restore_object_from_cache!(s, c, :model, hashes[1], rec1; now = DateTime(2025, 1, 10))
+        @test restore_object_from_cache!(
+            s,
+            c,
+            :model,
+            hashes[1],
+            rec1;
+            now = DateTime(2025, 1, 10),
+        )
         @test read_object(s, :model) == 100
         @test read_meta(s, :model).value_hash == vhashes[1]
 
@@ -1092,11 +1110,12 @@ end
 
         # Revert to C1: tar_outdated sees entire chain as :cached
         out_c1 = outdated_source(c1, dir; cache = true)
-        @test out_c1 == [
-            (name = :clean, reason = :cached),
-            (name = :model, reason = :cached),
-            (name = :plot, reason = :cached),
-        ]
+        @test out_c1 ==
+            [
+                (name = :clean, reason = :cached),
+                (name = :model, reason = :cached),
+                (name = :plot, reason = :cached),
+            ]
 
         # Branch off C1 with a brand-new edit to plot (C3):
         # clean and model are :cached; plot is :code_changed/:command_changed
@@ -1141,16 +1160,18 @@ end
 
         # tar_invalidate bypasses cache on next build, then clears invalidated flag
         tar_invalidate(; names = :a, store)
-        @test outdated_source(code(1), dir; cache = true)[1] == (name = :a, reason = :missing)
+        @test outdated_source(code(1), dir; cache = true)[1] ==
+            (name = :a, reason = :missing)
         si = build_source(code(1), dir; cache = true)
         @test si.built == [:a] && si.skipped == [:b] # early cutoff skips b
 
         # After pruning cache completely (keep_last = 0), reverting cleanly rebuilds
         tar_cache_prune(; store, keep_last = 0)
-        @test outdated_source(code(2), dir; cache = true) == [
-            (name = :a, reason = :command_changed),
-            (name = :b, reason = :upstream_outdated),
-        ]
+        @test outdated_source(code(2), dir; cache = true) ==
+            [
+                (name = :a, reason = :command_changed),
+                (name = :b, reason = :upstream_outdated),
+            ]
         sr = build_source(code(2), dir; cache = true)
         @test sr.built == [:a, :b] && isempty(sr.restored)
         @test read_values(dir, :a, :b) == (2, 20)
@@ -1223,11 +1244,12 @@ end
             "jld2",
         )
         build_source(c1, dir; cache = true) # active store is back on c1
-        rm(c2_blob) # remove one c2 branch blob
+        rm(c2_blob)                         # remove one c2 branch blob
         s_partial = build_source(c2, dir; cache = true)
         @test s_partial.built == [:fits]
         @test length(s_partial.branches[:fits]) == 1 # only the missing branch rebuilt
-        @test s_partial.restored == [:summary] # summary still hit cache via deterministic value_hash!
+        @test s_partial.restored ==
+            [:summary] # summary still hit cache via deterministic value_hash!
         @test read_values(dir, :summary) == (135,)
     end
 end
@@ -1358,5 +1380,3 @@ end
         @test sm.skipped == [:offset, :grid, :fits, :summary]
     end
 end
-
-

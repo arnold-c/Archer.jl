@@ -64,8 +64,10 @@ lambda_arg(_) = nothing
 function lambda_argnames(lhs)
     lhs isa Symbol && return Union{Symbol, Nothing}[lhs]
     # `(xs...) -> ...` and `(x::T) -> ...` may parse without a surrounding tuple
-    (lhs isa Expr && lhs.head in (:..., :(::))) &&
-        return Union{Symbol, Nothing}[lambda_arg(lhs)]
+    (lhs isa Expr && lhs.head in (:..., :(::))) && return Union{
+        Symbol,
+        Nothing,
+    }[lambda_arg(lhs)]
     (lhs isa Expr && lhs.head == :tuple) || return nothing
     return Union{Symbol, Nothing}[
         lambda_arg(a)

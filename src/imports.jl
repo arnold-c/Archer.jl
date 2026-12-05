@@ -136,8 +136,9 @@ function import_reason(store::Store, t::Target, root::AbstractString)
     source === nothing && return :import_missing
     record = read_meta(store, t.name)
     record === nothing && return :missing
-    (record.value_hash == source && record.import_from == string(imp.from)) ||
-        return :import_changed
+    (
+        record.value_hash == source && record.import_from == string(imp.from)
+    ) || return :import_changed
     return nothing
 end
 
@@ -297,7 +298,8 @@ end
     root = project(
         "pipelines/prep/_targets.jl" => prep(1),
         "reports/report.qmd" => "```{julia}\ntar_read(:clean; pipeline = :prep)\n```\n",
-        "_targets.jl" => """
+        "_targets.jl" =>
+            """
         fake(args, dir) = write(splitext(args[2])[1] * ".html", "rendered")
         tar_pipeline(
             target(:n, () -> 1),

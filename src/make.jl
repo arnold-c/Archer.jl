@@ -1342,8 +1342,10 @@ end
         before = previous === nothing ? nothing : combinations(dir)
         s = build_source(code, dir; jobs)
         issubset(s.built, [o.name for o in predicted]) || return false
-        issubset([o.name for o in predicted if o.reason !== :upstream_outdated], s.built) ||
-            return false
+        issubset(
+            [o.name for o in predicted if o.reason !== :upstream_outdated],
+            s.built,
+        ) || return false
         if previous !== nothing
             after = combinations(dir)
             for name in (:m, :x, :h)

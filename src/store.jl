@@ -37,8 +37,10 @@ to the document); else the current pipeline's store, `_targets/<name>/` (see
 """
 function default_store_path()
     options = notebook_options()
-    rendered_by_make(options) &&
-        return something(notebook_store(options), pipeline_store(current_pipeline()))
+    rendered_by_make(options) && return something(
+        notebook_store(options),
+        pipeline_store(current_pipeline()),
+    )
     chosen = chosen_pipeline()
     chosen === nothing || return pipeline_store(chosen)
     return something(notebook_store(options), pipeline_store(current_pipeline()))
@@ -552,15 +554,14 @@ end
         T === Bool && return Data.Booleans()
         T === Vector{String} && return Data.Vectors(text; max_size = 3)
         T === Dict{String, String} && return Data.Dicts(text, text; max_size = 3)
-        T === Dict{String, Any} &&
-            return map(
-                Dict{String, Any},
-                Data.Dicts(
-                    text,
-                    Data.OneOf(text, Data.Integers{Int}(), Data.Booleans());
-                    max_size = 3,
-                ),
-            )
+        T === Dict{String, Any} && return map(
+            Dict{String, Any},
+            Data.Dicts(
+                text,
+                Data.OneOf(text, Data.Integers{Int}(), Data.Booleans());
+                max_size = 3,
+            ),
+        )
         error("no values for record fields of type $T")
     end
     records = map(
