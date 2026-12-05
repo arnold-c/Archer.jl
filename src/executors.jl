@@ -5,7 +5,7 @@
     Executor
 
 Where jobs run. An executor has a `capacity` (slots) and a
-[`slot_pool`](@ref) that decides where each job runs; `submit!(exec, job,
+`slot_pool` that decides where each job runs; `submit!(exec, job,
 slots, place)` starts a job there with `slots` granted, and
 `take_result!(exec)` waits for the next [`JobResult`](@ref).
 `lost_workers(exec)` names places that have gone since the build started.

@@ -19,7 +19,10 @@ Reasons, in order: `:forced`, `:always`, `:condition`, `:no_source`, `:errored`
 interrupt between writing them), `:expired`,
 `:julia_version_changed`, `:command_changed`, `:seed_changed`, `:format_changed`,
 `:code_changed`, `:deps_changed`,
-`:upstream_changed`, `:file_changed`, `:url_changed`. File targets are re-checked on every call
+`:upstream_changed`, `:import_changed` (a document's read of another pipeline's
+target changed there), `:file_changed`, `:url_changed`. An import is
+`:import_missing` (its source is not recorded, or failed), `:missing` or
+`:import_changed`. File targets are re-checked on every call
 (`root` locates their files). `key` is where the record lives: `t.name`, or
 `"name/id"` for one branch of a branching target (a branching target as a whole
 is outdated if any recorded branch object is missing): a missing file makes them `:missing`, and changed
@@ -117,14 +120,16 @@ function stored_value_hash(store::Store, key)
 end
 
 """
-    tar_outdated(p::Pipeline; names = nothing, store = default_store_path(), root = nothing)
+    tar_outdated(p::Pipeline; names = nothing, store = default_store_path(), root = nothing,
+                 cache = nothing, cache_dir = nothing)
 
 Targets that a build would have to rebuild, with the reason for each, as a vector
 of `(; name, reason)` in build order. Conservative: without building, it cannot
 know whether a rebuilt upstream will produce the same value, so every descendant
 of an outdated target is reported as `:upstream_outdated` (a real build may still
-skip some of them through early cutoff). `tar_outdated()` with no argument loads
-the current pipeline's script.
+skip some of them through early cutoff). With the historical cache on (`cache`,
+as in [`tar_make`](@ref)), a target a build would restore from it is `:cached`.
+`tar_outdated()` with no argument loads the current pipeline's script.
 """
 function tar_outdated(
     p::Pipeline;

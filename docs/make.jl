@@ -27,6 +27,7 @@ makedocs(;
             "Parallel and distributed builds" => "guide/parallel.md",
             "Running on a Slurm cluster" => "guide/slurm.md",
             "What triggers a rebuild" => "guide/rebuilds.md",
+            "Restoring earlier results" => "guide/cache.md",
             "Inspecting a pipeline" => "guide/inspecting.md",
             "Large pipelines" => "guide/large_pipelines.md",
         ],

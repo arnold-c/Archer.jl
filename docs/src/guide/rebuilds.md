@@ -67,3 +67,10 @@ a refactor of the code it calls. Missing or failed targets are always rebuilt.
 - [`tar_delete`](@ref)`(names = [:a])` deletes its value and metadata.
 - [`tar_prune`](@ref)`()` deletes stored targets that are no longer in the pipeline.
 - [`tar_destroy`](@ref)`()` deletes the whole store, after asking.
+
+## Going back to earlier results
+
+An outdated target is rebuilt, even when an edit is undone and its inputs are again those
+of a value built before. With the historical cache on, the build restores that value instead
+of running the target, and `tar_outdated()` reports it as `:cached`. See
+[Restoring earlier results](cache.md).

@@ -280,7 +280,7 @@ chosen_keep_going(keep_going) = keep_going === nothing ?
     tar_make(p::Pipeline; names = nothing, force = false, store = default_store_path(),
              root = nothing, keep_going = nothing, track_manifest = false,
              check_stale = true, jobs = nothing, executor = nothing,
-             check_mutation = false,
+             check_mutation = false, cache = nothing, cache_dir = nothing,
              io = stdout, progress = :auto)
 
 Build the targets of `p` that are outdated, in dependency order, and return a
@@ -344,7 +344,13 @@ them).
 errors, naming the target and argument, if a target modified its input. It is
 costly, so it is off by default; turn it on in tests and CI.
 
-Progress is logged to `io` and to `_targets/log/progress.log`, one line per
+`cache = true` (or the `cache` preference of Targets) keeps every built value in
+the historical cache, and restores an outdated target from it, without running
+it, when its inputs match a version built before; the summary lists those as
+`restored`. `cache` can also be a [`Cache`](@ref), and `cache_dir` moves the
+cache from `<store>/cache`. See [`tar_restore`](@ref).
+
+Progress is logged to `io` and to `log/progress.log` in the store, one line per
 finished target or branch: `✔ name 1.2s (reason)` in green, `✖ name: error`
 in red. With `progress = :live` (the default `:auto` picks it when `io` is a
 terminal), the jobs still running stay in a footer below the log, each with a
@@ -595,7 +601,8 @@ function tar_make_fresh(
     summary_path = tempname()
     store_path = store isa Store ? store.root : String(store)
     cache_arg = cache isa LocalCache ? true : cache
-    cache_dir_arg = cache isa LocalCache ? cache.root :
+    cache_dir_arg = cache isa LocalCache ?
+        cache.root :
         (cache_dir === nothing ? nothing : String(cache_dir))
     program = """
     using Targets
@@ -774,13 +781,7 @@ function commit!(ctx::BuildContext, r::JobResult; keep_going::Bool)
         clear_invalidated!(ctx.store, (t.name,))
     end
     if ctx.cache !== nothing && cacheable(t, job.cmd)
-        ah = action_hash(
-            t,
-            job.cmd,
-            job.code,
-            job.dep_hashes;
-            seed = seed_string(job.seed),
-        )
+        ah = action_hash(t, job.cmd, job.code, job.dep_hashes; seed = seed_string(job.seed))
         cache_store_object!(ctx.store, ctx.cache, t.name, ah, rec)
     end
     # a value computed on another process is loaded from the store when needed

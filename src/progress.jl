@@ -1,6 +1,6 @@
 ## Progress events
 ##
-## Each run appends machine-readable events to `_targets/log/events.tsv`: run id,
+## Each run appends machine-readable events to the store's `log/events.tsv`: run id,
 ## time, key, status, seconds and worker. Only the process running `tar_make`
 ## writes them, so no locking is needed, and other sessions can follow a build
 ## by reading the file (`tar_progress`, `tar_poll`).

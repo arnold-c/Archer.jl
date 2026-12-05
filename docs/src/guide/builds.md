@@ -18,8 +18,8 @@ tar_make(fresh = true)              # build in a new Julia process
 - To see what a build would do without building, call [`tar_outdated`](@ref) with the same
   `names`.
 
-`tar_make` returns a [`BuildSummary`](@ref) listing what was built, skipped, errored or
-blocked. It logs one line per finished target to the terminal and to
+`tar_make` returns a [`BuildSummary`](@ref) listing what was built, restored from the
+historical cache (see [Restoring earlier results](cache.md)), skipped, errored or blocked. It logs one line per finished target to the terminal and to
 `_targets/default/log/progress.log`: `✔ target 1.2s (reason)` in green, `✖ target: error` in red.
 In a terminal, the targets still running stay pinned below the log with a spinner;
 `progress = :lines` prints a `▶ target (reason)` line at each start instead.

@@ -180,6 +180,17 @@ do.
 covered by a Manifest check: when `Manifest.toml` changes, `tar_make` names the
 packages that moved, and `track_manifest = true` rebuilds everything.
 
+### Restoring earlier results
+
+With the historical cache on (`tar_make(cache = true)`, or `cache = true` in the project's
+preferences), every built value is also kept under a hash of what it was built from. When
+an edit is undone, the targets it touched are restored from the cache instead of rebuilt:
+`tar_outdated()` reports them as `:cached`, `tar_make()` lists them as `restored`, and
+`tar_restore()` restores them without building anything else. `tar_cache_prune(keep_last =
+5)` (or the `cache_keep_last` preference) keeps it small. File and URL targets, imports and
+forced targets are never cached. See
+[Restoring earlier results](docs/src/guide/cache.md).
+
 ## Target kinds
 
 - **Values** (default): the result is stored with JLD2. Even constants are targets,
@@ -301,7 +312,8 @@ builds prep). See [Several pipelines](docs/src/guide/multiple_pipelines.md).
   and package load per call, so use it for final and CI runs.
 - `jobs = 4` (or `:auto`) runs independent targets and branches in parallel; see below.
 
-It returns a `BuildSummary` listing what was built, skipped, errored or blocked, and
+It returns a `BuildSummary` listing what was built, restored from the cache, skipped,
+errored or blocked, and
 logs one line per finished target to the terminal and to `_targets/default/log/progress.log`:
 `✔ target 1.2s (reason)` in green, `✖ target: error` in red. In a terminal, the targets
 still running stay pinned below the log, each with a spinner and its time so far, above
@@ -390,6 +402,9 @@ target and branch, and `tar_poll()` prints a summary every few seconds until it 
 | `tar_delete(names = [:a])` | Delete a target's object and metadata |
 | `tar_prune()` | Delete stored targets no longer in the pipeline |
 | `tar_destroy()` | Delete the whole store (asks first) |
+| `tar_restore()` | Restore outdated targets from the historical cache, without running anything |
+| `tar_cache_info()` / `tar_cache_prune(; keep_last)` / `tar_cache_clear()` | The historical cache's size; keep its latest versions; empty it |
+| `tar_pipelines()` | The project's pipelines; every helper takes `pipeline = :name` |
 | `tar_dot(; names, descendants)` | Graphviz DOT, optionally for a sub-graph; renders as SVG in notebooks if Graphviz is installed, `write("p.dot", tar_dot())` saves it |
 | `tar_visnetwork(; names, descendants, interactive)` | Plot (needs a Makie backend, e.g. `using CairoMakie`); with GLMakie (a window) or WGLMakie (a browser tab) active it is interactive by default: drag targets (shift-click or shift-drag to select several and move them together), pan and zoom, and hide targets by kind or status, hide the selection, show only the selection, or bring back everything upstream or downstream of the targets still shown, from the side panel (`interactive = false` for a static figure) |
 | `tar_picker()` | At the REPL: pick targets in a fuzzy finder (type part of a name, tab or ctrl-a to select, enter to finish), then run `tar_make`, `tar_invalidate`, `tar_status` or `tar_visnetwork` on them, chosen the same way |
@@ -397,8 +412,8 @@ target and branch, and `tar_poll()` prints a summary every few seconds until it 
 ## Practical notes
 
 - `tar_read` and `@tar_load` return the last stored value even when a target is
-  outdated or invalidated, with a warning. For the project's own store the check
-  uses `_targets.jl`, so code edits count. Make it an error (or skip the check)
+  outdated or invalidated, with a warning. The check uses the script of the pipeline
+  that built the store, so code edits count. Make it an error (or skip the check)
   for a project in its `LocalPreferences.toml`:
 
   ```toml
@@ -407,6 +422,10 @@ target and branch, and `tar_poll()` prints a summary every few seconds until it 
   stores_dir = "/scratch/me/_targets"   # where the stores go, relative to the project root
   jobs = "auto"   # tar_make's default jobs: a number, or "auto" (Threads.nthreads(:default))
   on_error = "continue"   # or "stop" (default): whether tar_make keeps going after a failure
+  pipelines_dir = "code/pipelines"   # where several pipelines live (default "pipelines")
+  cache = true            # keep earlier results in the historical cache
+  cache_keep_last = 5     # versions of each target the cache keeps after a build
+  on_cache = "restore"    # tar_read of a cached value: "ask" (default), "restore", "warn", "error"
   ```
 
 - Put functions and types in a **named module or package**. Values are stored with
@@ -431,5 +450,8 @@ Tests are `@testitem`s that live next to the code in `src/`, with Aqua and JET
 checks in `test/runtests.jl`. Unit tests also run JET on the calls they make
 with `@test_call` from the `JETChecks` test module (`src/testing.jl`), which
 catches what `JET.test_package` misses with only declared argument types. Run
-them with `juliati` (`juliati --filter ...` for one item or file). The design is described in [`plan.md`](plan.md), the user guide
-lives in `docs/`, and runnable demos in [`examples/`](examples/README.md).
+them with `juliati` (`juliati --filter ...` for one item or file); `just properties` runs
+the property tests of the scheduler and store, and `just concurrency 1` (or `4`) the
+scheduler's tests on that many threads, as CI does. The design is described in
+[`plan.md`](plan.md) and, for several pipelines, [`multiple-pipelines.md`](multiple-pipelines.md);
+the user guide lives in `docs/`, and runnable demos in [`examples/`](examples/README.md).
