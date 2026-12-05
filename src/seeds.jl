@@ -68,7 +68,7 @@ function call_target(f, args, seed::Union{Nothing, UInt64})
 end
 
 @testitem "target seeds are stable, distinct and pinnable" begin
-    using Targets: target_seed, resolve_seed, call_target
+    using Archer: target_seed, resolve_seed, call_target
     @test target_seed(0, :a) == target_seed(0, :a)
     @test target_seed(0, :a) != target_seed(0, :b)
     @test target_seed(0, :a) != target_seed(1, :a)
@@ -88,7 +88,7 @@ end
 end
 
 @testitem "seeding a target leaves the session RNG alone" begin
-    using Targets: call_target
+    using Archer: call_target
     using Random
     Random.seed!(42)
     expected = rand()
@@ -98,7 +98,7 @@ end
 end
 
 @testitem "tasks spawned by a seeded target are reproducible" begin
-    using Targets: call_target
+    using Archer: call_target
     f() = fetch.([Threads.@spawn(rand()) for _ in 1:4])
     @test call_target(f, (), UInt64(3)) == call_target(f, (), UInt64(3))
     @test call_target(() -> fetch(Threads.@spawn tar_seed()), (), UInt64(9)) == 9

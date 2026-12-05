@@ -13,7 +13,7 @@ The value is the last one stored, even if the target is no longer up to date.
 project with the `on_outdated` preference, e.g. in `LocalPreferences.toml`:
 
 ```toml
-[Targets]
+[Archer]
 on_outdated = "error"
 on_cache = "restore"
 ```
@@ -147,7 +147,7 @@ const ON_CACHE = (:ask, :restore, :warn, :error)
     outdated_preference()
 
 The default `on_outdated` of [`tar_read`](@ref) and [`@tar_load`](@ref): the
-`on_outdated` preference of Targets (e.g. in `LocalPreferences.toml`), or `:warn`.
+`on_outdated` preference of Archer (e.g. in `LocalPreferences.toml`), or `:warn`.
 """
 outdated_preference() = check_on_outdated(Symbol(Preferences.load_preference(
     @__MODULE__,
@@ -166,13 +166,13 @@ check_on_outdated(mode::Symbol) = mode in ON_OUTDATED ?
     cache_read_preference()
 
 The default `on_cache` of [`tar_read`](@ref) and [`@tar_load`](@ref): the
-`on_cache` preference of Targets (e.g. in `LocalPreferences.toml`), or `:ask`.
+`on_cache` preference of Archer (e.g. in `LocalPreferences.toml`), or `:ask`.
 """
 function cache_read_preference()
     val = Preferences.load_preference(@__MODULE__, "on_cache", "ask")
     val isa AbstractString ||
         throw(ArgumentError(
-            "the `on_cache` preference of Targets must be one of $ON_CACHE, got `$(repr(val))`",
+            "the `on_cache` preference of Archer must be one of $ON_CACHE, got `$(repr(val))`",
         ))
     return check_on_cache(Symbol(val))
 end
@@ -500,7 +500,7 @@ function tar_destroy(;
     isdir(s.root) || return false
     isfile(joinpath(s.root, "store.toml")) ||
         error(
-            "$(s.root) does not look like a Targets store (no store.toml); not deleting it",
+            "$(s.root) does not look like an Archer store (no store.toml); not deleting it",
         )
     return with_store_lock(s, "tar_destroy") do
         (!ask || confirm("Delete the store at $(s.root)?"; input, io)) || return false
@@ -517,7 +517,7 @@ function confirm(question::AbstractString; input::IO, io::IO)
 end
 
 @testmodule StoreFixtures begin
-    using Targets
+    using Archer
     export built_store
 
     "A store in a temp dir holding targets x, y and z (each built from the previous one)."
@@ -541,15 +541,15 @@ end
         p, store = built_store(dir)
         @tar_load store = store x y
         @test (x, y) == (1, 2)
-        @test_call Targets.read_targets([:x, :y]; store) # what @tar_load calls
-        @test_call Targets.var"@tar_load"(LineNumberNode(1), @__MODULE__, :(store = s), :x)
+        @test_call Archer.read_targets([:x, :y]; store) # what @tar_load calls
+        @test_call Archer.var"@tar_load"(LineNumberNode(1), @__MODULE__, :(store = s), :x)
         function in_function(store)
             @tar_load store = store z
             return z
         end
         @test in_function(store) == 3
         m = Module(:Loader)
-        Core.eval(m, :(using Targets))
+        Core.eval(m, :(using Archer))
         Core.eval(m, :(@tar_load store = $store x))
         @test Core.eval(m, :x) == 1
         @test_throws LoadError Core.eval(m, :(@tar_load))
@@ -601,24 +601,24 @@ end
     end
 end
 
-@testitem "the on_outdated default comes from the Targets preference" begin
-    using Targets: outdated_preference
+@testitem "the on_outdated default comes from the Archer preference" begin
+    using Archer: outdated_preference
     @test outdated_preference() == :warn
     mktempdir() do dir
         write(
             joinpath(dir, "Project.toml"),
-            "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+            "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
         )
         write(
             joinpath(dir, "LocalPreferences.toml"),
-            "[Targets]\non_outdated = \"error\"\n",
+            "[Archer]\non_outdated = \"error\"\n",
         )
         pushfirst!(LOAD_PATH, dir)
         try
             @test outdated_preference() == :error
             write(
                 joinpath(dir, "LocalPreferences.toml"),
-                "[Targets]\non_outdated = \"loud\"\n",
+                "[Archer]\non_outdated = \"loud\"\n",
             )
             @test_throws "on_outdated must be one of" outdated_preference()
         finally
@@ -660,7 +660,7 @@ end
     StoreFixtures,
     JETChecks,
 ] begin
-    using Targets: open_store, has_object, read_meta
+    using Archer: open_store, has_object, read_meta
     mktempdir() do dir
         p, store = built_store(dir)
         s = open_store(store)
@@ -681,7 +681,7 @@ end
 @testitem "make, invalidate and delete accept tar_map groups; single arms stay single" setup = [
     SourceFixtures,
 ] begin
-    using Targets: open_store, has_object, read_meta
+    using Archer: open_store, has_object, read_meta
     mktempdir() do dir
         code = """
         m = tar_map((low = 1, high = 2)) do k
@@ -719,7 +719,7 @@ end
     StoreFixtures,
     JETChecks,
 ] begin
-    using Targets: open_store, meta_keys
+    using Archer: open_store, meta_keys
     mktempdir() do dir
         p, store = built_store(dir)
         tar_invalidate(; store, input = IOBuffer("n\n"), io = devnull)
@@ -739,7 +739,7 @@ end
     StoreFixtures,
     JETChecks,
 ] begin
-    using Targets: open_store, has_object, stored_names
+    using Archer: open_store, has_object, stored_names
     mktempdir() do dir
         p, store = built_store(dir)
         smaller = tar_pipeline(target(:x, () -> 1), target(:renamed, x -> x + 1))
@@ -768,17 +768,17 @@ end
     end
 end
 
-@testitem "the on_cache default comes from the Targets preference" begin
-    using Targets: cache_read_preference
+@testitem "the on_cache default comes from the Archer preference" begin
+    using Archer: cache_read_preference
     @test cache_read_preference() == :ask
     mktempdir() do dir
         write(
             joinpath(dir, "Project.toml"),
-            "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+            "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
         )
         prefer(val) = write(
             joinpath(dir, "LocalPreferences.toml"),
-            "[Targets]\non_cache = $val\n",
+            "[Archer]\non_cache = $val\n",
         )
         pushfirst!(LOAD_PATH, dir)
         try
@@ -789,7 +789,7 @@ end
             prefer("\"loud\"")
             @test_throws "on_cache must be one of" cache_read_preference()
             prefer("true")
-            @test_throws "the `on_cache` preference of Targets" cache_read_preference()
+            @test_throws "the `on_cache` preference of Archer" cache_read_preference()
         finally
             popfirst!(LOAD_PATH)
         end

@@ -30,7 +30,7 @@ function disambiguate(hashes::Vector{String})
 end
 
 """
-    Targets.branch_elements(x)
+    Archer.branch_elements(x)
 
 Extension point: the elements a branching target maps over when its pattern
 target's value is `x`. The default accepts an `AbstractVector`; the DataFrames
@@ -38,7 +38,7 @@ extension maps a `GroupedDataFrame` to (copies of) its groups.
 """
 branch_elements(x::AbstractVector) = x
 branch_elements(x) = error(
-    "a pattern target must return a vector (or a value with a `Targets.branch_elements` method), not a `$(typeof(x))`",
+    "a pattern target must return a vector (or a value with an `Archer.branch_elements` method), not a `$(typeof(x))`",
 )
 
 "Whether `x` can be a pattern value: it has a `branch_elements` method beyond the fallback."
@@ -46,7 +46,7 @@ has_branch_elements(x) = which(branch_elements, Tuple{typeof(x)}).sig !==
     Tuple{typeof(branch_elements), Any}
 
 """
-    Targets.element_hashes(x)
+    Archer.element_hashes(x)
 
 Identity hashes of the elements of pattern value `x` (one per element of
 [`branch_elements`](@ref), unique). Extension point for values whose elements
@@ -401,7 +401,7 @@ function finish_branching!(ctx::BuildContext, progress::BranchProgress)
 end
 
 @testmodule BranchFixtures begin
-    using Targets
+    using Archer
     export grid_code
 
     "A pipeline with a pattern target `grid` (elements given by `elements`), `fits` over it, and a `summary`."
@@ -438,7 +438,7 @@ end
 end
 
 @testitem "branch ids come from element hashes and survive reordering" begin
-    using Targets: element_hashes, branch_ids, disambiguate
+    using Archer: element_hashes, branch_ids, disambiguate
     h = element_hashes([:a, :b, :c])
     @test allunique(h)
     ids = branch_ids(h)
@@ -475,7 +475,7 @@ end
     SourceFixtures,
     BranchFixtures,
 ] begin
-    using Targets: open_store, meta_keys
+    using Archer: open_store, meta_keys
     mktempdir() do dir
         build_source(grid_code(), dir)
         store = open_store(joinpath(dir, "_targets"))

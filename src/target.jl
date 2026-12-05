@@ -195,7 +195,7 @@ function check_explicit_deps(@nospecialize(f), name::Symbol, deps::Vector{Symbol
 end
 
 @testitem "target infers deps from argument names" setup = [JETChecks] begin
-    using Targets: target, arg_names
+    using Archer: target, arg_names
     named(a, b) = a + b
     @test target(:x, named).deps == [:a, :b]
     @test target(:x, (clean, model) -> 1).deps == [:clean, :model]
@@ -205,7 +205,7 @@ end
 end
 
 @testitem "target accepts explicit deps" begin
-    using Targets: target
+    using Archer: target
     t = target(:all, (xs...) -> sum(xs); deps = [:a, :b, :c])
     @test t.deps == [:a, :b, :c]
     @test target(:y, (p, q) -> 1; deps = [:a, :b]).deps == [:a, :b]
@@ -213,7 +213,7 @@ end
 end
 
 @testitem "target rejects unsupported functions" begin
-    using Targets: target
+    using Archer: target
     multi(a) = 1
     multi(a, b) = 2
     @test_throws "2 methods" target(:x, multi)
@@ -224,7 +224,7 @@ end
 end
 
 @testitem "target validates names and options" setup = [JETChecks] begin
-    using Targets: target
+    using Archer: target
     @test_throws "valid target name" target(Symbol("not valid"), () -> 1)
     @test_throws "valid target name" target(:x, a -> 1; deps = [Symbol("bad dep")])
     @test_throws ArgumentError target(:x, () -> 1; format = :no_such_format)

@@ -122,7 +122,7 @@ file_state(root::AbstractString, record::Record) = file_state(root, record.files
 file_value(record::Record) = record.file_scalar ? first(record.files) : copy(record.files)
 
 @testmodule FileFixtures begin
-    using Targets
+    using Archer
     export write_files
 
     "Create files under `dir` from a `relative path => contents` list."
@@ -138,7 +138,7 @@ end
 @testitem "file hashing: content decides, paths and directory contents count" setup = [
     FileFixtures,
 ] begin
-    using Targets: path_hash, file_state, file_signature, files_value_hash
+    using Archer: path_hash, file_state, file_signature, files_value_hash
     mktempdir() do dir
         write_files(
             dir,
@@ -161,7 +161,7 @@ end
         @test path_hash(d) != before
         # the stat signature lets an unchanged file reuse its hash
         s1 = file_state(dir, ["b.txt"])
-        record = Targets.Record(;
+        record = Archer.Record(;
             files = ["b.txt"],
             file_signatures = s1.signatures,
             file_hashes = ["not read"],
@@ -177,7 +177,7 @@ end
 @testitem "normalize_file_value validates and relativizes paths" setup = [
     FileFixtures,
 ] begin
-    using Targets: normalize_file_value
+    using Archer: normalize_file_value
     mktempdir() do dir
         write_files(dir, "data/raw.csv" => "1,2")
         t = target(:f, () -> 1; format = :file)

@@ -206,7 +206,7 @@ end
 end
 
 @testitem "property: pattern combinators follow their laws" setup = [Properties] begin
-    using Targets: select_combinations, PatternElement, Pick, pattern_names, map_names
+    using Archer: select_combinations, PatternElement, Pick, pattern_names, map_names
 
     # Nested patterns over the targets :a, :b and :c (Cross takes two parts at
     # most, so trees stay small).
@@ -342,7 +342,7 @@ end
 end
 
 @testitem "pattern combinators select and combine elements" begin
-    using Targets: select_combinations, PatternElement, pattern_names, map_names
+    using Archer: select_combinations, PatternElement, pattern_names, map_names
     els = Dict(
         :a => [PatternElement("a$i", "ha$i") for i in 1:3],
         :b => [PatternElement("b$i", "hb$i") for i in 1:3],

@@ -21,7 +21,7 @@ of its branch values.
 Set defaults for a project in its `LocalPreferences.toml`:
 
 ```toml
-[Targets]
+[Archer]
 on_outdated = "error"            # or "warn" (default), "ignore"
 stores_dir = "/scratch/me/_targets"   # where the stores go, relative to the project root
 jobs = "auto"                    # tar_make's default jobs: a number, or "auto"

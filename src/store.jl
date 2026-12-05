@@ -59,8 +59,8 @@ function open_store(root::AbstractString = default_store_path())
         version = get(TOML.parsefile(info_path), "format_version", nothing)
         version == STORE_FORMAT_VERSION ||
             error(
-                "store at `$root` has format version $(repr(version)), but this version of Targets " *
-                    "supports $STORE_FORMAT_VERSION; destroy and rebuild it, or use a matching Targets version",
+                "store at `$root` has format version $(repr(version)), but this version of Archer " *
+                    "supports $STORE_FORMAT_VERSION; destroy and rebuild it, or use a matching Archer version",
             )
     else
         mkpath.(joinpath.(root, ("objects", "meta", "log")))
@@ -457,7 +457,7 @@ function meta_row(s::Store, key)
 end
 
 @testitem "open_store creates a versioned layout and validates it" setup = [JETChecks] begin
-    using Targets: open_store, STORE_FORMAT_VERSION
+    using Archer: open_store, STORE_FORMAT_VERSION
     using TOML
     mktempdir() do dir
         root = joinpath(dir, "_targets")
@@ -476,7 +476,7 @@ end
 end
 
 @testitem "objects round-trip through JLD2" setup = [JETChecks] begin
-    using Targets: open_store, write_object, read_object, has_object, delete_object
+    using Archer: open_store, write_object, read_object, has_object, delete_object
     mktempdir() do dir
         s = open_store(joinpath(dir, "_targets"))
         values = Dict(
@@ -502,7 +502,7 @@ end
 end
 
 @testitem "an object left in a new format by an interrupt reads in its own format" begin
-    using Targets:
+    using Archer:
         open_store,
         write_object,
         write_meta,
@@ -523,7 +523,7 @@ end
 end
 
 @testitem "a failed write never corrupts or leaves temporaries" begin
-    using Targets: open_store, write_object, read_object, atomic_open, object_path
+    using Archer: open_store, write_object, read_object, atomic_open, object_path
     mktempdir() do dir
         s = open_store(joinpath(dir, "_targets"))
         write_object(s, :good, [1, 2, 3])
@@ -542,7 +542,7 @@ end
 end
 
 @testitem "property: every record reads back as it was written" setup = [Properties] begin
-    using Targets: open_store, write_meta, read_meta, Record
+    using Archer: open_store, write_meta, read_meta, Record
 
     # Any field values a record can hold, of the types its fields declare: text
     # with any valid characters, floats but NaN (which equals nothing), and the
@@ -580,7 +580,7 @@ end
 end
 
 @testitem "metadata round-trips and tar_meta assembles a table" setup = [JETChecks] begin
-    using Targets:
+    using Archer:
         open_store,
         write_meta,
         read_meta,

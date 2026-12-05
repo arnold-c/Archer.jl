@@ -141,7 +141,7 @@ function print_component(io::IO, c::ListComponent, indent::AbstractString, entry
 end
 
 @testmodule ListFixtures begin
-    using Targets
+    using Archer
     export listed
 
     "A pipeline with every section, declared out of build order, plus a separate part."

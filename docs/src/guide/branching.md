@@ -1,6 +1,6 @@
 # Branching
 
-Branching runs the same code once per element of a list. Targets.jl has two kinds, which
+Branching runs the same code once per element of a list. Archer.jl has two kinds, which
 differ in when the list is known and in what the branches become.
 
 - **Static branching** ([`@map`](@ref), [`tar_map`](@ref)): the list is written in the

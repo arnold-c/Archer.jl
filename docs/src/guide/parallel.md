@@ -20,7 +20,7 @@ These words mean different things, and the settings below each control one of th
 | Term | What it is | Set with |
 | --- | --- | --- |
 | **job** | One piece of work for the build: one target, or one branch of a branching target | the pipeline |
-| **task** | Julia's unit of concurrent work, sometimes called a *green thread*: cheap to create, run by Julia on one of its threads, and able to pause (for I/O, `sleep`, a lock or an external program) so another task runs on the same thread | `Threads.@spawn`; Targets makes one per job |
+| **task** | Julia's unit of concurrent work, sometimes called a *green thread*: cheap to create, run by Julia on one of its threads, and able to pause (for I/O, `sleep`, a lock or an external program) so another task runs on the same thread | `Threads.@spawn`; Archer makes one per job |
 | **thread** | An operating-system thread that runs tasks, one at a time. Julia's *default threadpool* has a fixed number of them, chosen at startup | `julia -t 8` or `JULIA_NUM_THREADS` |
 | **slot** | One unit of a build's capacity, used only to decide what may start | `jobs = n` (`n` slots); `slots` per target |
 | **worker** | A separate Julia process, with its own memory, threads, loaded packages and global variables, on this machine or another | `addprocs`, ClusterManagers.jl, SlurmClusterManager.jl; [`DistributedExecutor`](@ref) |
@@ -69,7 +69,7 @@ use `jobs = 8` or `jobs = :auto`. A project can make this the default in its
 given:
 
 ```toml
-[Targets]
+[Archer]
 jobs = "auto"   # or a number such as 4
 ```
 
@@ -119,7 +119,7 @@ they can keep more tasks busy than there are slots.
 Linear algebra libraries (OpenBLAS, MKL) use their own threads, which are neither Julia
 threads nor slots. When several BLAS-heavy targets run at once, each can try to use every
 core, and they slow each other down. Set `BLAS.set_num_threads(1)` (from `LinearAlgebra`)
-in the session or in `_targets.jl` to avoid this. It is a global setting, so Targets does
+in the session or in `_targets.jl` to avoid this. It is a global setting, so Archer does
 not change it for you.
 
 ## Targets that must not run concurrently
@@ -175,7 +175,7 @@ for using more than one machine. For many small targets, `jobs = n` is cheaper.
 
 ### What happens
 
-- **Start-up.** Each worker loads Targets and `_targets.jl` itself, so `_targets.jl` must
+- **Start-up.** Each worker loads Archer and `_targets.jl` itself, so `_targets.jl` must
   load every package its targets need. Functions are never sent between processes: a
   worker looks targets up by name in its own copy of the pipeline. The build then checks
   that every worker can see the store, and that every worker computes the same code hashes
@@ -252,7 +252,7 @@ the start-up check names the targets whose code differs. For Slurm clusters, see
 ## What a parallel build guarantees
 
 The order in which jobs finish, workers die and interrupts land is up to the operating
-system and the network. Targets' test suite makes that order an input: it checks the real
+system and the network. Archer's test suite makes that order an input: it checks the real
 scheduler under orders it draws at random, and under every order for small pipelines, on
 one thread and on four. Whatever the order:
 

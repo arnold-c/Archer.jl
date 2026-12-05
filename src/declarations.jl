@@ -168,7 +168,7 @@ end
 """
     map_declaration(template, values; names = nothing, prefix = false, line)
 
-The [`MapDeclaration`](@ref Targets.MapDeclaration) that `@map(values) do v ... end`
+The [`MapDeclaration`](@ref Archer.MapDeclaration) that `@map(values) do v ... end`
 builds: `template(v)` declares a branch for each element `v`, suffixed as in
 [`tar_map`](@ref).
 """
@@ -202,7 +202,7 @@ end
 A block of declarations and where it sits: `path` holds the `(suffix, prefix)`
 of each enclosing `@map` branch, outermost first (`prefix` is true when the
 suffix goes in front of the names). `branches` holds the levels of each `@map`
-in the block, in order, and `found` memoizes [`local_target`](@ref Targets.local_target).
+in the block, in order, and `found` memoizes [`local_target`](@ref Archer.local_target).
 """
 struct Level
     declarations::Vector{Declaration}
@@ -325,7 +325,7 @@ end
 """
     resolve(level, name, asm)
 
-The target or [`Group`](@ref Targets.Group) `name` refers to at `level`: the
+The target or [`Group`](@ref Archer.Group) `name` refers to at `level`: the
 innermost declaration of that name from `level` outwards, else a target with
 that full name, else `nothing`.
 """

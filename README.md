@@ -1,6 +1,6 @@
-# Targets
+# Archer
 
-[![Build Status](https://github.com/arnold-c/Targets.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/arnold-c/Targets.jl/actions/workflows/CI.yml?query=branch%3Amain)
+[![Build Status](https://github.com/arnold-c/Archer.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/arnold-c/Archer.jl/actions/workflows/CI.yml?query=branch%3Amain)
 [![Aqua](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
 
 A pipeline toolkit for Julia in the spirit of R's
@@ -12,9 +12,6 @@ parallel, as Julia tasks or on `Distributed` worker processes.
 
 The full documentation is at <https://targets.callumarnold.com>.
 
-> **Name.** "Targets" is a working name. A different package called `Targets.jl`
-> is already in the General registry, so rename this one before registering.
-
 ## A first pipeline
 
 Keep functions (and types) in a project module or package, and keep the pipeline
@@ -23,7 +20,7 @@ pipeline:
 
 ```julia
 # _targets.jl
-using Targets
+using Archer
 using MyAnalysis            # defines clean, fit_model, summarize, ...
 
 @pipeline begin
@@ -38,7 +35,7 @@ end
 Run it from the project root:
 
 ```julia
-using Targets
+using Archer
 tar_make()                    # builds everything
 tar_make()                    # builds nothing: everything is up to date
 tar_read(:summary)            # the stored value
@@ -211,8 +208,8 @@ forced targets are never cached. See
   one element rebuilds one branch (and, through `pattern = :branching_target`, one
   chain of branches). Downstream targets receive the vector of branch values.
 - **Quarto reports** (`tar_quarto`, or `@quarto` in `@pipeline` and `@targets`): see below.
-- **Imports** (`target(:clean; from = :prep)`): another pipeline's target, read from its
-  store; see [Several pipelines](#several-pipelines).
+- **Imports** (`target(:clean; from = :prep)`, or `@target clean from = :prep`):
+  another pipeline's target, read from its store; see [Several pipelines](#several-pipelines).
 
 ## Quarto reports
 
@@ -417,7 +414,7 @@ target and branch, and `tar_poll()` prints a summary every few seconds until it 
   for a project in its `LocalPreferences.toml`:
 
   ```toml
-  [Targets]
+  [Archer]
   on_outdated = "error"   # or "warn" (default), "ignore"
   stores_dir = "/scratch/me/_targets"   # where the stores go, relative to the project root
   jobs = "auto"   # tar_make's default jobs: a number, or "auto" (Threads.nthreads(:default))
@@ -433,7 +430,7 @@ target and branch, and `tar_poll()` prints a summary every few seconds until it 
   fresh anonymous module each run) cannot be loaded later.
 - Target functions must have one method with positional arguments, unless you pass
   `deps = [...]`. Argument names starting with `_` are reserved.
-- A user type can customise value hashing with `Targets.value_hash(x)`, returning a
+- A user type can customise value hashing with `Archer.value_hash(x)`, returning a
   string; the default hashes the stored object file.
 - Known limits: code reached only through dynamic dispatch on runtime values
   (`getfield(mod, sym)`), `@generated` functions, and several lambdas with identical

@@ -260,14 +260,14 @@ const ON_ERROR = ("stop", "continue")
     on_error_preference()
 
 What a failure does in a [`tar_make`](@ref) without `keep_going`: the
-`on_error` preference of Targets (e.g. in `LocalPreferences.toml`), `:stop`
+`on_error` preference of Archer (e.g. in `LocalPreferences.toml`), `:stop`
 (the default) or `:continue`.
 """
 function on_error_preference()
     mode = Preferences.load_preference(@__MODULE__, "on_error", "stop")
     mode in ON_ERROR && return Symbol(mode)
     throw(ArgumentError(
-        "the `on_error` preference of Targets must be one of $ON_ERROR, got `$(repr(mode))`",
+        "the `on_error` preference of Archer must be one of $ON_ERROR, got `$(repr(mode))`",
     ))
 end
 
@@ -291,12 +291,12 @@ set, in which case independent targets are still built, the failed targets'
 descendants are blocked, and every failure is returned in the summary: its
 `errors` maps each failed target or branch to its message, and the log ends
 with the same list. Without
-`keep_going`, it is the `on_error` preference of Targets: `"stop"` (the
+`keep_going`, it is the `on_error` preference of Archer: `"stop"` (the
 default) or `"continue"` (keep going). Set it for a project in
 `LocalPreferences.toml`:
 
 ```toml
-[Targets]
+[Archer]
 on_error = "continue"
 ```
 
@@ -324,11 +324,11 @@ thread). `jobs` counts tasks, not threads: more jobs than threads still overlap
 targets that wait on I/O (downloads, files, external commands), but CPU-bound
 targets only take turns, so start Julia with threads (e.g. `julia -t 8`) to
 run them in parallel. Without `jobs` (or `executor`), it is the `jobs`
-preference of Targets, else `1`; only then is the preference read. Set it for a
+preference of Archer, else `1`; only then is the preference read. Set it for a
 project in `LocalPreferences.toml`:
 
 ```toml
-[Targets]
+[Archer]
 jobs = "auto"   # or a number such as 4
 ```
 
@@ -344,7 +344,7 @@ them).
 errors, naming the target and argument, if a target modified its input. It is
 costly, so it is off by default; turn it on in tests and CI.
 
-`cache = true` (or the `cache` preference of Targets) keeps every built value in
+`cache = true` (or the `cache` preference of Archer) keeps every built value in
 the historical cache, and restores an outdated target from it, without running
 it, when its inputs match a version built before; the summary lists those as
 `restored`. `cache` can also be a [`Cache`](@ref), and `cache_dir` moves the
@@ -487,9 +487,9 @@ function load_pipeline(script::AbstractString; included::Set{String} = Set{Strin
     script = normpath(abspath(script))
     # a bare module plus `using Base`: from Julia 1.15 a standard module already
     # binds `include` and `eval`, so the definitions below could not replace them
-    m = register_script!(script, Module(:TargetsScript, false))
+    m = register_script!(script, Module(:ArcherScript, false))
     Core.eval(m, :(using Base))
-    Core.eval(m, :(using Targets))
+    Core.eval(m, :(using Archer))
     # top-level `@pipeline`/`@targets` blocks run a line at a time: much faster to lower
     split = ex -> split_toplevel(m, ex)
     load = PipelineLoad(m, script, split, included)
@@ -605,7 +605,7 @@ function tar_make_fresh(
         cache.root :
         (cache_dir === nothing ? nothing : String(cache_dir))
     program = """
-    using Targets
+    using Archer
     summary = tar_make(;
         script = $(repr(abspath(script))),
         names = $(repr(names)),
@@ -621,7 +621,7 @@ function tar_make_fresh(
         check_mutation = $(repr(check_mutation)),
         progress = $(repr(progress)),
     )
-    Targets.write_summary($(repr(summary_path)), summary)
+    Archer.write_summary($(repr(summary_path)), summary)
     """
     project = Base.active_project()
     threads = Threads.nthreads(:default)
@@ -893,7 +893,7 @@ end
 end
 
 @testitem "a deleted object rebuilds only that target" setup = [SourceFixtures] begin
-    using Targets: open_store, delete_object
+    using Archer: open_store, delete_object
     mktempdir() do dir
         code = """
         p = tar_pipeline(
@@ -933,7 +933,7 @@ end
 @testitem "a failing target keeps its previous object and stops the run" setup = [
     SourceFixtures,
 ] begin
-    using Targets: open_store, read_meta
+    using Archer: open_store, read_meta
     mktempdir() do dir
         code(body) = """
         p = tar_pipeline(
@@ -977,8 +977,8 @@ end
         log = read(joinpath(dir, "_targets", "log", "progress.log"), String)
         @test occursin("failures in this run:\n✖ bad: nope\nsummary:", log)
         path = tempname()
-        Targets.write_summary(path, s)
-        @test Targets.read_summary(path).errors == s.errors
+        Archer.write_summary(path, s)
+        @test Archer.read_summary(path).errors == s.errors
         @test isempty(build_source(code, dir; keep_going = true, names = [:good]).errors)
     end
 end
@@ -986,7 +986,7 @@ end
 @testitem "the on_error preference decides whether a build keeps going" setup = [
     SourceFixtures,
 ] begin
-    using Targets: on_error_preference, chosen_keep_going
+    using Archer: on_error_preference, chosen_keep_going
     @test on_error_preference() == :stop
     @test chosen_keep_going(nothing) == false
     code = """
@@ -998,11 +998,11 @@ end
     mktempdir() do dir
         write(
             joinpath(dir, "Project.toml"),
-            "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+            "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
         )
         prefer(value) = write(
             joinpath(dir, "LocalPreferences.toml"),
-            "[Targets]\non_error = $value\n",
+            "[Archer]\non_error = $value\n",
         )
         pushfirst!(LOAD_PATH, dir)
         try
@@ -1016,7 +1016,7 @@ end
             @test_throws "nope" build_source(code, mktempdir())
             for bad in ("\"ignore\"", "true")
                 prefer(bad)
-                @test_throws "the `on_error` preference of Targets" on_error_preference()
+                @test_throws "the `on_error` preference of Archer" on_error_preference()
             end
             # an explicit `keep_going` never reads the (here invalid) preference
             @test chosen_keep_going(true) && !chosen_keep_going(false)
@@ -1027,7 +1027,7 @@ end
 end
 
 @testitem "tar_make() loads _targets.jl into a fresh module" setup = [JETChecks] begin
-    using Targets: build_pipeline, load_pipeline, open_store
+    using Archer: build_pipeline, load_pipeline, open_store
     mktempdir() do dir
         script = joinpath(dir, "_targets.jl")
         write(script, "tar_pipeline(target(:x, () -> 41), target(:y, x -> x + 1))\n")
@@ -1156,10 +1156,10 @@ end
             path,
             "h(x) = x + 2\np = tar_pipeline(target(:a, () -> h(1)))\n",
         ) # edited, not reloaded
-        Targets.with_revise_assumed(false) do
+        Archer.with_revise_assumed(false) do
             @test_throws "Revise" run()
         end
-        Targets.with_revise_assumed(true) do
+        Archer.with_revise_assumed(true) do
             # with Revise the check is off
             @test run() isa BuildSummary
         end
@@ -1431,7 +1431,7 @@ end
         code(n) = """
         struct Reader end
         (::Reader)(values...) = length(values)
-        Targets.passes_values(::Reader) = false
+        Archer.passes_values(::Reader) = false
         p = tar_pipeline(
             target(:a, () -> $n),
             target(:reader, Reader(); deps = [:a], source = :(read_store())),

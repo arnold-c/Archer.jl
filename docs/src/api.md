@@ -1,7 +1,7 @@
 # API reference
 
 ```@meta
-CurrentModule = Targets
+CurrentModule = Archer
 ```
 
 ## Declaring targets

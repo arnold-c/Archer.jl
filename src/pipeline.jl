@@ -276,7 +276,7 @@ selected_order(p::Pipeline, ::Nothing) = copy(p.order)
 selected_order(p::Pipeline, names) = ancestors(p, as_names(names))
 
 @testitem "pipeline orders targets by dependency, ties by declaration" begin
-    using Targets
+    using Archer
     p = tar_pipeline(
         target(:summary, (a, b) -> 1),
         target(:b, () -> 1),
@@ -289,7 +289,7 @@ selected_order(p::Pipeline, names) = ancestors(p, as_names(names))
 end
 
 @testitem "pipeline flattens nested collections" setup = [JETChecks] begin
-    using Targets
+    using Archer
     fits = [target(Symbol(:fit_, m), () -> m) for m in (:ols, :lasso)]
     p = tar_pipeline(target(:data, () -> 1), fits, (target(:z, () -> 1),))
     @test p.order == [:data, :fit_ols, :fit_lasso, :z]
@@ -298,8 +298,8 @@ end
 end
 
 @testitem "pipeline validation errors" begin
-    using Targets
-    using Targets: PipelineError
+    using Archer
+    using Archer: PipelineError
     @test_throws "duplicate target name `a`" tar_pipeline(
         target(:a, () -> 1),
         target(:a, () -> 2),
@@ -322,8 +322,8 @@ end
 end
 
 @testitem "ancestors returns the closure in build order" begin
-    using Targets
-    using Targets: ancestors, selected_order, PipelineError
+    using Archer
+    using Archer: ancestors, selected_order, PipelineError
     p = tar_pipeline(
         target(:raw, () -> 1),
         target(:clean, raw -> 1),
@@ -339,7 +339,7 @@ end
 end
 
 @testitem "every names keyword takes a vector of symbols, or a single symbol" begin
-    using Targets: selected_order, graph_nodes
+    using Archer: selected_order, graph_nodes
     p = tar_pipeline(target(:a, () -> 1), target(:b, a -> 1), target(:c, b -> 1))
     @test selected_order(p, [:b]) == selected_order(p, :b) == [:a, :b]
     @test graph_nodes(p, :b, true) == graph_nodes(p, [:b], true) == [:a, :b, :c]
@@ -355,7 +355,7 @@ end
 end
 
 @testitem "tar_map group names select every arm" begin
-    using Targets: ancestors, descendants, resolve_names, PipelineError
+    using Archer: ancestors, descendants, resolve_names, PipelineError
     m = tar_map((:a, :b)) do k
         (target(:fit, raw -> k), target(:summary, fit -> fit))
     end
@@ -372,7 +372,7 @@ end
 end
 
 @testitem "descendants returns the downstream closure in build order" begin
-    using Targets: descendants
+    using Archer: descendants
     p = tar_pipeline(
         target(:raw, () -> 1),
         target(:clean, raw -> 1),

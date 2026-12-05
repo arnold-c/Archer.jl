@@ -8,7 +8,7 @@ error_message(e; limit::Int = 2000) = first(sprint(showerror, e), limit)
     user_frames(backtrace)
 
 The stack frames of a failure that belong to the target's own code: everything
-inside the call Targets made, without Targets' or the `invokelatest` frames.
+inside the call Archer made, without Archer's or the `invokelatest` frames.
 """
 function user_frames(backtrace)
     backtrace === nothing && return String[]
@@ -23,8 +23,8 @@ function user_frames(backtrace)
     return [string(fr) for fr in user]
 end
 
-# The frames between Targets and the user's function: scoped values (before Julia
-# 1.11 from ScopedValues.jl, through the logger), world age, and Targets' own
+# The frames between Archer and the user's function: scoped values (before Julia
+# 1.11 from ScopedValues.jl, through the logger), world age, and Archer's own
 # callables, such as the function of a `@target`. Before Julia 1.11 inlined frames
 # have no module, so for them the file decides. (The user's function itself is
 # called dynamically, so never inlined, and trimming stops there.)
@@ -66,7 +66,7 @@ end
     tar_traceback(key; pipeline = nothing, store = nothing)
 
 The stack frames of the target's (or branch's) last failure, from its own code
-inward, without Targets' frames.
+inward, without Archer's frames.
 """
 function tar_traceback(
     key;
@@ -343,7 +343,7 @@ end
 @testitem "failures keep a traceback of the user's frames; warnings are recorded" setup = [
     JETChecks,
 ] begin
-    using Targets: read_meta, open_store
+    using Archer: read_meta, open_store
     inner(x) = x > 0 ? error("deep") : x
     outer(x) = inner(x) + 1
     mktempdir() do dir
@@ -367,7 +367,7 @@ end
         @test only(tar_errored(; store)).name == "bad"
         @test_call tar_traceback(:bad; store)
         @test_call tar_errored(; store)
-        # a macro target's traceback ends at its own line, not in Targets
+        # a macro target's traceback ends at its own line, not in Archer
         q = @pipeline begin
             @target w = 1
             @target bad = outer(w) error = :continue
@@ -375,7 +375,7 @@ end
         tar_make(q; store, root = dir, io = devnull, force = true)
         tb = tar_traceback(:bad; store)
         @test any(f -> occursin("outer", f), tb)
-        @test !any(f -> occursin("Targets.", f), tb)
+        @test !any(f -> occursin("Archer.", f), tb)
     end
 end
 
@@ -387,7 +387,7 @@ end
         with_logger(NullLogger()) do
             tar_make(p; store, root = dir, io = devnull)
         end
-        @test Targets.read_meta(Targets.open_store(store), :w).warnings == ["quiet"]
+        @test Archer.read_meta(Archer.open_store(store), :w).warnings == ["quiet"]
     end
 end
 

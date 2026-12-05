@@ -35,7 +35,7 @@ end
     jobs_preference()
 
 The `jobs` of a [`tar_make`](@ref) without one: the `jobs` preference of
-Targets (e.g. in `LocalPreferences.toml`), a positive integer or `"auto"`, else
+Archer (e.g. in `LocalPreferences.toml`), a positive integer or `"auto"`, else
 `1`.
 """
 function jobs_preference()
@@ -43,7 +43,7 @@ function jobs_preference()
     jobs == "auto" && return :auto
     (jobs isa Integer && jobs >= 1) && return Int(jobs)
     throw(ArgumentError(
-        "the `jobs` preference of Targets must be a positive integer or \"auto\", " *
+        "the `jobs` preference of Archer must be a positive integer or \"auto\", " *
             "got `$(repr(jobs))`",
     ))
 end
@@ -292,7 +292,7 @@ function sort_summary!(s::BuildSummary, p::Pipeline)
 end
 
 @testmodule Concurrency begin
-    using Targets
+    using Archer
     export reset!, meet, enter_exit, LOG, build
 
     const EVENTS = Dict{Symbol, Base.Event}()
@@ -459,7 +459,7 @@ end
 @testitem "property: builds respect dependencies, slots and failures at any jobs" tags = [
     :verification,
 ] setup = [Properties, Schedules] begin
-    using Targets: open_store, read_events, SCHEDULER_STEP
+    using Archer: open_store, read_events, SCHEDULER_STEP
 
     # Each target adds its number to its dependencies' values (`nothing`, from a
     # failed `error = :null` target, counts as 0), or fails. Every choice shrinks
@@ -593,7 +593,7 @@ end
             return nothing
         end
         result = try
-            Targets.with(build, SCHEDULER_STEP => watch)
+            Archer.with(build, SCHEDULER_STEP => watch)
         catch e
             e
         end
@@ -706,7 +706,7 @@ end
 @testitem "property: a lost worker fails only the jobs that were on it" tags = [
     :verification,
 ] setup = [Properties, Schedules] begin
-    using Targets: open_store, read_events, NoWorkersLeft
+    using Archer: open_store, read_events, NoWorkersLeft
 
     spec_target = @composed (
         back = Data.Vectors(Data.Integers(1, 4); max_size = 3),
@@ -858,7 +858,7 @@ end
 @testitem "an interrupt in a job run in the scheduler task stops the build" tags = [
     :concurrency,
 ] begin
-    using Targets: open_store, read_meta
+    using Archer: open_store, read_meta
     interrupted() = throw(InterruptException())
     # with one slot every job runs in the scheduler task; with more, :main ones do
     alone = tar_pipeline(target(:a, interrupted), target(:b, () -> 2))
@@ -906,23 +906,23 @@ end
 end
 
 @testitem "jobs = :auto gives one slot per default thread" begin
-    using Targets: TaskExecutor, capacity
+    using Archer: TaskExecutor, capacity
     @test capacity(TaskExecutor(:auto)) == Threads.nthreads(:default)
     @test capacity(TaskExecutor(3)) == 3
     @test_throws "jobs must be a positive integer" TaskExecutor(:many)
 end
 
-@testitem "the jobs default comes from the Targets preference" begin
-    using Targets: jobs_preference
+@testitem "the jobs default comes from the Archer preference" begin
+    using Archer: jobs_preference
     @test jobs_preference() == 1
     mktempdir() do dir
         write(
             joinpath(dir, "Project.toml"),
-            "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+            "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
         )
         prefer(value) = write(
             joinpath(dir, "LocalPreferences.toml"),
-            "[Targets]\njobs = $value\n",
+            "[Archer]\njobs = $value\n",
         )
         pushfirst!(LOAD_PATH, dir)
         try
@@ -932,12 +932,12 @@ end
             @test jobs_preference() == :auto
             for bad in ("0", "\"many\"", "2.5")
                 prefer(bad)
-                @test_throws "the `jobs` preference of Targets" jobs_preference()
+                @test_throws "the `jobs` preference of Archer" jobs_preference()
             end
             # an explicit `jobs` never reads the (here invalid) preference
-            @test Targets.chosen_jobs(2) == 2
-            @test Targets.chosen_jobs(:auto) == :auto
-            @test_throws "the `jobs` preference of Targets" Targets.chosen_jobs(nothing)
+            @test Archer.chosen_jobs(2) == 2
+            @test Archer.chosen_jobs(:auto) == :auto
+            @test_throws "the `jobs` preference of Archer" Archer.chosen_jobs(nothing)
         finally
             popfirst!(LOAD_PATH)
         end
@@ -946,7 +946,7 @@ end
 
 @testitem "the package never reasons about thread ids" begin
     banned = ["thread" * "id(", "@" * "threads"]
-    dir = joinpath(pkgdir(Targets), "src")
+    dir = joinpath(pkgdir(Archer), "src")
     for file in readdir(dir; join = true)
         text = read(file, String)
         @test !any(b -> occursin(b, text), banned)

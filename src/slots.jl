@@ -103,7 +103,7 @@ end
 live(p::WorkerSlots) = !isempty(p.pids)
 
 @testitem "WorkerSlots places a job only where it fits" begin
-    using Targets: WorkerSlots, fits, acquire!, release!, lose!, live
+    using Archer: WorkerSlots, fits, acquire!, release!, lose!, live
     p = WorkerSlots([2, 3], 2)
     @test acquire!(p, "a", 1) == (; place = 2, slots = 1)
     @test acquire!(p, "b", 1) == (; place = 3, slots = 1)
@@ -131,7 +131,7 @@ end
 @testitem "property: the slot pool never overfills a worker or uses a lost one" tags = [
     :verification,
 ] setup = [Properties] begin
-    using Targets: WorkerSlots, fits, acquire!, release!, lose!, live
+    using Archer: WorkerSlots, fits, acquire!, release!, lose!, live
 
     op = @composed (
         kind = Data.SampledFrom([:acquire, :acquire, :release, :lose]),

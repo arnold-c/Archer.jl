@@ -94,7 +94,7 @@ descendants_of(p::Pipeline, name::Symbol) = [
 ]
 
 @testitem "the ready queue yields the build order one job at a time" begin
-    using Targets: ReadyQueue, drain!, selected_order
+    using Archer: ReadyQueue, drain!, selected_order
     p = tar_pipeline(
         target(:c, (a, b) -> 1),
         target(:a, () -> 1),
@@ -109,7 +109,7 @@ descendants_of(p::Pipeline, name::Symbol) = [
 end
 
 @testitem "the ready queue prefers targets on the critical path" begin
-    using Targets: ReadyQueue, drain!, critical_path
+    using Archer: ReadyQueue, drain!, critical_path
     p = tar_pipeline(
         target(:quick, () -> 1),
         target(:slow, () -> 1),

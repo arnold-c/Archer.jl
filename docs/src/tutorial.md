@@ -31,7 +31,7 @@ mkpath(joinpath(PROJECT, "src"))
 mkpath(joinpath(PROJECT, "data"))
 let docs = dirname(DOCS_PROJECT), uuids = Base.parsed_toml(DOCS_PROJECT)["deps"]
     uuids["Statistics"] = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
-    deps = ["CSV", "CairoMakie", "DataFrames", "Revise", "Statistics", "Targets"]
+    deps = ["Archer", "CSV", "CairoMakie", "DataFrames", "Revise", "Statistics"]
     write(
         joinpath(PROJECT, "Project.toml"),
         """
@@ -41,7 +41,7 @@ let docs = dirname(DOCS_PROJECT), uuids = Base.parsed_toml(DOCS_PROJECT)["deps"]
         [deps]
         """ * join(("$d = \"$(uuids[d])\"\n" for d in deps)),
     )
-    # the same package versions as the documentation, with Targets from this repository
+    # the same package versions as the documentation, with Archer from this repository
     manifest = read(joinpath(docs, "Manifest.toml"), String)
     write(
         joinpath(PROJECT, "Manifest.toml"),
@@ -101,9 +101,9 @@ end
 
 ## 1. Create a project
 
-A Targets project is an ordinary Julia project: its functions live in a package, and
+An Archer project is an ordinary Julia project: its functions live in a package, and
 `_targets.jl` at its root says which targets to build from them. Create one with Pkg (press
-`]` at the REPL), and add the packages the analysis uses, Targets, a Makie backend for
+`]` at the REPL), and add the packages the analysis uses, Archer, a Makie backend for
 plotting the pipeline and [Revise](https://timholy.github.io/Revise.jl/stable/) for editing
 code without restarting Julia:
 
@@ -111,7 +111,7 @@ code without restarting Julia:
 pkg> generate MyAnalysis
 pkg> activate MyAnalysis
 pkg> add CSV DataFrames Statistics
-pkg> add https://github.com/arnold-c/Targets.jl
+pkg> add https://github.com/arnold-c/Archer.jl
 pkg> add CairoMakie Revise
 ```
 
@@ -129,7 +129,7 @@ MyAnalysis/
 
 The analysis code is a module in `src/MyAnalysis.jl`. Keeping functions in a package,
 rather than in `_targets.jl`, means they are compiled once, can be tested and reused, and
-can define types whose values Targets can store and load again. Replace the file that
+can define types whose values Archer can store and load again. Replace the file that
 `generate` created with:
 
 ```@eval tutorial
@@ -192,12 +192,12 @@ C,4,16.3
 
 `_targets.jl` loads the code and declares the targets. Each `@target` names a result and
 the expression that computes it; the targets an expression mentions are its dependencies.
-`raw_file` is a *file target*: its value is the path, and Targets watches the file's
+`raw_file` is a *file target*: its value is the path, and Archer watches the file's
 contents, so editing the data rebuilds everything that reads it.
 
 ```@eval tutorial
 show_file("_targets.jl", raw"""
-using Targets
+using Archer
 using MyAnalysis
 
 @pipeline begin
@@ -224,7 +224,7 @@ build:
 
 ```@repl tutorial
 using Revise
-using Targets, CairoMakie, DataFrames
+using Archer, CairoMakie, DataFrames
 using MyAnalysis
 tar_make()
 ```
@@ -366,7 +366,7 @@ DataFrame(tar_errored())
 ```
 
 [`tar_traceback`](@ref) gives the stack frames of the failure, innermost first, without
-Targets' own frames. The first frame is the anonymous function in `clean_readings`, which
+Archer's own frames. The first frame is the anonymous function in `clean_readings`, which
 was called with `missing`; the frames in between are DataFrames' `filter`; and the last
 frame is the `@target` line in `_targets.jl` that called `clean_readings`:
 
@@ -374,7 +374,7 @@ frame is the `@target` line in `_targets.jl` that called `clean_readings`:
 foreach(println, tar_traceback(:cleaned))
 ```
 
-When a target fails, Targets saves the arguments it was called with. [`tar_workspace`](@ref)
+When a target fails, Archer saves the arguments it was called with. [`tar_workspace`](@ref)
 returns them as a `NamedTuple`, so you can look at exactly what the target received:
 
 ```@example tutorial

@@ -12,15 +12,15 @@
 
 Supertype of target caches. A backend `C` implements:
 
-- `Targets.cache_lookup(::C, key, action_hash)::Union{Nothing, Record}`
-- `Targets.cache_has_blob(::C, value_hash, ext)::Bool`
-- `Targets.cache_fetch_blob(::C, value_hash, ext, dest)::Bool`
-- `Targets.cache_put_blob(::C, value_hash, ext, src)`
-- `Targets.cache_put_action(::C, key, action_hash, record; now)`
-- `Targets.cache_touch(::C, key, action_hash; now)`
-- `Targets.cache_prune(::C; keep_last, protected_blobs, dry_run)`
-- `Targets.cache_info(::C)`
-- `Targets.cache_clear(::C)`
+- `Archer.cache_lookup(::C, key, action_hash)::Union{Nothing, Record}`
+- `Archer.cache_has_blob(::C, value_hash, ext)::Bool`
+- `Archer.cache_fetch_blob(::C, value_hash, ext, dest)::Bool`
+- `Archer.cache_put_blob(::C, value_hash, ext, src)`
+- `Archer.cache_put_action(::C, key, action_hash, record; now)`
+- `Archer.cache_touch(::C, key, action_hash; now)`
+- `Archer.cache_prune(::C; keep_last, protected_blobs, dry_run)`
+- `Archer.cache_info(::C)`
+- `Archer.cache_clear(::C)`
 """
 abstract type Cache end
 
@@ -42,20 +42,20 @@ LocalCache(root::AbstractString) = LocalCache(abspath(String(root)))
     cache_preference() -> Bool
 
 Whether the historical cache is enabled by default: the `cache` preference of
-Targets (e.g. in `LocalPreferences.toml`), or `false`.
+Archer (e.g. in `LocalPreferences.toml`), or `false`.
 """
 function cache_preference()
     val = Preferences.load_preference(@__MODULE__, "cache", false)
     val isa Bool && return val
     throw(ArgumentError(
-        "the `cache` preference of Targets must be a boolean, got `$(repr(val))`",
+        "the `cache` preference of Archer must be a boolean, got `$(repr(val))`",
     ))
 end
 
 """
     cache_dir_preference(store) -> String
 
-Directory of the local cache for `store`: the `cache_dir` preference of Targets
+Directory of the local cache for `store`: the `cache_dir` preference of Archer
 (relative to the project root if not absolute), or `<store>/cache` when unset.
 """
 function cache_dir_preference(store::Store)
@@ -63,7 +63,7 @@ function cache_dir_preference(store::Store)
     (path === nothing || path == "") && return joinpath(store.root, "cache")
     path isa AbstractString ||
         throw(ArgumentError(
-            "the `cache_dir` preference of Targets must be a path, got `$(repr(path))`",
+            "the `cache_dir` preference of Archer must be a path, got `$(repr(path))`",
         ))
     expanded = expanduser(String(path))::String
     isabspath(expanded) && return normpath(expanded)
@@ -74,7 +74,7 @@ end
     cache_keep_last_preference() -> Union{Nothing, Int}
 
 How many cached versions per target to keep automatically after `tar_make`:
-the `cache_keep_last` preference of Targets (a non-negative integer), or
+the `cache_keep_last` preference of Archer (a non-negative integer), or
 `nothing` (no automatic pruning).
 """
 function cache_keep_last_preference()
@@ -82,7 +82,7 @@ function cache_keep_last_preference()
     val === nothing && return nothing
     (val isa Integer && !(val isa Bool) && val >= 0) && return Int(val)
     throw(ArgumentError(
-        "the `cache_keep_last` preference of Targets must be a non-negative integer, got `$(repr(val))`",
+        "the `cache_keep_last` preference of Archer must be a non-negative integer, got `$(repr(val))`",
     ))
 end
 
@@ -913,7 +913,7 @@ end
 ## Tests
 
 @testitem "cache preferences default to opt-in and validate values" begin
-    using Targets:
+    using Archer:
         cache_preference,
         cache_dir_preference,
         cache_keep_last_preference,
@@ -932,12 +932,12 @@ end
         pref_dir = mktempdir()
         write(
             joinpath(pref_dir, "Project.toml"),
-            "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+            "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
         )
         custom_cache = joinpath(dir, "shared_cache")
         write(
             joinpath(pref_dir, "LocalPreferences.toml"),
-            "[Targets]\ncache = true\ncache_dir = $(repr(custom_cache))\ncache_keep_last = 4\n",
+            "[Archer]\ncache = true\ncache_dir = $(repr(custom_cache))\ncache_keep_last = 4\n",
         )
         pushfirst!(LOAD_PATH, pref_dir)
         try
@@ -949,21 +949,21 @@ end
 
             write(
                 joinpath(pref_dir, "LocalPreferences.toml"),
-                "[Targets]\ncache = \"yes\"\n",
+                "[Archer]\ncache = \"yes\"\n",
             )
-            @test_throws "the `cache` preference of Targets" cache_preference()
+            @test_throws "the `cache` preference of Archer" cache_preference()
 
             write(
                 joinpath(pref_dir, "LocalPreferences.toml"),
-                "[Targets]\ncache_keep_last = -1\n",
+                "[Archer]\ncache_keep_last = -1\n",
             )
-            @test_throws "the `cache_keep_last` preference of Targets" cache_keep_last_preference()
+            @test_throws "the `cache_keep_last` preference of Archer" cache_keep_last_preference()
 
             write(
                 joinpath(pref_dir, "LocalPreferences.toml"),
-                "[Targets]\ncache_keep_last = true\n",
+                "[Archer]\ncache_keep_last = true\n",
             )
-            @test_throws "the `cache_keep_last` preference of Targets" cache_keep_last_preference()
+            @test_throws "the `cache_keep_last` preference of Archer" cache_keep_last_preference()
         finally
             popfirst!(LOAD_PATH)
         end
@@ -974,7 +974,7 @@ end
     JETChecks,
 ] begin
     using Dates
-    using Targets:
+    using Archer:
         LocalCache,
         open_store,
         write_object,
@@ -1237,8 +1237,8 @@ end
 
         # Delete one branch blob of c2 from cache: reverting to c2 restores 2 branches, builds 1
         build_source(c2, dir; cache = true)
-        fits_rec_c2 = Targets.read_meta(Targets.open_store(store), :fits)
-        c2_blob = Targets.blob_path(
+        fits_rec_c2 = Archer.read_meta(Archer.open_store(store), :fits)
+        c2_blob = Archer.blob_path(
             LocalCache(joinpath(store, "cache")),
             fits_rec_c2.branch_hashes[1],
             "jld2",
@@ -1266,11 +1266,11 @@ end
         pref_dir = mktempdir()
         write(
             joinpath(pref_dir, "Project.toml"),
-            "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+            "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
         )
         write(
             joinpath(pref_dir, "LocalPreferences.toml"),
-            "[Targets]\ncache = true\ncache_keep_last = 2\n",
+            "[Archer]\ncache = true\ncache_keep_last = 2\n",
         )
         pushfirst!(LOAD_PATH, pref_dir)
         try

@@ -11,11 +11,15 @@
 
 """
     @target name = expression [format = ...] [pattern = ...] [cue = ...] [seed = ...] ...
+    @target name from = ... [check = ...]
 
 Declare a target inside [`@targets`](@ref) or [`@pipeline`](@ref). Its
 dependencies are the targets `expression` refers to, wherever they are
 declared; the options are the keyword arguments of [`target`](@ref). Elsewhere
 it is an error.
+
+The second form imports target `name` from another pipeline, as
+`target(:name; from, check)` does: `@target clean from = :prep`.
 """
 macro target(args...)
     error(
@@ -88,6 +92,13 @@ struct TargetLine
     kind::Symbol
     name::Symbol
     body::Any
+    options::Vector{Pair{Symbol, Any}}
+    line::LineNumberNode
+end
+
+"`@target name from = ...`: an import, `target(:name; from, check)`."
+struct ImportLine
+    name::Symbol
     options::Vector{Pair{Symbol, Any}}
     line::LineNumberNode
 end
@@ -179,10 +190,19 @@ const PIPELINE_OPTIONS = (:track, :seed)
 is_option(key::Symbol, allowed) = key in allowed
 is_option(_, allowed) = false
 
+const IMPORT_OPTIONS = (:from, :check)
+
 function parse_target_line(ex, line::LineNumberNode; kind::Symbol = :target)
     args = Any[a for a in ex.args[3:end] if !(a isa LineNumberNode)]
+    usage = kind === :target ?
+        "expected `@target name = expression` or `@target name from = ...`" :
+        "expected `@$kind name = expression`"
+    kind === :target &&
+        !isempty(args) &&
+        args[1] isa Symbol &&
+        return parse_import_line(args, line, usage, ex)
     (!isempty(args) && Meta.isexpr(args[1], :(=)) && args[1].args[1] isa Symbol) ||
-        error(location_prefix(line) * "expected `@$kind name = expression`, got `$(ex)`")
+        error(location_prefix(line) * "$usage, got `$(ex)`")
     name, body = args[1].args
     allowed = kind === :rep ? REP_OPTIONS : TARGET_OPTIONS
     options = Pair{Symbol, Any}[]
@@ -199,6 +219,22 @@ function parse_target_line(ex, line::LineNumberNode; kind::Symbol = :target)
         !issubset((:batches, :reps), first.(options)) &&
         error(location_prefix(line) * "`@rep $name` needs `batches = ...` and `reps = ...`")
     return TargetLine(kind, name, body, options, line)
+end
+
+function parse_import_line(args, line::LineNumberNode, usage, ex)
+    name = args[1]
+    options = Pair{Symbol, Any}[]
+    for opt in args[2:end]
+        (Meta.isexpr(opt, :(=)) && is_option(opt.args[1], IMPORT_OPTIONS)) ||
+            error(
+                location_prefix(line) *
+                    "in `@target $name`, an import takes only `from = ...` and " *
+                    "`check = ...`, got `$opt`",
+            )
+        push!(options, opt.args[1] => opt.args[2])
+    end
+    :from in first.(options) || error(location_prefix(line) * "$usage, got `$(ex)`")
+    return ImportLine(name, options, line)
 end
 
 is_macro_line(ex, name) = Meta.isexpr(ex, :macrocall) && ex.args[1] === Symbol(name)
@@ -270,6 +306,7 @@ declared_names(t::TargetLine) = t.kind === :rep ?
     [Symbol(t.name, :_batch), Symbol(t.name, :_batches), t.name] :
     [t.name]
 declared_names(q::QuartoLine) = [q.name]
+declared_names(i::ImportLine) = [i.name]
 # A @map's templates are names of the enclosing block too (each its group).
 declared_names(m::MapLine) = collect(m.body.targets)
 declared_names(_) = Symbol[]
@@ -484,10 +521,22 @@ function quarto_code(q::QuartoLine)
     return Expr(:call, GlobalRef(@__MODULE__, :PlainDeclaration), report)
 end
 
+# An import is declared as `target(:name; from, check)` would declare it.
+function import_code(i::ImportLine)
+    import_target = Expr(
+        :call,
+        GlobalRef(@__MODULE__, :target),
+        keywords(i.options),
+        QuoteNode(i.name),
+    )
+    return Expr(:call, GlobalRef(@__MODULE__, :PlainDeclaration), import_target)
+end
+
 push_code(acc, declaration) = Expr(:call, GlobalRef(Base, :push!), acc, declaration)
 
 item_code(t::TargetLine, acc, scopes, mod) = push_code(acc, target_code(t, scopes, mod))
 item_code(q::QuartoLine, acc, scopes, mod) = push_code(acc, quarto_code(q))
+item_code(i::ImportLine, acc, scopes, mod) = push_code(acc, import_code(i))
 item_code(a::AssignLine, acc, scopes, mod) = a.ex
 function item_code(m::MapLine, acc, scopes, mod)
     options = Any[Expr(:kw, k, v) for (k, v) in m.options]
@@ -658,7 +707,7 @@ function split_toplevel(mod::Module, ex)
     return Expr(:toplevel, code..., name === nothing ? value : Expr(:(=), name, value))
 end
 
-"`:pipeline` or `:targets` if `name` (as written in `mod`) is that macro of Targets, else `nothing`."
+"`:pipeline` or `:targets` if `name` (as written in `mod`) is that macro of Archer, else `nothing`."
 function block_macro(mod::Module, name)
     owner, binding = if name isa Symbol
         (mod, name)
@@ -742,7 +791,7 @@ function line_code(item, names, bindings::Expr, context)
 end
 
 @testmodule MacroFixtures begin
-    using Targets
+    using Archer
     export same_graph
 
     same_graph(p, q) = p.order == q.order &&
@@ -770,16 +819,16 @@ end
     )
     @test same_graph(p, q)
     @test p.order == [:raw, :clean, :other, :model]
-    @test Targets.get_target(p, :model).cue == :always
-    @test Targets.get_target(p, :model).deps == [:clean, :other]
-    @test Targets.get_target(p, :clean).deps == [:raw]
+    @test Archer.get_target(p, :model).cue == :always
+    @test Archer.get_target(p, :model).deps == [:clean, :other]
+    @test Archer.get_target(p, :clean).deps == [:raw]
     block = quote
         @target raw = 10
         scale = 2
         @target model = fit(raw, scale) cue = :always
     end
-    @test_call Targets.fragment_code(block, @__MODULE__, "@pipeline")
-    @test_call Targets.split_toplevel(@__MODULE__, :(p = @pipeline seed = 1 $block))
+    @test_call Archer.fragment_code(block, @__MODULE__, "@pipeline")
+    @test_call Archer.split_toplevel(@__MODULE__, :(p = @pipeline seed = 1 $block))
     @test_call tar_pipeline(
         @targets begin
             @target raw = 10
@@ -798,8 +847,8 @@ end
         @target alpha = 3
         @target model = settings.alpha + f(1; alpha = 2) + g(:alpha)
     end
-    @test Targets.get_target(p, :model).deps == [:settings]
-    @test Targets.get_target(p, :settings).deps == Symbol[]
+    @test Archer.get_target(p, :model).deps == [:settings]
+    @test Archer.get_target(p, :settings).deps == Symbol[]
 end
 
 @testitem "names an expression binds itself are not dependencies" begin
@@ -823,8 +872,8 @@ end
             data + 1
         end
     end
-    @test Targets.get_target(p, :local_names).deps == [:fits, :xs]
-    @test Targets.get_target(p, :block_local).deps == Symbol[]
+    @test Archer.get_target(p, :local_names).deps == [:fits, :xs]
+    @test Archer.get_target(p, :block_local).deps == Symbol[]
 end
 
 @testitem "macros in an expression are expanded to find its dependencies" begin
@@ -833,13 +882,13 @@ end
         @target y = @. x + 1
         @target z = @show(y)
     end
-    @test Targets.get_target(p, :y).deps == [:x]
-    @test Targets.get_target(p, :z).deps == [:y]
+    @test Archer.get_target(p, :y).deps == [:x]
+    @test Archer.get_target(p, :z).deps == [:y]
 end
 
 @testitem "a name that is neither a target nor defined is an error with its line" begin
     m = Module(:Typos)
-    Core.eval(m, :(using Targets))
+    Core.eval(m, :(using Archer))
     @test_throws "uses `cleen`, which is neither a target nor defined" Core.eval(
         m,
         :(
@@ -862,12 +911,12 @@ end
 
 @testitem "a target name declared more than once is an error with its lines" begin
     m = Module(:Duplicates)
-    Core.eval(m, :(using Targets))
+    Core.eval(m, :(using Archer))
     duplicated(ex) = try
         Core.eval(m, ex)
         ""
     catch e
-        e isa Targets.PipelineError ? e.msg : rethrow()
+        e isa Archer.PipelineError ? e.msg : rethrow()
     end
     # declared twice, whether or not another target refers to it
     for block in (
@@ -969,7 +1018,7 @@ end
         @target xs = [1, 2]
         @target total = total(xs)
     end
-    @test Targets.get_target(p, :total).deps == [:xs]
+    @test Archer.get_target(p, :total).deps == [:xs]
     @test_throws "calls `total`, which is both a target and a function" @pipeline begin
         @target xs = [1, 2]
         @target total = 3
@@ -987,7 +1036,7 @@ end
         @target model = raw * 2
     end
     p = tar_pipeline(models, inputs)
-    @test Targets.get_target(p, :model).deps == [:raw]
+    @test Archer.get_target(p, :model).deps == [:raw]
     @test p.order == [:raw, :model]
     scale(k) = @targets begin
         @target scaled = model * k
@@ -1000,8 +1049,8 @@ end
         @target summary = (scaled, plain)
     end
     @test [t.name for t in q.targets] == [:raw, :model, :scaled, :plain, :summary]
-    @test Targets.get_target(q, :scaled).deps == [:model]
-    @test Targets.get_target(q, :summary).deps == [:scaled, :plain]
+    @test Archer.get_target(q, :scaled).deps == [:model]
+    @test Archer.get_target(q, :summary).deps == [:scaled, :plain]
     mktempdir() do dir
         store = joinpath(dir, "_targets")
         tar_make(q; store, root = dir, io = devnull)
@@ -1010,7 +1059,7 @@ end
 end
 
 @testitem "variables of a block and of an enclosing function are captured and hashed" begin
-    using Targets: command_hash
+    using Archer: command_hash
     scaled(k) = @targets begin
         offset = 1
         @target x = k + offset
@@ -1021,7 +1070,7 @@ end
     @test command_hash(command(2)) == command_hash(command(2))
     @test command_hash(command(2)).hash != command_hash(command(3)).hash
     m = Module(:Shadowing)
-    Core.eval(m, :(using Targets))
+    Core.eval(m, :(using Archer))
     @test_throws "both a variable of this block and a target" Core.eval(
         m,
         :(
@@ -1035,7 +1084,7 @@ end
 
 @testitem "@target is only valid inside @targets, and blocks report bad lines" begin
     m = Module(:MacroErrors)
-    Core.eval(m, :(using Targets))
+    Core.eval(m, :(using Archer))
     @test_throws "inside @targets or @pipeline" Core.eval(m, :(@target a = 1))
     @test_throws "expected `@target name = expression`" Core.eval(
         m,
@@ -1149,7 +1198,7 @@ end
             dir,
         )
         p = Base.invokelatest(getproperty, m, :p)
-        f = Targets.get_target(p, :bad).f
+        f = Archer.get_target(p, :bad).f
         frames = try
             Base.invokelatest(f)
             Any[]
@@ -1167,7 +1216,7 @@ end
         write(report, "```{julia}\ntar_read(:n)\n```\n")
         write(summary, "`{julia} tar_read(:report)`\n")
         m = Module(:QuartoMacro)
-        Core.eval(m, :(using Targets))
+        Core.eval(m, :(using Archer))
         p = Core.eval(
             m,
             :(
@@ -1179,8 +1228,8 @@ end
                 end
             ),
         )
-        @test !Targets.get_target(p, :summary).f.quiet
-        @test Targets.get_target(p, :report).f.quiet
+        @test !Archer.get_target(p, :summary).f.quiet
+        @test Archer.get_target(p, :report).f.quiet
         q = tar_pipeline(
             target(:n, () -> 1),
             tar_quarto(:report, report; cue = :always),
@@ -1188,9 +1237,9 @@ end
             target(:size, report -> length(report)),
         )
         @test same_graph(p, q)
-        @test Targets.get_target(p, :report).cue == :always
-        @test Targets.get_target(p, :summary).deps == [:report]
-        @test Targets.get_target(p, :size).deps == [:report]
+        @test Archer.get_target(p, :report).cue == :always
+        @test Archer.get_target(p, :summary).deps == [:report]
+        @test Archer.get_target(p, :size).deps == [:report]
         @test_throws "inside @targets or @pipeline" Core.eval(m, :(@quarto r = $report))
         @test_throws "expected `@quarto name" Core.eval(
             m,
@@ -1209,6 +1258,66 @@ end
             ),
         )
     end
+end
+
+@testitem "@target name from = ... imports as target(name; from) does" setup = [
+    MacroFixtures,
+] begin
+    m = Module(:ImportMacro)
+    Core.eval(m, :(using Archer))
+    p = Core.eval(
+        m,
+        :(
+            @pipeline begin
+                @target clean from = :prep
+                @target raw from = "/data/shared/prep" check = :recorded
+                @target checked from = :prep check = :current
+                @target fit = clean + raw + checked
+            end
+        ),
+    )
+    q = tar_pipeline(
+        target(:clean; from = :prep),
+        target(:raw; from = "/data/shared/prep", check = :recorded),
+        target(:checked; from = :prep, check = :current),
+        target(:fit, (clean, raw, checked) -> clean + raw + checked),
+    )
+    @test same_graph(p, q)
+    for name in (:clean, :raw, :checked)
+        a, b = Archer.get_target(p, name), Archer.get_target(q, name)
+        @test a.f == b.f
+        @test a.format === :import
+    end
+    # options are expressions of the block, like any target's
+    r = Core.eval(
+        m,
+        :(
+            @pipeline begin
+                source = :prep
+                @target clean from = source
+            end
+        ),
+    )
+    @test Archer.get_target(r, :clean).f == Archer.get_target(q, :clean).f
+    bad(line) = Core.eval(
+        m,
+        Expr(:macrocall, Symbol("@pipeline"), nothing, Expr(:block, line)),
+    )
+    @test_throws "or `@target name from = ...`" bad(:(@target clean))
+    @test_throws "or `@target name from = ...`" bad(:(@target clean check = :current))
+    @test_throws "an import takes only `from = ...` and `check = ...`" bad(
+        :(@target clean from = :prep format = :jls),
+    )
+    @test_throws "check must be one of" bad(:(@target clean from = :prep check = :never))
+    @test_throws "both a variable of this block and a target" Core.eval(
+        m,
+        :(
+            @pipeline begin
+                clean = 1
+                @target clean from = :prep
+            end
+        ),
+    )
 end
 
 @testitem "@map matches tar_map: names, dependencies, order and groups" setup = [
@@ -1233,7 +1342,7 @@ end
     end
     @test same_graph(p, q)
     @test p.groups == q.groups
-    @test Targets.get_target(p, :fit_b).pattern == :grid_b
+    @test Archer.get_target(p, :fit_b).pattern == :grid_b
     mktempdir() do dir
         store = joinpath(dir, "_targets")
         tar_make(p; store, root = dir, io = devnull)
@@ -1258,7 +1367,7 @@ end
     end
     names = [t.name for t in p.targets]
     @test :real_chain_1_seir in names && :synthetic_fit_staged in names
-    get(n) = Targets.get_target(p, n)
+    get(n) = Archer.get_target(p, n)
     @test get(:real_tuning_seir).deps == [:real_data_seir]
     @test get(:real_chain_1_seir).deps == [:real_tuning_seir, :mcmc]
     @test get(:real_fit_seir).deps == [:real_chain_1_seir, :real_chain_2_seir]
@@ -1291,9 +1400,9 @@ end
             target(:doubled, data -> 2data)
         end
     end
-    @test Targets.get_target(p, :chain_1_a).deps == [:data_a]
-    @test Targets.get_target(p, :doubled_b).deps == [:data_b]
-    @test Targets.get_target(p, :fit_b).deps == [:chain_1_b, :chain_2_b]
+    @test Archer.get_target(p, :chain_1_a).deps == [:data_a]
+    @test Archer.get_target(p, :doubled_b).deps == [:data_b]
+    @test Archer.get_target(p, :fit_b).deps == [:chain_1_b, :chain_2_b]
     mktempdir() do dir
         store = joinpath(dir, "_targets")
         tar_make(p; store, root = dir, io = devnull)
@@ -1325,7 +1434,7 @@ end
 
 @testitem "@map reports bad usage" begin
     m = Module(:MapErrors)
-    Core.eval(m, :(using Targets))
+    Core.eval(m, :(using Archer))
     @test_throws "inside @targets or @pipeline" Core.eval(
         m,
         :(
@@ -1402,7 +1511,7 @@ end
         ),
     )
     @test same_graph(p, q)
-    @test Targets.get_target(p, :sim_batches_b).deps == [:sim_batch_b, :scale]
+    @test Archer.get_target(p, :sim_batches_b).deps == [:sim_batch_b, :scale]
     mktempdir() do dir
         function value_of(pipeline, name)
             store = joinpath(dir, string(objectid(pipeline)))
@@ -1415,7 +1524,7 @@ end
         @test value_of(p, :sim_b) == fill(110, 4)
     end
     m = Module(:RepErrors)
-    Core.eval(m, :(using Targets))
+    Core.eval(m, :(using Archer))
     @test_throws "needs `batches = ...` and `reps = ...`" Core.eval(
         m,
         :(
@@ -1438,7 +1547,7 @@ end
         @target real_fits = real_fit
         @target one = synthetic_fit_staged
     end
-    get(n) = Targets.get_target(p, n)
+    get(n) = Archer.get_target(p, n)
     @test get(:campaign_seir).deps == [:real_fit_seir]
     @test get(:real_fits).deps == [:real_fit_seir, :real_fit_staged]
     @test get(:one).deps == [:synthetic_fit_staged]
@@ -1451,7 +1560,7 @@ end
 end
 
 @testitem "a loaded script runs top-level blocks a line at a time, with the same targets" begin
-    using Targets:
+    using Archer:
         split_toplevel,
         load_pipeline,
         command_hash,
@@ -1488,8 +1597,8 @@ end
         path = joinpath(dir, "_targets.jl")
         write(path, script)
         # the same module name as `load_pipeline`'s, which code hashes record
-        m = Module(:TargetsScript)
-        Core.eval(m, :(using Targets))
+        m = Module(:ArcherScript)
+        Core.eval(m, :(using Archer))
         plain = Base.include(m, path)
         split = load_pipeline(path)
         summary(p) = (
@@ -1504,7 +1613,7 @@ end
         @test !Meta.isexpr(split_toplevel(m, statements[3]), :toplevel) # a function
         @test Meta.isexpr(split_toplevel(m, statements[4]), :toplevel)  # @targets
         @test Meta.isexpr(split_toplevel(m, statements[5]), :toplevel)  # @pipeline
-        qualified = Meta.parse("Targets.@pipeline begin\n@target a = 1\nend")
+        qualified = Meta.parse("Archer.@pipeline begin\n@target a = 1\nend")
         @test Meta.isexpr(split_toplevel(m, qualified), :toplevel)
     end
 end
@@ -1512,7 +1621,7 @@ end
 @testitem "property: a block run a line at a time declares what the macro does" setup = [
     Properties,
 ] begin
-    using Targets:
+    using Archer:
         split_toplevel,
         load_pipeline,
         command_hash,
@@ -1593,22 +1702,22 @@ end
         path = joinpath(dir, "_targets.jl")
         write(path, script)
         # the same module name as `load_pipeline`'s, which code hashes record
-        m = Module(:TargetsScript)
-        Core.eval(m, :(using Targets))
+        m = Module(:ArcherScript)
+        Core.eval(m, :(using Archer))
         whole = Base.include(m, path)
         split = load_pipeline(path)
         statement = last(filter(x -> !(x isa LineNumberNode), Meta.parseall(script).args))
         Meta.isexpr(split_toplevel(m, statement), :toplevel) == !reassigned || return false
         describe(split, dir) == describe(whole, dir) || return false
-        return all(n -> Set(Targets.get_target(split, n).deps) == Set(deps[n]), keys(deps))
+        return all(n -> Set(Archer.get_target(split, n).deps) == Set(deps[n]), keys(deps))
     end
     @test check_result(report).holds
 end
 
 @testitem "blocks whose variables a line at a time would change are not split" begin
-    using Targets: split_toplevel, load_pipeline
+    using Archer: split_toplevel, load_pipeline
     m = Module()
-    Core.eval(m, :(using Targets))
+    Core.eval(m, :(using Archer))
     unsplit(code) = !Meta.isexpr(split_toplevel(m, Meta.parse(code)), :toplevel)
     reassigned = """
     @pipeline begin

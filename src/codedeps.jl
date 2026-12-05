@@ -540,7 +540,7 @@ function check_stale_session(files)
 end
 
 @testmodule CodeFixtures begin
-    using Targets
+    using Archer
     export reach, project_files
 
     "`code_hash` of target `:t` defined by `code`, treating `dir` as the project."
@@ -548,11 +548,11 @@ end
         path = joinpath(dir, "src.jl")
         write(path, code)
         m = Module(:Fixture)
-        Core.eval(m, :(using Targets))
+        Core.eval(m, :(using Archer))
         Base.include(m, path)
         t = Base.invokelatest(getproperty, m, target)
-        d = Targets.Discovery(Targets.user_roots(dir, track))
-        return Targets.code_hash(d, t), d
+        d = Archer.Discovery(Archer.user_roots(dir, track))
+        return Archer.code_hash(d, t), d
     end
 
     project_files(d) = d.files
@@ -576,7 +576,7 @@ end
     @test reach(code(; h2 = "x + 2"))[1] != base                  # two calls deep
     @test reach(code(; extra = "unused(x) = x + 100"))[1] == base # unreachable function
     _, d = reach(code())
-    @test_call Targets.code_hash(d, target(:a, () -> 1))
+    @test_call Archer.code_hash(d, target(:a, () -> 1))
 end
 
 @testitem "code_hash includes every method of a used function" setup = [CodeFixtures] begin
@@ -759,10 +759,10 @@ end
     dir = mktempdir()
     write(joinpath(dir, "src.jl"), code())
     m = Module(:Fixture)
-    Core.eval(m, :(using Targets))
+    Core.eval(m, :(using Archer))
     Base.include(m, joinpath(dir, "src.jl"))
     t = Base.invokelatest(getproperty, m, :t)
-    hash_now() = Targets.code_hash(Targets.Discovery(Targets.user_roots(dir, [])), t)
+    hash_now() = Archer.code_hash(Archer.Discovery(Archer.user_roots(dir, [])), t)
     empty = hash_now()
     Base.invokelatest(t.f)
     @test hash_now() == empty == base
@@ -800,18 +800,18 @@ end
 @testitem "the stale-session check notices files edited after they were loaded" setup = [
     CodeFixtures,
 ] begin
-    using Targets: stale_files, check_stale_session
+    using Archer: stale_files, check_stale_session
     mktempdir() do dir
         path = joinpath(dir, "src.jl")
         write(path, "h(x) = 1\n")
         Base.include(Module(:Fixture), path)
         @test isempty(stale_files([path]))
         write(path, "h(x) = 2\n")
-        Targets.with_revise_assumed(false) do
+        Archer.with_revise_assumed(false) do
             @test stale_files([path]) == [path]
             @test_throws "Revise" check_stale_session([path])
         end
-        Targets.with_revise_assumed(true) do
+        Archer.with_revise_assumed(true) do
             @test isempty(stale_files([path])) # Revise keeps loaded code current
         end
         Base.include(Module(:Again), path) # reloading clears it
@@ -821,7 +821,7 @@ end
 end
 
 @testitem "source and code hashes are identical across processes" begin
-    using Targets: Discovery, user_roots, code_hash, command_hash
+    using Archer: Discovery, user_roots, code_hash, command_hash
     mktempdir() do dir
         path = joinpath(dir, "src.jl")
         write(
@@ -836,13 +836,13 @@ end
         """,
         )
         probe = """
-        using Targets
+        using Archer
         m = Module(:Fixture)
-        Core.eval(m, :(using Targets))
+        Core.eval(m, :(using Archer))
         Base.include(m, $(repr(path)))
         t = Base.invokelatest(getproperty, m, :t)
-        d = Targets.Discovery(Targets.user_roots($(repr(dir)), []))
-        print(Targets.command_hash(t).hash, " ", Targets.code_hash(d, t))
+        d = Archer.Discovery(Archer.user_roots($(repr(dir)), []))
+        print(Archer.command_hash(t).hash, " ", Archer.code_hash(d, t))
         """
         project = dirname(Base.active_project())
         there = read(
@@ -850,7 +850,7 @@ end
             String,
         )
         m = Module(:Fixture)
-        Core.eval(m, :(using Targets))
+        Core.eval(m, :(using Archer))
         Base.include(m, path)
         t = Base.invokelatest(getproperty, m, :t)
         d = Discovery(user_roots(dir, []))
@@ -877,7 +877,7 @@ end
 end
 
 @testitem "methods from an earlier load of a pipeline script are not user code" begin
-    using Targets: Discovery, user_roots, code_hash, load_pipeline
+    using Archer: Discovery, user_roots, code_hash, load_pipeline
     mktempdir() do dir
         script = joinpath(dir, "_targets.jl")
         # Each load defines a new `Box`, so `length` gains a method per load.

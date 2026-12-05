@@ -363,7 +363,7 @@ function fuzzy_pick(
 end
 
 @testitem "fuzzy_match matches subsequences, preferring word starts and runs" begin
-    using Targets: fuzzy_match, fuzzy_filter
+    using Archer: fuzzy_match, fuzzy_filter
     @test fuzzy_match("fm", "fit_model") == (8 - 3, [1, 5])
     @test fuzzy_match("FM", "fit_model") == fuzzy_match("fm", "fit_model")
     @test fuzzy_match("mf", "fit_model") === nothing
@@ -384,7 +384,7 @@ end
 end
 
 @testitem "read_key decodes terminal keys" begin
-    using Targets: read_key
+    using Archer: read_key
     io = IOBuffer("aé\r\t\e[A\e[B\eOA\e[Z\e[5~\e[6~\e[3~\x7f\x15\x01\x03\x10\x0e\ex\e")
     keys = Any[]
     while !eof(io)
@@ -416,7 +416,7 @@ end
 end
 
 @testitem "fuzzy_pick picks by typing" begin
-    using Targets: fuzzy_pick
+    using Archer: fuzzy_pick
     items = ["fit_model", "fit_data", "plot_model", "summary"]
     pick(keys; multiple = true) = fuzzy_pick(
         items;
@@ -441,7 +441,7 @@ end
 end
 
 @testitem "the finder shows the query, counts and matches" begin
-    using Targets: Finder, handle_key!, render
+    using Archer: Finder, handle_key!, render
     f = Finder(
         ["fit_model", "fit_data", "plot_model", "summary"];
         multiple = true,

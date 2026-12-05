@@ -7,13 +7,13 @@
 # Include one of those (it includes this file), not this file on its own. See
 # README.md in this directory for what to try.
 
-# Use the repository's Targets when no environment provides one (e.g. a fresh `julia`).
+# Use the repository's Archer when no environment provides one (e.g. a fresh `julia`).
 using Pkg
-if Base.identify_package("Targets") === nothing
+if Base.identify_package("Archer") === nothing
     Pkg.activate(; temp = true, io = devnull)
     Pkg.develop(; path = dirname(@__DIR__), io = devnull)
 end
-using Targets
+using Archer
 using Logging: Logging, ConsoleLogger, with_logger
 
 ## Styles
@@ -81,11 +81,11 @@ function makie_line(makie)
     return "using $makie\n"
 end
 
-"Write `dir`'s `_targets.jl`: load Targets, `makie` and the `helpers` file, then `pipeline`."
+"Write `dir`'s `_targets.jl`: load Archer, `makie` and the `helpers` file, then `pipeline`."
 write_script(dir, makie, helpers, pipeline) = write(
     demo_script(dir),
     """
-    using Targets
+    using Archer
     $(makie_line(makie))Base.include(@__MODULE__, joinpath(@__DIR__, "$helpers"))
 
     $pipeline""",
@@ -158,7 +158,7 @@ end
     demo_setup(dir = demo_dir(); style = DEMO_STYLE, makie = nothing)
 
 Write the core demo project and give it its own environment with this
-repository's Targets developed into it, plus CairoMakie, GLMakie and WGLMakie,
+repository's Archer developed into it, plus CairoMakie, GLMakie and WGLMakie,
 ready to `activate` and `tar_make()`. `style` and `makie` are passed to
 [`write_demo`](@ref).
 """
@@ -171,7 +171,7 @@ function demo_setup(
     setup_environment(dir, [string.(MAKIE_BACKENDS)...])
     println("Demo project ($(style_name(style))) ready in ", dir)
     println("  cd(\"", relpath(dir), "\"); then start julia with --project=. and run:")
-    println("  using Targets")
+    println("  using Archer")
     println("  tar_make()")
     println("  include(\"", relpath(style_script(style), dir), "\")  # to edit it")
     print_plotting_help()
@@ -181,14 +181,14 @@ end
 """
     setup_environment(dir, packages)
 
-Give `dir` its own environment with this repository's Targets developed into it,
+Give `dir` its own environment with this repository's Archer developed into it,
 plus `packages`.
 """
 function setup_environment(dir::AbstractString, packages)
     previous = Base.active_project()
     try
         Pkg.activate(dir; io = devnull)
-        # Always (re)resolve: the Manifest records Targets' dependencies and
+        # Always (re)resolve: the Manifest records Archer's dependencies and
         # extensions, which go stale whenever the package's Project.toml changes.
         isfile(joinpath(dir, "Manifest.toml")) ?
             Pkg.resolve() :
@@ -220,7 +220,7 @@ demo_outdated(dir = demo_dir(); kwargs...) = tar_outdated(;
 )
 
 "The demo's `Pipeline`, e.g. for `tar_dot`."
-demo_pipeline(dir = demo_dir()) = Targets.load_pipeline(demo_script(dir))
+demo_pipeline(dir = demo_dir()) = Archer.load_pipeline(demo_script(dir))
 
 "Remove the demo project and its store."
 reset_demo(dir = demo_dir()) = rm(dir; recursive = true, force = true)
@@ -381,7 +381,7 @@ end
     features_setup(dir = features_dir(); style = DEMO_STYLE, makie = nothing)
 
 Write the v0.2 feature project, with the marker files that make two targets
-fail, and give it its own environment (Targets, CairoMakie, GLMakie, WGLMakie
+fail, and give it its own environment (Archer, CairoMakie, GLMakie, WGLMakie
 and Distributed), ready to `activate` and `tar_make(; jobs = 4)`. `style` and
 `makie` are passed to [`write_features`](@ref).
 """
@@ -396,7 +396,7 @@ function features_setup(
     setup_environment(dir, [string.(MAKIE_BACKENDS)..., "Distributed"])
     println("Feature project ($(style_name(style))) ready in ", dir)
     println("  cd(\"", relpath(dir), "\"); then start julia with --project=. -t 4 and run:")
-    println("  using Targets")
+    println("  using Archer")
     println("  tar_make(; jobs = 4)")
     println("  include(\"", relpath(style_script(style), dir), "\")  # to edit it")
     print_plotting_help()
@@ -487,7 +487,7 @@ function features_walkthrough(
     ok("tar_errored lists the failures", "maybe" in [r.name for r in tar_errored(; store)])
     ok("a workspace was saved", tar_workspace(:maybe; store) == NamedTuple())
     rerun = try
-        tar_rerun(Targets.load_pipeline(demo_script(dir)), :maybe; store, root = dir)
+        tar_rerun(Archer.load_pipeline(demo_script(dir)), :maybe; store, root = dir)
     catch e
         sprint(showerror, e)
     end
@@ -496,7 +496,7 @@ function features_walkthrough(
         "the traceback starts in user code",
         any(f -> occursin("maybe_value", f), tar_traceback(:maybe; store)),
     )
-    noisy = Targets.read_meta(Targets.open_store(store), :noisy)
+    noisy = Archer.read_meta(Archer.open_store(store), :noisy)
     ok("warnings are recorded", noisy.warnings == ["only 3 values"])
 
     # 3. fixing the inputs rebuilds the failed parts only
@@ -652,7 +652,7 @@ function write_pipelines(
         """,
         "pipelines/prep/_targets.jl" =>
             """
-        using Targets
+        using Archer
         include_pipeline()   # every .jl file of pipelines/prep/: here, cleaning.jl
 
         $(prep_targets(style))""",
@@ -663,7 +663,7 @@ function write_pipelines(
         """,
         "pipelines/analysis/_targets.jl" =>
             """
-        using Targets
+        using Archer
         include_pipeline()   # models.jl
 
         $(analysis_targets(style))""",
@@ -671,7 +671,7 @@ function write_pipelines(
             """
         # Run with `include("scripts/figures.jl")`. It reads the `analysis` pipeline
         # whatever the session's current pipeline is, and leaves that unchanged.
-        using Targets
+        using Archer
         tar_use_locally!(:analysis)
 
         @tar_load report                              # from _targets/analysis/
@@ -701,7 +701,7 @@ function pipelines_setup(
     setup_environment(dir, String[])
     println("Pipelines project ($(style_name(style))) ready in ", dir)
     println("  cd(\"", relpath(dir), "\"); then start julia with --project=. and run:")
-    println("  using Targets")
+    println("  using Archer")
     println("  tar_pipelines()                 # [:analysis, :prep]")
     println("  tar_make(pipeline = :prep)")
     println("  tar_use_globally!(:analysis)")
@@ -713,7 +713,7 @@ end
 function in_project(f, dir)
     file = joinpath(dir, "Project.toml")
     isfile(file) ||
-        write(file, "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n")
+        write(file, "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n")
     previous = Base.active_project()
     Base.set_active_project(file)
     try
@@ -802,7 +802,7 @@ function pipelines_walkthrough(dir = mktempdir(); style::DemoStyle = DEMO_STYLE)
             got(name) = Base.invokelatest(getfield, m, name)
             ok("the script read analysis", got(:report) == "n = 3, mean = 2.33")
             ok("and prep's clean values", got(:clean_values) == [1.0, 2.0, 4.0])
-            ok("the session is back on prep", Targets.current_pipeline() === :prep)
+            ok("the session is back on prep", Archer.current_pipeline() === :prep)
 
             # 4. new data in prep: analysis follows once prep is rebuilt
             write_pipelines(dir; style, data = "1.0 2.0 NaN 4.0 8.0")

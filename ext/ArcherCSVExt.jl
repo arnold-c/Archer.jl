@@ -1,13 +1,13 @@
-module TargetsCSVExt
+module ArcherCSVExt
 
 # Loaded once CSV is: makes `format = :csv` (and `CSVFormat(...)`) available.
 
 using CSV: CSV
-using Targets: Targets, CSVFormat
+using Archer: Archer, CSVFormat
 
-Targets.storage_format(::Val{:csv}) = CSVFormat()
+Archer.storage_format(::Val{:csv}) = CSVFormat()
 
-Targets.write_value(f::CSVFormat, path::AbstractString, value) = CSV.write(
+Archer.write_value(f::CSVFormat, path::AbstractString, value) = CSV.write(
     path,
     value;
     delim = f.delim,
@@ -18,7 +18,7 @@ Targets.write_value(f::CSVFormat, path::AbstractString, value) = CSV.write(
 # `missing` is written as an empty line, which CSV.jl would otherwise skip.
 # Large files are read into memory rather than memory-mapped: Windows cannot
 # remove or replace a mapped file, so a read object would block its own rebuild.
-Targets.read_value(f::CSVFormat, path::AbstractString) = CSV.File(
+Archer.read_value(f::CSVFormat, path::AbstractString) = CSV.File(
     path;
     delim = f.delim,
     ignoreemptyrows = false,

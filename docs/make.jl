@@ -1,16 +1,16 @@
-using Targets
+using Archer
 using Documenter
 using DocumenterVitepress
 
 makedocs(;
-    modules = [Targets],
+    modules = [Archer],
     authors = "Callum Arnold",
-    sitename = "Targets.jl",
+    sitename = "Archer.jl",
     format = DocumenterVitepress.MarkdownVitepress(
-        repo = "github.com/arnold-c/Targets.jl",
+        repo = "github.com/arnold-c/Archer.jl",
         devbranch = "main",
         devurl = "dev",
-        # the site is served from the root of its own domain, not under /Targets.jl/
+        # the site is served from the root of its own domain, not under /Archer.jl/
         deploy_url = "https://targets.callumarnold.com",
     ),
     # internal docstrings (most of the package) are for developers, not the site
@@ -36,7 +36,7 @@ makedocs(;
 )
 
 DocumenterVitepress.deploydocs(;
-    repo = "github.com/arnold-c/Targets.jl",
+    repo = "github.com/arnold-c/Archer.jl",
     target = joinpath(@__DIR__, "build"),
     branch = "docs-page",
     devbranch = "main",

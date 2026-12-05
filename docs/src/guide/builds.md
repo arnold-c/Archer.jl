@@ -90,7 +90,7 @@ that the default for a project, set the `on_error` preference in its
 `LocalPreferences.toml` (an explicit `keep_going` still wins):
 
 ```toml
-[Targets]
+[Archer]
 on_error = "continue"   # or "stop" (the default)
 ```
 

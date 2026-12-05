@@ -218,7 +218,7 @@ function persist_value(job::Job, value)
         has_branch_elements(value) ||
             error(
                 "target `$(t.name)` is the pattern of `$(job.pattern_use)`, so it must return a vector, " *
-                    "not a `$(typeof(value))` (or define `Targets.branch_elements` for it)",
+                    "not a `$(typeof(value))` (or define `Archer.branch_elements` for it)",
             )
         stored = (;
             stored...,
@@ -277,7 +277,7 @@ end
 end
 
 @testitem "execute returns failures instead of throwing" begin
-    using Targets: Job, execute, failed, open_store, CommandHash
+    using Archer: Job, execute, failed, open_store, CommandHash
     mktempdir() do dir
         s = open_store(joinpath(dir, "_targets"))
         job(f, args; load_error = nothing) = Job(

@@ -150,17 +150,17 @@ function write_canonical(io::IO, x::T) where {T}
 end
 
 @testitem "types are encoded independently of what Main has loaded" begin
-    using Targets: type_string
-    @test type_string(Targets.Cross) == "Targets.Cross" # even after `using Targets`
+    using Archer: type_string
+    @test type_string(Archer.Cross) == "Archer.Cross" # even after `using Archer`
     @test type_string(Int) == "Int64"
-    @test type_string(Vector{Union{Symbol, Targets.Pattern}}) ==
-        "Vector{Union{Symbol, Targets.Pattern}}"
+    @test type_string(Vector{Union{Symbol, Archer.Pattern}}) ==
+        "Vector{Union{Archer.Pattern, Symbol}}"
 end
 
 @testitem "canonical hash distinguishes values and ignores ordering of unordered collections" setup = [
     JETChecks,
 ] begin
-    using Targets: canonical_hash
+    using Archer: canonical_hash
     @test canonical_hash(1) != canonical_hash(1.0)
     @test canonical_hash(1) != canonical_hash(Int32(1))
     @test canonical_hash("a") != canonical_hash(:a)
@@ -193,7 +193,7 @@ end
 @testitem "property: canonical hash identifies values up to the order of unordered collections" setup = [
     Properties,
 ] begin
-    using Targets: canonical_hash
+    using Archer: canonical_hash
     values = plain_values()
 
     "Whether `x` and `y` have the same types and values throughout, in any order inside dicts and sets."
@@ -274,7 +274,7 @@ end
 end
 
 @testitem "canonical hash of expressions ignores line numbers and formatting" begin
-    using Targets: canonical_hash
+    using Archer: canonical_hash
     a = Meta.parse("function f(x)\n    # comment\n    x + 1\nend")
     b = Meta.parse("function f(x) x+1 end")
     c = Meta.parse("function f(x)\n    x + 2\nend")
@@ -285,7 +285,7 @@ end
 end
 
 @testitem "canonical hash is stable: golden values" begin
-    using Targets: canonical_hash
+    using Archer: canonical_hash
     # If these change, hashes persisted by older versions or other Julia
     # versions would no longer match and users would see spurious rebuilds.
     @test canonical_hash(Meta.parse("function f(x)\n x + 1\nend")) ==
@@ -295,10 +295,10 @@ end
 end
 
 @testitem "canonical hash is identical across processes" begin
-    using Targets: canonical_hash
+    using Archer: canonical_hash
     expr = "canonical_hash((x = [1, 2, 3], y = Dict(:a => 'b'), z = :(f(g(1)))))"
     here = canonical_hash((x = [1, 2, 3], y = Dict(:a => 'b'), z = :(f(g(1)))))
     project = dirname(Base.active_project())
-    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$project -e "using Targets; print($(string("Targets.", expr)))"`
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$project -e "using Archer; print($(string("Archer.", expr)))"`
     @test read(cmd, String) == here
 end

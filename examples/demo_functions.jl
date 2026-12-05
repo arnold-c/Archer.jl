@@ -14,7 +14,7 @@
 # Then, in `examples/.demo-functions/`:
 #
 #   julia --project=.
-#   julia> using Targets, CairoMakie  # or GLMakie, or WGLMakie
+#   julia> using Archer, CairoMakie  # or GLMakie, or WGLMakie
 #   julia> tar_make()
 #   julia> include("../demo_functions.jl")
 #   julia> write_demo(; scale = 4)    # regenerate the project with one edit

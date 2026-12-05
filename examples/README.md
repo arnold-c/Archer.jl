@@ -1,6 +1,6 @@
 # Examples
 
-Three small projects for trying Targets by hand, a scripted walkthrough of each,
+Three small projects for trying Archer by hand, a scripted walkthrough of each,
 and a check that hashes survive a Julia upgrade. Each project's pipeline is
 written two ways, which give the same targets, dependencies and values:
 
@@ -77,7 +77,7 @@ julia --project=. -e 'include("examples/demo_<style>.jl"); demo_setup()'
 ```
 
 This writes `examples/.demo-<style>/` and gives it an environment with this
-repository's Targets and three Makie backends: CairoMakie (static figures),
+repository's Archer and three Makie backends: CairoMakie (static figures),
 GLMakie (an interactive window) and WGLMakie (an interactive browser tab).
 The project contains:
 
@@ -96,7 +96,7 @@ The project contains:
 ```
 cd examples/.demo-<style>
 julia --project=.
-julia> using Targets, CairoMakie   # or GLMakie, or WGLMakie
+julia> using Archer, CairoMakie   # or GLMakie, or WGLMakie
 julia> tar_make()          # builds all 11 targets
 julia> tar_make()          # "up to date" for everything
 julia> tar_read(:report)   # (n = 3, total = 33.6)
@@ -168,7 +168,7 @@ It ends with `All steps behaved.`
 julia --project=. -e 'include("examples/demo_<style>.jl"); features_setup()'
 ```
 
-This writes `examples/.features-<style>/` with an environment (Targets,
+This writes `examples/.features-<style>/` with an environment (Archer,
 CairoMakie, GLMakie, WGLMakie, Distributed), a pipeline in `_targets.jl` and helpers in
 `features.jl`. It also creates two **marker files**, so that the first build
 shows the error handling:
@@ -203,7 +203,7 @@ Start Julia with threads, so that concurrent targets really run in parallel.
 ```
 cd examples/.features-<style>
 julia --project=. -t 4
-julia> using Targets, GLMakie   # or CairoMakie, or WGLMakie
+julia> using Archer, GLMakie   # or CairoMakie, or WGLMakie
 julia> tar_make(; jobs = 4)
 ```
 
@@ -227,7 +227,7 @@ Look around:
 | `tar_read(:combos)` | `[0.0, 0.0, 10.0, 20.0, 20.0, 40.0]` |
 | `tar_read(:sims)` | 10 random numbers |
 | `tar_errored()` | rows for `fragile_fits`, its failed branch, and `maybe` |
-| `tar_traceback(:maybe)` | the frames of `error`, `maybe_value` (features.jl) and the target's function or expression (_targets.jl), with no Targets internals |
+| `tar_traceback(:maybe)` | the frames of `error`, `maybe_value` (features.jl) and the target's function or expression (_targets.jl), with no Archer internals |
 | `tar_workspace(:maybe)` | `NamedTuple()`: the saved arguments (`maybe` has none) |
 | `tar_rerun(:maybe)` | throws `no value today` again, in your session, with the same seed |
 | `tar_meta()` | the `noisy` row has `warnings = ["only 3 values"]` |
@@ -316,7 +316,7 @@ server. Their tests in `src/urls.jl` use a local one.
 julia --project=. -e 'include("examples/demo_<style>.jl"); pipelines_setup()'
 ```
 
-This writes `examples/.pipelines-<style>/` with an environment (Targets):
+This writes `examples/.pipelines-<style>/` with an environment (Archer):
 
 ```
 data/raw.csv                     # 1.0 2.0 NaN 4.0
@@ -338,7 +338,7 @@ changes there.
 ```
 cd examples/.pipelines-<style>
 julia --project=.
-julia> using Targets
+julia> using Archer
 julia> tar_pipelines()                    # [:analysis, :prep]
 julia> tar_make(pipeline = :analysis)     # error: prep has no `clean`; build it there first
 julia> tar_make(pipeline = :prep)         # raw_file, raw, clean, into _targets/prep/

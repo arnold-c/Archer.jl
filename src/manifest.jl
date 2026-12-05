@@ -70,7 +70,7 @@ function record_manifest!(store::Store, root::AbstractString)
 end
 
 @testitem "manifest changes are described package by package" begin
-    using Targets: describe_changes
+    using Archer: describe_changes
     old = Dict("A" => "1.0.0", "B" => "2.0.0", "C" => "3.0.0")
     new = Dict("A" => "1.1.0", "B" => "2.0.0", "D" => "0.1.0")
     @test describe_changes(old, new) ==
@@ -79,7 +79,7 @@ end
 end
 
 @testitem "manifest_packages reads both manifest formats" begin
-    using Targets: manifest_packages
+    using Archer: manifest_packages
     mktempdir() do dir
         v2 = joinpath(dir, "v2.toml")
         write(

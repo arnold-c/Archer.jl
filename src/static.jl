@@ -112,7 +112,7 @@ function branch_name(name::Symbol, suffix::AbstractString)
 end
 
 @testitem "tar_map suffixes: keys, simple values, positions or given names" begin
-    using Targets
+    using Archer
     names_for(values; kw...) = [
         t.name
         for t in tar_map(v -> target(:x, () -> v), values; kw...).x
@@ -131,7 +131,7 @@ end
 end
 
 @testitem "tar_map renames dependencies within a branch only" setup = [JETChecks] begin
-    using Targets
+    using Archer
     template(k) = (
         target(:grid, () -> [1, 2]),
         target(:fit, (raw, grid) -> (k, raw, grid); pattern = :grid),
@@ -153,7 +153,7 @@ end
 end
 
 @testitem "tar_map errors name the problem and suggest `names`" begin
-    using Targets
+    using Archer
     make(values; kw...) = tar_map(v -> target(:x, () -> v), values; kw...)
     @test_throws "used more than once" make([1, 1])
     @test_throws "not a valid target name" make(["a b"])

@@ -10,17 +10,17 @@
 
 Supertype of storage formats. A format `F` defines
 
-- `Targets.format_name(::F)::Symbol`, the name recorded in metadata,
-- `Targets.extension(::F)::String`, the object file extension (without the dot),
-- `Targets.write_value(::F, path, value)` and
-- `Targets.read_value(::F, path)`,
+- `Archer.format_name(::F)::Symbol`, the name recorded in metadata,
+- `Archer.extension(::F)::String`, the object file extension (without the dot),
+- `Archer.write_value(::F, path, value)` and
+- `Archer.read_value(::F, path)`,
 
-and, to be selectable by name, `Targets.storage_format(::Val{name}) = F()`. A
+and, to be selectable by name, `Archer.storage_format(::Val{name}) = F()`. A
 format with options that reading needs also defines
 
-- `Targets.format_options(::F)::Dict{String, Any}`, the options that differ from
+- `Archer.format_options(::F)::Dict{String, Any}`, the options that differ from
   the defaults, as TOML values, recorded in metadata, and
-- `Targets.with_options(::F, options)`, the format with recorded `options`.
+- `Archer.with_options(::F, options)`, the format with recorded `options`.
 """
 abstract type StorageFormat end
 
@@ -140,7 +140,7 @@ with_options(::CSVFormat, options) = haskey(options, "delim") ?
     CSVFormat(; delim = only(options["delim"])) :
     CSVFormat()
 
-# Packages that provide the formats Targets knows about but does not load itself.
+# Packages that provide the formats Archer knows about but does not load itself.
 const FORMAT_PACKAGES = Dict(:arrow => "Arrow", :parquet => "Parquet2", :csv => "CSV")
 
 has_storage_format(name::Symbol) = hasmethod(storage_format, Tuple{Val{name}})
@@ -211,12 +211,12 @@ recorded_format(record) = with_options(
 )
 
 @testitem "formats resolve by name, with helpful errors" begin
-    using Targets: resolve_format, JLD2Format, available_formats, ParquetFormat
+    using Archer: resolve_format, JLD2Format, available_formats, ParquetFormat
     @test resolve_format(:jld2) === JLD2Format()
     @test resolve_format(JLD2Format()) === JLD2Format()
     @test :jld2 in available_formats()
     @test_throws "available formats" resolve_format(:nope)
-    if Base.get_extension(Targets, :TargetsParquet2Ext) === nothing
+    if Base.get_extension(Archer, :ArcherParquet2Ext) === nothing
         @test_throws "needs `using Parquet2`" resolve_format(:parquet)
         @test_throws "needs `using Parquet2`" resolve_format(ParquetFormat())
     end
@@ -224,7 +224,7 @@ end
 
 @testitem "CSV keeps the missing values of a one-column table" begin
     using CSV, DataFrames
-    using Targets: open_store, write_object, read_object, CSVFormat
+    using Archer: open_store, write_object, read_object, CSVFormat
     s = open_store(joinpath(mktempdir(), "_targets"))
     for column in ([1, missing, 1], [-3, -3, missing], [missing])
         df = DataFrame(c1 = column) # each missing is written as an empty line
@@ -238,7 +238,7 @@ end
     ObjectFixtures,
 ] begin
     using Arrow, CSV, Parquet2, DataFrames
-    using Targets:
+    using Archer:
         open_store,
         write_object,
         read_object,
@@ -269,7 +269,7 @@ end
 end
 
 @testitem "property: jld2 and jls read back every plain value" setup = [Properties] begin
-    using Targets: open_store, write_object, read_object, canonical_hash, storage_format
+    using Archer: open_store, write_object, read_object, canonical_hash, storage_format
     s = open_store(joinpath(mktempdir(), "_targets"))
     # an equal canonical hash means the same types and values throughout
     report = @check config = check_config(;
@@ -289,7 +289,7 @@ end
     ObjectFixtures,
 ] begin
     using Arrow, CSV, Parquet2, DataFrames
-    using Targets: open_store, read_object, ArrowFormat, ParquetFormat, CSVFormat
+    using Archer: open_store, read_object, ArrowFormat, ParquetFormat, CSVFormat
 
     # CSV cannot tell a string such as "1" or "true" from a number or a Bool, so
     # strings for it start with a letter that no other value does.
@@ -340,7 +340,7 @@ end
 
 @testitem "objects are read with the format options they were written with" begin
     using CSV, DataFrames
-    using Targets: open_store, read_meta, write_meta, update
+    using Archer: open_store, read_meta, write_meta, update
     # one column, so the header has no delimiter to detect
     p = tar_pipeline(
         target(:semi, () -> DataFrame(c1 = ["x", "x,"]); format = CSVFormat(delim = ';')),
@@ -390,7 +390,7 @@ end
 end
 
 @testitem "the jls format round-trips, and is rebuilt on another Julia version" begin
-    using Targets: open_store, read_meta, write_meta, update
+    using Archer: open_store, read_meta, write_meta, update
     p = tar_pipeline(
         target(:x, () -> Dict(:a => [1, 2])),
         target(:y, x -> length(x); format = :jls),
@@ -409,19 +409,19 @@ end
 end
 
 @testitem "changing a target's format rebuilds it and reads the new format" begin
-    using Targets: StorageFormat, JLD2Format
+    using Archer: StorageFormat, JLD2Format
     struct Tagged <: StorageFormat
         tag::Int
     end
-    Targets.format_name(::Tagged) = :tagged
-    Targets.extension(::Tagged) = "tagged"
-    Targets.write_value(::Tagged, path, value) = Targets.write_value(
+    Archer.format_name(::Tagged) = :tagged
+    Archer.extension(::Tagged) = "tagged"
+    Archer.write_value(::Tagged, path, value) = Archer.write_value(
         JLD2Format(),
         path,
         value,
     )
-    Targets.read_value(::Tagged, path) = Targets.read_value(JLD2Format(), path)
-    Targets.storage_format(::Val{:tagged}) = Tagged(0)
+    Archer.read_value(::Tagged, path) = Archer.read_value(JLD2Format(), path)
+    Archer.storage_format(::Val{:tagged}) = Tagged(0)
     mktempdir() do dir
         store = joinpath(dir, "_targets")
         p(format) = tar_pipeline(target(:x, () -> [1, 2]), target(:y, x -> sum(x); format))

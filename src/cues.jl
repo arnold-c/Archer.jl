@@ -57,7 +57,7 @@ function expired(cue, built_at::AbstractString, now::Dates.DateTime)
 end
 
 @testitem "cues: age, condition and switched-off rules" begin
-    using Targets:
+    using Archer:
         outdated_reason,
         open_store,
         write_object,

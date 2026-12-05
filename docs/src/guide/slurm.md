@@ -57,7 +57,7 @@ the stores elsewhere, such as on scratch, set the `stores_dir` preference in the
 `LocalPreferences.toml`:
 
 ```toml
-[Targets]
+[Archer]
 stores_dir = "/scratch/me/my_analysis/_targets"
 ```
 
@@ -68,7 +68,7 @@ A script that starts the workers and builds the pipeline, next to `_targets.jl`:
 ```julia
 # make.jl
 using Distributed, SlurmClusterManager
-using Targets
+using Archer
 
 threads = get(ENV, "SLURM_CPUS_PER_TASK", "1")
 addprocs(SlurmManager(); exeflags = "--threads=$threads")
@@ -111,7 +111,7 @@ From a Julia session on a login node, started in the project (`julia --project=.
 the progress the build writes to the shared store:
 
 ```julia
-using Targets
+using Archer
 tar_poll()          # a one-line summary every few seconds, until the build finishes
 tar_progress()      # the latest status of every target and branch
 ```
@@ -130,7 +130,7 @@ julia --project=.
 ```
 
 ```julia
-using Distributed, SlurmClusterManager, Targets
+using Distributed, SlurmClusterManager, Archer
 addprocs(SlurmManager(); exeflags = "--threads=$(ENV["SLURM_CPUS_PER_TASK"])")
 tar_make(executor = DistributedExecutor(workers()))
 ```

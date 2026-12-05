@@ -14,7 +14,7 @@ For one call, pass `cache = true` to [`tar_make`](@ref), [`tar_outdated`](@ref),
 (for example in `LocalPreferences.toml`), and every call uses it:
 
 ```toml
-[Targets]
+[Archer]
 cache = true
 cache_keep_last = 5        # after each build, keep the 5 latest versions of each target
 cache_dir = "/scratch/me/targets-cache"   # optional; default <store>/cache

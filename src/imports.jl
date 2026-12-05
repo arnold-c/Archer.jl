@@ -273,7 +273,7 @@ read_import(s::Store, name::Symbol) = read_import(
 end
 
 @testitem "a document's reads of other pipelines are imports, not dependencies" begin
-    using Targets: code_reads
+    using Archer: code_reads
     imports = Tuple{Symbol, Symbol}[]
     code = """
     a = tar_read(:own)
@@ -293,7 +293,7 @@ end
 @testitem "a report reading another pipeline's target rebuilds when it changes there" setup = [
     PipelineFixtures,
 ] begin
-    using Targets: read_meta, open_store
+    using Archer: read_meta, open_store
     prep(value) = "tar_pipeline(target(:clean, () -> $value))"
     root = project(
         "pipelines/prep/_targets.jl" => prep(1),

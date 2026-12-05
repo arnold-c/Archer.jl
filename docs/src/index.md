@@ -1,21 +1,17 @@
-# Targets.jl
+# Archer.jl
 
-Targets.jl is a pipeline toolkit for Julia in the spirit of R's
+Archer.jl is a pipeline toolkit for Julia in the spirit of R's
 [`targets`](https://docs.ropensci.org/targets/). You declare an analysis as named
 **targets**, each produced by a function of upstream targets. Every result is cached, and
 each run rebuilds only what changed: the code, the data flowing in, or the input files.
 
-!!! note "Name"
-    "Targets" is a working name. A different package called `Targets.jl` is already in the
-    General registry, so this one will be renamed before it is registered.
-
 ## Installation
 
-Install Targets.jl directly from GitHub:
+Install Archer.jl directly from GitHub:
 
 ```julia
 import Pkg
-Pkg.add(url = "https://github.com/arnold-c/Targets.jl")
+Pkg.add(url = "https://github.com/arnold-c/Archer.jl")
 ```
 
 ## A first pipeline
@@ -25,7 +21,7 @@ in `_targets.jl` at the project root. Its last expression returns the pipeline:
 
 ```julia
 # _targets.jl
-using Targets
+using Archer
 using MyAnalysis            # defines clean, fit_model, summarize, ...
 
 @pipeline begin
@@ -44,7 +40,7 @@ element of `grid` (see [Branching](guide/branching.md)).
 Run it from the project root:
 
 ```julia
-using Targets
+using Archer
 tar_make()                    # builds everything
 tar_make()                    # builds nothing: everything is up to date
 tar_read(:summary)            # the stored value

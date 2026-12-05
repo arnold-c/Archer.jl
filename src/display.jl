@@ -259,7 +259,7 @@ function with_display_logger(f, d::LiveDisplay)
 end
 
 @testitem "a live footer lists running jobs and counts the rest" begin
-    using Targets: LiveDisplay, footer_lines, format_seconds
+    using Archer: LiveDisplay, footer_lines, format_seconds
     d = LiveDisplay(IOBuffer(), 3; now = 100.0)
     push!(d.running, (key = "fit/a1", reason = :missing, started = 98.0))
     d.queued = 2
@@ -285,7 +285,7 @@ end
 end
 
 @testitem "a live display prints log lines above its footer" begin
-    using Targets: LiveDisplay, redraw!, close!
+    using Archer: LiveDisplay, redraw!, close!
     io = IOBuffer()
     d = LiveDisplay(io, 1; now = 0.0)
     push!(d.running, (key = "a", reason = :missing, started = 0.0))

@@ -288,7 +288,7 @@ const MAKIE_ID = Base.PkgId(Base.UUID("ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"), "
 An undecorated Makie figure and axis for `data`, with the pipeline drawn into it
 from the Observables in `state` (positions, selection, hidden targets); with
 `interactive = true`, targets can be dragged, selected and hidden. Defined by
-TargetsMakieExt.
+ArcherMakieExt.
 """
 function network_figure end
 
@@ -296,7 +296,7 @@ function network_figure end
     open_interactive(figure) -> figure
 
 Display `figure` with an interactive Makie backend (GLMakie or WGLMakie), or
-explain how to load one. Defined by TargetsMakieExt.
+explain how to load one. Defined by ArcherMakieExt.
 """
 function open_interactive end
 
@@ -304,7 +304,7 @@ function open_interactive end
     interactive_backend() -> Bool
 
 Whether the active Makie backend can show an interactive figure (GLMakie or
-WGLMakie). Defined by TargetsMakieExt.
+WGLMakie). Defined by ArcherMakieExt.
 """
 function interactive_backend end
 
@@ -362,9 +362,9 @@ function tar_visnetwork(
         )
     hasmethod(network_figure, Tuple{NetworkData}) ||
         error(
-            "Makie is loaded but Targets' plotting extension is not. The active environment's " *
-                "Manifest.toml may record out-of-date extension information for Targets (common when " *
-                "Targets is `dev`ed by path): run `import Pkg; Pkg.resolve()` and restart Julia.",
+            "Makie is loaded but Archer's plotting extension is not. The active environment's " *
+                "Manifest.toml may record out-of-date extension information for Archer (common when " *
+                "Archer is `dev`ed by path): run `import Pkg; Pkg.resolve()` and restart Julia.",
         )
     data = network_data(p; names, descendants, status, store, root)
     interactive = something(interactive, interactive_backend())
@@ -379,7 +379,7 @@ end
 tar_visnetwork(; kwargs...) = on_chosen(tar_visnetwork; kwargs...)
 
 @testmodule GraphFixtures begin
-    using Targets
+    using Archer
     export diamond
 
     "raw -> {left, right} -> both, plus an unrelated target `other` and a file target."
@@ -395,7 +395,7 @@ end
 @testitem "graph_layout layers by longest path and orders within layers" setup = [
     GraphFixtures,
 ] begin
-    using Targets: graph_layout
+    using Archer: graph_layout
     p = diamond()
     layout = graph_layout(p, copy(p.order))
     @test layout.layers == [[:raw, :other], [:left, :right], [:both]]
@@ -416,7 +416,7 @@ end
 @testitem "graph_nodes selects ancestors, optionally with descendants" setup = [
     GraphFixtures,
 ] begin
-    using Targets: graph_nodes
+    using Archer: graph_nodes
     p = diamond()
     @test graph_nodes(p, nothing, false) == p.order
     @test graph_nodes(p, [:left], false) == [:raw, :left]
@@ -475,7 +475,7 @@ end
 
 @testitem "tar_visnetwork explains how to enable plotting" setup = [GraphFixtures] begin
     # (a shared test process may already have loaded Makie; then there is nothing to explain)
-    if !haskey(Base.loaded_modules, Targets.MAKIE_ID)
+    if !haskey(Base.loaded_modules, Archer.MAKIE_ID)
         @test_throws "Makie backend" tar_visnetwork(diamond())
     end
 end
@@ -495,7 +495,7 @@ end
     GraphFixtures,
 ] begin
     using Makie
-    using Targets: interactive_backend
+    using Archer: interactive_backend
     previous = Makie.CURRENT_BACKEND[]
     try
         # stand-ins named like backends: only the name decides
@@ -504,7 +504,7 @@ end
             @test interactive_backend() == expected
         end
         # WGLMakie fills the browser tab; GLMakie's window resizes the figure itself
-        ext = Base.get_extension(Targets, :TargetsMakieExt)
+        ext = Base.get_extension(Archer, :ArcherMakieExt)
         @test ext.screen_config(:WGLMakie) == (; resize_to = :body)
         @test ext.screen_config(:GLMakie) == (;)
 
@@ -525,8 +525,8 @@ end
 
 @testmodule MouseFixtures begin
     using Makie
-    using Targets
-    using Targets: NetworkData, network_data, network_figure
+    using Archer
+    using Archer: NetworkData, network_data, network_figure
     export interactive_diamond, figure_px, drag!, click!
 
     """
@@ -595,7 +595,7 @@ end
     MouseFixtures,
 ] begin
     using Makie
-    using Targets: network_figure
+    using Archer: network_figure
     (; data, fig, ax, state, at) = interactive_diamond()
     @test !haskey(ax.interactions, :rectanglezoom) # left drags are ours
     labels = only(filter(p -> p isa Makie.Text, ax.scene.plots))
@@ -749,7 +749,7 @@ end
     dependencies, descendants = filter(c -> c isa Makie.Toggle, fig.content)
 
     # dependencies and descendants are followed recursively
-    reachable = Base.get_extension(Targets, :TargetsMakieExt).reachable
+    reachable = Base.get_extension(Archer, :ArcherMakieExt).reachable
     marked(names...) = [n in names for n in data.nodes]
     @test data.nodes[reachable(data.edges, marked(:both), :upstream)] ==
         [:raw, :left, :right]
@@ -808,7 +808,7 @@ end
 @testitem "tar_dot returns a DotGraph that prints its DOT text" setup = [
     GraphFixtures,
 ] begin
-    using Targets: DotGraph
+    using Archer: DotGraph
     d = tar_dot(diamond(); status = false)
     @test d isa DotGraph
     @test sprint(show, MIME("text/plain"), d) == string(d)
@@ -824,7 +824,7 @@ end
     GraphFixtures,
     JETChecks,
 ] begin
-    using Targets: network_data
+    using Archer: network_data
     d = network_data(
         diamond();
         names = nothing,

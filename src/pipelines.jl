@@ -11,7 +11,7 @@ const PIPELINE_SCRIPT = "_targets.jl"
     pipelines_dir(root = project_root())
 
 The directory of the project's pipelines: the `pipelines_dir` preference of
-Targets (relative to `root`, e.g. in `LocalPreferences.toml`), else `pipelines`.
+Archer (relative to `root`, e.g. in `LocalPreferences.toml`), else `pipelines`.
 """
 pipelines_dir(root::AbstractString = project_root()) = normpath(joinpath(
     root,
@@ -22,7 +22,7 @@ pipelines_dir(root::AbstractString = project_root()) = normpath(joinpath(
     stores_dir(root = project_root())
 
 The directory of the project's stores, one per pipeline: the `stores_dir`
-preference of Targets (relative to `root`), else `_targets`.
+preference of Archer (relative to `root`), else `_targets`.
 """
 stores_dir(root::AbstractString = project_root()) = normpath(joinpath(
     root,
@@ -32,7 +32,7 @@ stores_dir(root::AbstractString = project_root()) = normpath(joinpath(
 function dir_preference(name::AbstractString, default::AbstractString)
     path = Preferences.load_preference(@__MODULE__, name, default)
     path isa AbstractString ||
-        error("the `$name` preference of Targets must be a path, got `$(repr(path))`")
+        error("the `$name` preference of Archer must be a path, got `$(repr(path))`")
     return expanduser(path)
 end
 
@@ -187,7 +187,7 @@ both functions are errors: a pipeline does not choose its own store.
 
 ```julia
 # scripts/figures.jl
-using Targets
+using Archer
 tar_use_locally!(:analysis)
 @tar_load fits summary          # from _targets/analysis/
 ```
@@ -475,14 +475,14 @@ function check_pipeline_dir(script::AbstractString, included, root::AbstractStri
 end
 
 @testmodule PipelineFixtures begin
-    using Targets
+    using Archer
     export project, build, in_project
 
     "Call `f()` with `root` (given a Project.toml) as the active project."
     function in_project(f, root)
         file = joinpath(root, "Project.toml")
         isfile(file) ||
-            write(file, "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n")
+            write(file, "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n")
         previous = Base.active_project()
         Base.set_active_project(file)
         try
@@ -512,7 +512,7 @@ end
 @testitem "each pipeline is found by name and builds into its own store" setup = [
     PipelineFixtures,
 ] begin
-    using Targets: pipeline_script, read_store_info, open_store
+    using Archer: pipeline_script, read_store_info, open_store
     root = project(
         "_targets.jl" => "tar_pipeline(target(:x, () -> 1))",
         "pipelines/prep/_targets.jl" => "tar_pipeline(target(:x, () -> 2))",
@@ -544,7 +544,7 @@ end
 @testitem "a store belongs to the pipeline that first built it" setup = [
     PipelineFixtures,
 ] begin
-    using Targets: StoreOwned
+    using Archer: StoreOwned
     root = project(
         "_targets.jl" => "tar_pipeline(target(:x, () -> 1))",
         "pipelines/prep/_targets.jl" => "tar_pipeline(target(:x, () -> 2))",
@@ -646,7 +646,7 @@ end
 end
 
 @testmodule UseFixtures begin
-    using Targets: Targets
+    using Archer: Archer
     export two_pipelines, reset_use!
 
     "A project with pipelines `default` (x = 1) and `prep` (x = 2), both built."
@@ -656,16 +656,16 @@ end
             "pipelines/prep/_targets.jl" => "tar_pipeline(target(:x, () -> 2))",
         )
         in_project(root) do
-            Targets.tar_make(; io = devnull)
-            Targets.tar_make(; pipeline = :prep, io = devnull)
+            Archer.tar_make(; io = devnull)
+            Archer.tar_make(; pipeline = :prep, io = devnull)
         end
         return root
     end
 
     "Forget every tar_use_* choice, as at the start of a session."
     reset_use!() = (
-        Targets.GLOBAL_PIPELINE[] = nothing;
-        empty!(Targets.FILE_PIPELINES);
+        Archer.GLOBAL_PIPELINE[] = nothing;
+        empty!(Archer.FILE_PIPELINES);
         nothing
     )
 end
@@ -674,7 +674,7 @@ end
     PipelineFixtures,
     UseFixtures,
 ] begin
-    using Targets: current_pipeline
+    using Archer: current_pipeline
     root = two_pipelines(in_project, project)
     in_project(root) do
         try
@@ -703,22 +703,22 @@ end
     PipelineFixtures,
     UseFixtures,
 ] begin
-    using Targets: current_pipeline
+    using Archer: current_pipeline
     root = two_pipelines(in_project, project)
     scripts = joinpath(root, "scripts")
     mkpath(scripts)
     write(
         joinpath(scripts, "figures.jl"),
         """
-        using Targets
+        using Archer
         tar_use_locally!(:prep)
         X = tar_read(:x)
         Base.include(@__MODULE__, "inner.jl")
-        AFTER_INNER = Targets.current_pipeline()
-        later() = Targets.current_pipeline()
+        AFTER_INNER = Archer.current_pipeline()
+        later() = Archer.current_pipeline()
         """,
     )
-    write(joinpath(scripts, "inner.jl"), "INNER = Targets.current_pipeline()\n")
+    write(joinpath(scripts, "inner.jl"), "INNER = Archer.current_pipeline()\n")
     # what a run defined (newer than this test's code)
     run(file) = (m = Module(); Base.include(m, file); m)
     got(m, name) = Base.invokelatest(getfield, m, name)
@@ -735,12 +735,12 @@ end
             tar_use_globally!(:prep)
             write(
                 joinpath(scripts, "figures.jl"),
-                "using Targets\ntar_use_locally!(:default)\nX = tar_read(:x)\n",
+                "using Archer\ntar_use_locally!(:default)\nX = tar_read(:x)\n",
             )
             @test got(run(joinpath(scripts, "figures.jl")), :X) == 1
             @test current_pipeline() === :prep
             # each run starts afresh: a run without the call uses the session's choice
-            write(joinpath(scripts, "figures.jl"), "using Targets\nX = tar_read(:x)\n")
+            write(joinpath(scripts, "figures.jl"), "using Archer\nX = tar_read(:x)\n")
             @test got(run(joinpath(scripts, "figures.jl")), :X) == 2
             tar_use_globally!(:default)
             # a block, anywhere
@@ -759,7 +759,7 @@ end
 @testitem "a pipeline script, or a document a build renders, cannot switch pipelines" setup = [
     PipelineFixtures,
 ] begin
-    using Targets: check_use, pipeline_store
+    using Archer: check_use, pipeline_store
     root = project(
         "_targets.jl" => "tar_use_globally!(:prep)\ntar_pipeline(target(:x, () -> 1))",
         "pipelines/prep/_targets.jl" => "tar_pipeline(target(:x, () -> 2))",
@@ -781,16 +781,16 @@ end
 end
 
 @testitem "the stores and pipelines directories follow their preferences" begin
-    using Targets: default_store_path, pipeline_store, pipelines_dir, project_root
+    using Archer: default_store_path, pipeline_store, pipelines_dir, project_root
     @test default_store_path() == joinpath(project_root(), "_targets", "default")
     mktempdir() do dir
         write(
             joinpath(dir, "Project.toml"),
-            "[deps]\nTargets = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+            "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
         )
         write(
             joinpath(dir, "LocalPreferences.toml"),
-            "[Targets]\nstores_dir = \"../shared/stores\"\npipelines_dir = \"code/pipelines\"\n",
+            "[Archer]\nstores_dir = \"../shared/stores\"\npipelines_dir = \"code/pipelines\"\n",
         )
         pushfirst!(LOAD_PATH, dir)
         try

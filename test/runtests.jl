@@ -2,7 +2,7 @@ using TestItemRunner
 
 @testitem "Code quality (Aqua.jl)" tags = [:quality] begin
     using Aqua
-    Aqua.test_all(Targets)
+    Aqua.test_all(Archer)
 end
 
 # Analyses every method for its declared argument types. Unit tests check the
@@ -10,7 +10,7 @@ end
 @testitem "Code linting (JET.jl)" tags = [:quality] setup = [JETChecks] begin
     if JET_ENABLED
         using JET
-        JET.test_package(Targets; target_modules = (Targets,))
+        JET.test_package(Archer; target_modules = (Archer,))
     end
 end
 

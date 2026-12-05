@@ -290,13 +290,13 @@ end
             Distributed.remotecall_eval(
                 Main,
                 pids[1:1],
-                :(empty!(Targets.WORKER_PIPELINES)),
+                :(empty!(Archer.WORKER_PIPELINES)),
             )
             Distributed.remotecall_eval(
                 Main,
                 pids[1:1],
                 :(
-                    Targets.WORKER_PIPELINES[$script] = tar_pipeline(target(
+                    Archer.WORKER_PIPELINES[$script] = tar_pipeline(target(
                         :grid,
                         () -> [9],
                     ))

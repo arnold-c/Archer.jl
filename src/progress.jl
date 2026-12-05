@@ -169,7 +169,7 @@ end
     SourceFixtures,
     JETChecks,
 ] begin
-    using Targets: read_events
+    using Archer: read_events
     code = """
     p = tar_pipeline(
         target(:bad, () -> error("boom")),
@@ -185,7 +185,7 @@ end
             code,
             dir;
             keep_going = true,
-            observe = ctx -> push!(finished_during, Targets.run_finished(ctx.store)),
+            observe = ctx -> push!(finished_during, Archer.run_finished(ctx.store)),
         )
         @test !any(finished_during)
         rows = tar_progress(; store = joinpath(dir, "_targets"))
@@ -193,7 +193,7 @@ end
         @test status["bad"] === :errored && status["after"] === :blocked
         @test status["good"] === :built && status["fits"] === :built
         @test count(k -> startswith(k, "fits/"), keys(status)) == 2
-        events = read_events(Targets.open_store(joinpath(dir, "_targets")))
+        events = read_events(Archer.open_store(joinpath(dir, "_targets")))
         @test first(events).status === :run_started && last(events).status === :run_finished
         @test any(e -> e.key == "good" && e.status === :queued, events)
         io = IOBuffer()
@@ -204,7 +204,7 @@ end
         build_source(code, dir; keep_going = true)
         @test length(unique(
             e.run_id
-            for e in read_events(Targets.open_store(joinpath(dir, "_targets")))
+            for e in read_events(Archer.open_store(joinpath(dir, "_targets")))
         )) ==
             2
         @test Dict(
@@ -213,11 +213,11 @@ end
         )["good"] ===
             :skipped
         # a run in progress elsewhere: its running targets are coloured in the graph
-        s = Targets.open_store(joinpath(dir, "_targets"))
+        s = Archer.open_store(joinpath(dir, "_targets"))
         fake = (run_id = "elsewhere", store = s)
-        Targets.event!(fake, "", :run_started)
-        Targets.event!(fake, "good", :started)
-        @test Targets.running_targets(s) == Set([:good])
+        Archer.event!(fake, "", :run_started)
+        Archer.event!(fake, "good", :started)
+        @test Archer.running_targets(s) == Set([:good])
         m, _ = load_source(code; dir)
         p = Base.invokelatest(getproperty, m, :p)
         dot = string(tar_dot(p; store = s.root, root = dir))

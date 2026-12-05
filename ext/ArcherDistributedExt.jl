@@ -1,4 +1,4 @@
-module TargetsDistributedExt
+module ArcherDistributedExt
 
 # Loaded once Distributed is: implements DistributedExecutor.
 
@@ -9,10 +9,10 @@ using Distributed:
     procs,
     remotecall_eval,
     remotecall_fetch
-using Targets: Targets, DistributedExecutor, Job, JobResult
+using Archer: Archer, DistributedExecutor, Job, JobResult
 
-function Targets.distributed_start!(e::DistributedExecutor, ctx)
-    remotecall_eval(Main, e.pids, :(using Targets))
+function Archer.distributed_start!(e::DistributedExecutor, ctx)
+    remotecall_eval(Main, e.pids, :(using Archer))
     check_shared_store(e, ctx.store.root)
     check_same_code(e, ctx)
     return nothing
@@ -41,13 +41,13 @@ function check_same_code(e::DistributedExecutor, ctx)
     p = ctx.pipeline
     main = Dict(
         t.name => (
-            something(Targets.command_for!(ctx, t).hash, ""),
-            Targets.code_for!(ctx, t),
+            something(Archer.command_for!(ctx, t).hash, ""),
+            Archer.code_for!(ctx, t),
         )
         for t in p.targets
     )
     for pid in e.pids
-        theirs = remotecall_fetch(Targets.worker_hashes, pid, e.script, ctx.root)
+        theirs = remotecall_fetch(Archer.worker_hashes, pid, e.script, ctx.root)
         differing = sort!([n for (n, h) in main if get(theirs, n, nothing) != h])
         isempty(differing) ||
             error(
@@ -57,12 +57,12 @@ function check_same_code(e::DistributedExecutor, ctx)
     end
 end
 
-Targets.distributed_lost(e::DistributedExecutor) = setdiff(e.pids, procs())
+Archer.distributed_lost(e::DistributedExecutor) = setdiff(e.pids, procs())
 
-function Targets.distributed_submit!(e::DistributedExecutor, job::Job, slots::Int, pid::Int)
+function Archer.distributed_submit!(e::DistributedExecutor, job::Job, slots::Int, pid::Int)
     if job.load_error !== nothing
         # nothing to send: fail here
-        put!(e.results, Targets.execute(job))
+        put!(e.results, Archer.execute(job))
         return nothing
     end
     results = e.results
@@ -88,7 +88,7 @@ function Targets.distributed_submit!(e::DistributedExecutor, job::Job, slots::In
                 job.pattern_use,
                 slots,
             )
-            Targets.from_remote(job, rr)
+            Archer.from_remote(job, rr)
         catch err
             lost = err isa ProcessExitedException
             JobResult(
@@ -97,7 +97,7 @@ function Targets.distributed_submit!(e::DistributedExecutor, job::Job, slots::In
                 "",
                 (;),
                 0.0,
-                lost ? Targets.WorkerLost(pid, isready(started)) : err,
+                lost ? Archer.WorkerLost(pid, isready(started)) : err,
                 lost ? nothing : catch_backtrace(),
             )
         end
@@ -110,7 +110,7 @@ end
 # so a job whose worker dies before that can be sent to another worker.
 function run_announced(started::RemoteChannel, args...)
     put!(started, true)
-    return Targets.run_remote(args...)
+    return Archer.run_remote(args...)
 end
 
 end

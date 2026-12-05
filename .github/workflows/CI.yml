@@ -37,7 +37,7 @@ jobs:
         with:
           version: ${{ matrix.version }}
       # JET only supports Julia < 1.12 through versions that need CodeTracking 1,
-      # which conflicts with Targets' CodeTracking 3. The JET test item is skipped
+      # which conflicts with Archer's CodeTracking 3. The JET test item is skipped
       # there anyway, so drop JET from the test environment to let it resolve.
       - name: Drop JET from the test environment on Julia < 1.12
         shell: julia --color=yes {0}

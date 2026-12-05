@@ -1,8 +1,8 @@
-module TargetsMakieExt
+module ArcherMakieExt
 
 # Loaded automatically once Makie is loaded (any backend: `using CairoMakie`,
-# `using GLMakie` or `using WGLMakie` is enough), so `using Targets` itself stays
-# fast. Draws the layout Targets computes with plain Makie primitives, from the
+# `using GLMakie` or `using WGLMakie` is enough), so `using Archer` itself stays
+# fast. Draws the layout Archer computes with plain Makie primitives, from the
 # Observables of a `NetworkState`, so that the interactive view can move, select
 # and hide targets.
 
@@ -42,7 +42,7 @@ using Makie:
     widths,
     xlims!,
     ylims!
-using Targets: Targets, NetworkData, LIST_SECTIONS, STATUS_COLORS, STATUS_LABELS
+using Archer: Archer, NetworkData, LIST_SECTIONS, STATUS_COLORS, STATUS_LABELS
 
 const MARKER_SIZE = 28                # px
 const HALO_SIZE = MARKER_SIZE + 14    # px, the ring drawn around selected targets
@@ -176,7 +176,7 @@ function edge_segments(positions, edges, visible, lims, vp)
     return starts, dirs
 end
 
-function Targets.network_figure(
+function Archer.network_figure(
     data::NetworkData;
     figure_size = (900, 500),
     interactive::Bool = false,
@@ -490,15 +490,15 @@ function backend_name()
     return backend isa Module ? nameof(backend) : :none
 end
 
-Targets.interactive_backend() = backend_name() in INTERACTIVE_BACKENDS
+Archer.interactive_backend() = backend_name() in INTERACTIVE_BACKENDS
 
 # Screen options for showing an interactive figure with `backend`. WGLMakie otherwise
 # draws the figure at its fixed size in a corner of the browser tab; `resize_to = :body`
 # makes it follow the tab's size. GLMakie's window already resizes the figure with it.
 screen_config(backend::Symbol) = backend === :WGLMakie ? (; resize_to = :body) : (;)
 
-function Targets.open_interactive(fig::Figure)
-    Targets.interactive_backend() ||
+function Archer.open_interactive(fig::Figure)
+    Archer.interactive_backend() ||
         error(
             "tar_visnetwork(; interactive = true) needs an interactive Makie backend, but the " *
                 "active one is $(backend_name()): load `GLMakie` (opens a window) or `WGLMakie` " *

@@ -202,7 +202,7 @@ end
 ## Values and files
 
 """
-    Targets.value_hash(x)
+    Archer.value_hash(x)
 
 Extension point: return a string to hash `x` semantically (for example for a
 type whose serialized bytes are not deterministic). The default, `nothing`,
@@ -224,7 +224,7 @@ end
     SourceFixtures,
     JETChecks,
 ] begin
-    using Targets: command_hash
+    using Archer: command_hash
     code(body, extra = "") = """
     $extra
     helper(x) = $body
@@ -243,7 +243,7 @@ end
 @testitem "command_hash separates lambdas on neighbouring lines of one pipeline call" setup = [
     SourceFixtures,
 ] begin
-    using Targets: command_hash
+    using Archer: command_hash
     pipeline_code(second) = """
     p = tar_pipeline(
         target(:a, () -> 1),
@@ -264,7 +264,7 @@ end
 @testitem "command_hash is conservative for lambdas that cannot be told apart" setup = [
     SourceFixtures,
 ] begin
-    using Targets: command_hash
+    using Archer: command_hash
     m, _ = load_source("pair = (target(:a, x -> x + 1), target(:b, x -> x + 2))")
     m2, _ = load_source("pair = (target(:a, x -> x + 1), target(:b, x -> x + 3))")
     a, b = command_hash.(m.pair)
@@ -275,7 +275,7 @@ end
 end
 
 @testitem "command_hash includes closure captures" setup = [SourceFixtures] begin
-    using Targets: command_hash
+    using Archer: command_hash
     m, _ = load_source(
         """
     fit(model, data) = (model, data)
@@ -289,7 +289,7 @@ end
 end
 
 @testitem "closure captures are recorded by name, whatever order the closure holds them in" begin
-    using Targets: closure_captures
+    using Archer: closure_captures
     f = let z = 1, a = 2
         () -> z + a
     end
@@ -297,7 +297,7 @@ end
 end
 
 @testitem "command_hash falls back to lowered code without source" begin
-    using Targets: command_hash
+    using Archer: command_hash
     make(body) = target(:a, eval(Meta.parse("x -> $body")))
     a, a2, b = command_hash(make("x + 1")),
         command_hash(make("x + 1")),
@@ -310,7 +310,7 @@ end
 @testitem "command_hash follows captured anonymous functions by content" setup = [
     SourceFixtures,
 ] begin
-    using Targets: command_hash
+    using Archer: command_hash
     function hash_of(body; before = "")
         m, _ = load_source(
             """
@@ -327,7 +327,7 @@ end
 end
 
 @testitem "lowered code identifies generated functions by content, not counter" begin
-    using Targets: method_hash, stable_name
+    using Archer: method_hash, stable_name
     @test stable_name(Symbol("#f#266")) == Symbol("#f#")
     @test stable_name(Symbol("##f#270")) == Symbol("##f#")
     @test stable_name(Symbol("#539#540")) == Symbol("##")
@@ -346,7 +346,7 @@ end
 end
 
 @testitem "command_hash uses macro-captured source when present" begin
-    using Targets: command_hash, canonical_hash
+    using Archer: command_hash, canonical_hash
     t = target(:a, () -> 1; source = :(f(1)))
     u = target(:a, () -> 2; source = :(f(1)))
     @test command_hash(t) == command_hash(u)
@@ -356,11 +356,11 @@ end
 @testitem "value hashes use the object file unless a hook is defined" setup = [
     JETChecks,
 ] begin
-    using Targets: Targets, hash_file, object_hash, open_store, write_object, object_path
+    using Archer: Archer, hash_file, object_hash, open_store, write_object, object_path
     struct Wrapped
         x::Int
     end
-    Targets.value_hash(w::Wrapped) = string(w.x)
+    Archer.value_hash(w::Wrapped) = string(w.x)
     mktempdir() do dir
         s = open_store(joinpath(dir, "_targets"))
         write_object(s, :a, [1, 2, 3])

@@ -14,7 +14,7 @@
 # Then, in `examples/.demo-macros/`:
 #
 #   julia --project=.
-#   julia> using Targets, CairoMakie  # or GLMakie, or WGLMakie
+#   julia> using Archer, CairoMakie  # or GLMakie, or WGLMakie
 #   julia> tar_make()
 #   julia> include("../demo_macros.jl")
 #   julia> write_demo(; scale = 4)    # regenerate the project with one edit
@@ -96,7 +96,7 @@ end
 # read from prep's store, and its consumers rebuild when it changes there.
 analysis_targets(::MacroStyle) = """
 @pipeline begin
-    target(:clean; from = :prep)
+    @target clean  from = :prep
     @target fit    = fit_mean(clean)
     @target report = summarize_fit(fit)
 end

@@ -208,7 +208,7 @@ function tar_outdated(;
 end
 
 @testitem "a record that no longer describes its object is :object_changed" begin
-    using Targets:
+    using Archer:
         outdated_reason,
         open_store,
         write_object,
@@ -257,7 +257,7 @@ end
 end
 
 @testitem "a copied store is up to date and keeps its new object signatures" begin
-    using Targets: open_store, read_meta, find_object, object_signature, meta_keys
+    using Archer: open_store, read_meta, find_object, object_signature, meta_keys
     p = tar_pipeline(
         target(:a, () -> 1),
         target(:grid, () -> [1, 2]),
@@ -280,7 +280,7 @@ end
 end
 
 @testitem "outdated_reason reports the first applicable reason" begin
-    using Targets:
+    using Archer:
         outdated_reason,
         open_store,
         write_object,
@@ -349,7 +349,7 @@ end
 @testitem "property: a build interrupted between object and record is repaired by the next" tags = [
     :verification,
 ] setup = [Properties, Schedules] begin
-    using Targets:
+    using Archer:
         FAULT,
         open_store,
         read_meta,
@@ -475,7 +475,7 @@ end
             error("crashed at $at for $key")
         end
         try
-            Targets.with(() -> build(later, e; force), FAULT => crash)
+            Archer.with(() -> build(later, e; force), FAULT => crash)
         catch err
             err isa InterruptException || rethrow()
         end

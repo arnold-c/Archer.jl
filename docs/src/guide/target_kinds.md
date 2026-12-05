@@ -25,7 +25,7 @@ Reading an Arrow or Parquet target returns the package's table type; use
 methods listed under [`StorageFormat`](@ref).
 
 A rebuilt value is compared by the hash of its stored file. A type whose stored bytes are not
-deterministic can define `Targets.value_hash(x)`, returning a string to hash instead.
+deterministic can define `Archer.value_hash(x)`, returning a string to hash instead.
 
 ## Files
 

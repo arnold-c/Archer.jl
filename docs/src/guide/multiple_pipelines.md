@@ -78,7 +78,7 @@ the session's choice is back, whatever it was:
 
 ```julia
 # scripts/figures.jl
-using Targets
+using Archer
 tar_use_locally!(:analysis)
 @tar_load fits summary        # from _targets/analysis/
 ```
@@ -116,7 +116,7 @@ includes them by their place in the pipeline's directory:
 
 ```julia
 # pipelines/prep/_targets.jl
-using Targets
+using Archer
 using MyAnalysis
 
 include_pipeline("utils")      # every .jl file under utils/, recursively
@@ -149,6 +149,15 @@ tar_pipeline(
     target(:clean; from = :prep),                 # prep's `clean`
     target(:model, clean -> fit(clean)),
 )
+```
+
+or, with the macros, `@target name from = ...` (taking the same `from` and `check`):
+
+```julia
+@pipeline begin
+    @target clean from = :prep                    # prep's `clean`
+    @target model = fit(clean)
+end
 ```
 
 - **The value is read from the other store**, never copied: consumers receive prep's
@@ -193,7 +202,7 @@ Two preferences, relative to the project root, move the directories (for example
 `LocalPreferences.toml`):
 
 ```toml
-[Targets]
+[Archer]
 pipelines_dir = "code/pipelines"     # default: "pipelines"
 stores_dir = "/scratch/me/_targets"  # default: "_targets"
 ```

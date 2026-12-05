@@ -415,7 +415,7 @@ end
     SourceFixtures,
     JETChecks,
 ] begin
-    using Targets: method_source, canonical_hash
+    using Archer: method_source, canonical_hash
     m, path = load_source(
         """
     f(x) = x + 1
@@ -448,7 +448,7 @@ end
 @testitem "method_source distinguishes methods of one function by line" setup = [
     SourceFixtures,
 ] begin
-    using Targets: method_source
+    using Archer: method_source
     m, _ = load_source(
         """
     h(x::Int) = 1
@@ -470,7 +470,7 @@ end
 @testitem "method_source separates lambdas by line and by arguments" setup = [
     SourceFixtures,
 ] begin
-    using Targets: method_source
+    using Archer: method_source
     m, _ = load_source(
         """
     fs = [x -> x + 1,
@@ -498,7 +498,7 @@ end
 @testitem "method_source gives generated methods the macro call or struct that generates them" setup = [
     SourceFixtures,
 ] begin
-    using Targets: method_source
+    using Archer: method_source
     m, _ = load_source(
         """
     \"\"\"A documented struct.\"\"\"
@@ -528,7 +528,7 @@ end
 end
 
 @testitem "the generated-method fallback only accepts forms that generate the method" begin
-    using Targets: generates
+    using Archer: generates
     @test generates(
         :(
             struct P{T} <: Number
@@ -559,8 +559,8 @@ end
 @testitem "closures with plain names ask CodeTracking quietly" setup = [
     SourceFixtures,
 ] begin
-    using Targets: method_location, method_source
-    CodeTracking = Targets.CodeTracking
+    using Archer: method_location, method_source
+    CodeTracking = Archer.CodeTracking
     m, path = load_source(
         """
     const cached = let store = Dict{Int, Int}()
@@ -588,7 +588,7 @@ end
 @testitem "a moved closure is found by name until the code creating it runs again" setup = [
     SourceFixtures,
 ] begin
-    using Targets: method_source, canonical_hash
+    using Archer: method_source, canonical_hash
     factory(; name = "cache") = """
     function system_cache(build)
         $name = Dict{Any, Any}()
@@ -634,7 +634,7 @@ end
 end
 
 @testitem "method_source is nothing without a readable file" begin
-    using Targets: method_source, lowered_source
+    using Archer: method_source, lowered_source
     f = eval(Meta.parse("x -> x + 1")) # its file is `none`
     @test method_source(only(methods(f))) === nothing
     @test lowered_source(only(methods(f))) !== nothing

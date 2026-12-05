@@ -1,7 +1,7 @@
 # Fixtures shared by test items. These only run under the test runner.
 
 @testmodule SourceFixtures begin
-    using Targets
+    using Archer
     export load_source, build_source, outdated_source, read_values
 
     "Write `code` to a temp file and include it into a fresh module."
@@ -9,7 +9,7 @@
         path = joinpath(dir, name)
         write(path, code)
         m = Module(:Fixture)
-        Core.eval(m, :(using Targets))
+        Core.eval(m, :(using Archer))
         Base.include(m, path)
         return m, path
     end
@@ -45,7 +45,7 @@
 end
 
 @testmodule ObjectFixtures begin
-    using Targets: Record, format_fields, write_meta, write_object
+    using Archer: Record, format_fields, write_meta, write_object
     export store_object
 
     """
@@ -161,8 +161,8 @@ end
 end
 
 @testmodule Schedules begin
-    using Targets:
-        Targets,
+    using Archer:
+        Archer,
         Executor,
         Job,
         JobResult,
@@ -239,14 +239,14 @@ end
         false,
     )
 
-    Targets.capacity(e::ScriptedExecutor) = max(e.workers, 1) * e.per_worker
-    Targets.slot_pool(e::ScriptedExecutor) = e.workers == 0 ?
+    Archer.capacity(e::ScriptedExecutor) = max(e.workers, 1) * e.per_worker
+    Archer.slot_pool(e::ScriptedExecutor) = e.workers == 0 ?
         SharedSlots(e.per_worker) :
         WorkerSlots(1:e.workers, e.per_worker)
-    Targets.lost_workers(e::ScriptedExecutor) = e.silent ? Int[] : copy(e.dead)
-    Targets.runs_inline(::ScriptedExecutor, job::Job) = job.target.deployment === :main
+    Archer.lost_workers(e::ScriptedExecutor) = e.silent ? Int[] : copy(e.dead)
+    Archer.runs_inline(::ScriptedExecutor, job::Job) = job.target.deployment === :main
 
-    function Targets.submit!(e::ScriptedExecutor, job::Job, slots::Int, place::Int)
+    function Archer.submit!(e::ScriptedExecutor, job::Job, slots::Int, place::Int)
         e.load[place] = get(e.load, place, 0) + slots
         e.load[place] <= e.per_worker ||
             error("place $place overfilled: $(e.load[place]) > $(e.per_worker) slots")
@@ -268,7 +268,7 @@ end
         return nothing
     end
 
-    function Targets.take_result!(e::ScriptedExecutor)
+    function Archer.take_result!(e::ScriptedExecutor)
         isempty(e.done) && throw(Stuck())
         e.takes += 1
         e.takes == e.kill_at && kill!(e, e.victim)
@@ -326,7 +326,7 @@ end
 end
 
 @testmodule JETChecks begin
-    using Targets: Targets
+    using Archer: Archer
     using TOML: TOML
     export JET_ENABLED, @test_call
 
@@ -338,16 +338,16 @@ end
         using JET: JET
     end
 
-    # Targets and its extensions (by name: they need not be loaded).
+    # Archer and its extensions (by name: they need not be loaded).
     const TARGET_MODULES = (
-        Targets,
-        Symbol.(keys(TOML.parsefile(pkgdir(Targets, "Project.toml"))["extensions"]))...,
+        Archer,
+        Symbol.(keys(TOML.parsefile(pkgdir(Archer, "Project.toml"))["extensions"]))...,
     )
 
     """
         @test_call [broken = false] [skip = false] f(args...; kwargs...)
 
-    `JET.@test_call`, reporting only problems in the code of Targets and its
+    `JET.@test_call`, reporting only problems in the code of Archer and its
     extensions; does nothing where JET does not run. `JET.test_package` analyses
     each method once, for its declared argument types, so it misses what only
     happens with the concrete types a real call passes; this analyses that call.

@@ -791,7 +791,7 @@ rendered_by_make(options = notebook_options()) = notebook_value(
     true
 
 @testitem "quarto_text keeps executable Julia cells, inline code and prose" begin
-    using Targets: quarto_text
+    using Archer: quarto_text
     doc = """
     ---
     title: x
@@ -831,7 +831,7 @@ end
 @testitem "property: quarto_text finds exactly the cells, inline code and prose written" setup = [
     Properties,
 ] begin
-    using Targets: quarto_text, quarto_includes
+    using Archer: quarto_text, quarto_includes
 
     # Prose: plain text, inline Julia and include shortcodes, none starting a fence.
     text(chars, n) = Data.Text(Data.SampledFrom(collect(chars)); max_len = n)
@@ -925,7 +925,7 @@ end
 end
 
 @testitem "quarto_sources resolves document includes from the top document" begin
-    using Targets: quarto_sources
+    using Archer: quarto_sources
     mktempdir() do dir
         mkpath(joinpath(dir, "parts"))
         mkpath(joinpath(dir, "code"))
@@ -960,13 +960,13 @@ end
 end
 
 @testitem "code_reads finds tar_read and @tar_load names" begin
-    using Targets: code_reads
+    using Archer: code_reads
     code = """
-    using Targets
+    using Archer
     a = tar_read(:a)
-    b = Targets.tar_read(:b; store = "../_targets", on_outdated = :ignore)
+    b = Archer.tar_read(:b; store = "../_targets", on_outdated = :ignore)
     @tar_load c d
-    Targets.@tar_load store = s e
+    Archer.@tar_load store = s e
     f(x) = tar_read(:a) + x
     g = tar_read(name)
     q = :(tar_read(:quoted))
@@ -978,7 +978,7 @@ end
 end
 
 @testitem "quarto_reads covers cells, inline code and included files" begin
-    using Targets: quarto_reads
+    using Archer: quarto_reads
     mktempdir() do dir
         write(
             joinpath(dir, "r.qmd"),
@@ -996,7 +996,7 @@ end
 end
 
 @testitem "front matter gives the output formats and their extensions" begin
-    using Targets:
+    using Archer:
         front_matter,
         front_matter_formats,
         front_matter_value,
@@ -1084,7 +1084,7 @@ end
         write_report(dir, "```{julia}\n@tar_load unused\n```\n"; name = "_part.qmd")
         m, _ = load_source(report_pipeline(); dir)
         p = Base.invokelatest(getproperty, m, :p)
-        @test Targets.get_target(p, :report).deps == [:unused]
+        @test Archer.get_target(p, :report).deps == [:unused]
         @test build_source(report_pipeline(), dir).built == [:n, :unused, :report]
         @test read_values(dir, :report) == (["report.html", "report.qmd", "_part.qmd"],)
         args = readlines(joinpath(dir, "args.txt"))
@@ -1104,7 +1104,7 @@ end
 end
 
 @testitem "tar_quarto validates its document and options" setup = [JETChecks] begin
-    using Targets: expected_outputs
+    using Archer: expected_outputs
     mktempdir() do dir
         qmd(name, text = "Hi\n") = (path = joinpath(dir, name); write(path, text); path)
         a = qmd("summary.qmd")
@@ -1147,7 +1147,7 @@ end
         dir = mktempdir()
         write(joinpath(dir, "r.qmd"), "text")
         m, _ = load_source("t = tar_quarto(:r, \"r.qmd\"$options)"; dir)
-        return Targets.command_hash(Base.invokelatest(getproperty, m, :t))
+        return Archer.command_hash(Base.invokelatest(getproperty, m, :t))
     end
     @test report_hash() == report_hash()
     @test report_hash().kind == :source
@@ -1155,7 +1155,7 @@ end
 end
 
 @testitem "notebooks find their store in their metadata" begin
-    using Targets: notebook_store, notebook_options, rendered_by_make, default_store_path
+    using Archer: notebook_store, notebook_options, rendered_by_make, default_store_path
     @test notebook_options() === nothing # not in a notebook
     @test notebook_store() === nothing
     @test !rendered_by_make()
@@ -1179,7 +1179,7 @@ end
     SourceFixtures,
     QuartoFixtures,
 ] begin
-    using Targets: param_args
+    using Archer: param_args
     @test param_args(:r, (b = true, a = 0.5, c = "x \"y\"", d = :z, e = 3)) ==
         ["a:0.5", "b:true", "c:\"x \\\"y\\\"\"", "d:\"z\"", "e:3"]
     @test param_args(:r, Dict("k" => 1)) == ["k:1"]
@@ -1201,7 +1201,7 @@ end
 end
 
 @testitem "run_quarto streams the output it captures, and reports failures" begin
-    using Targets: run_quarto
+    using Archer: run_quarto
     if Sys.iswindows()
         @test_skip "needs sh" == ""
     else
@@ -1234,12 +1234,12 @@ end
         write(path, "text")
         loud = tar_quarto(:r, path; quiet = false)
         @test !loud.f.quiet && tar_quarto(:r, path).f.quiet
-        @test Targets.command_hash(loud) == Targets.command_hash(tar_quarto(:r, path))
+        @test Archer.command_hash(loud) == Archer.command_hash(tar_quarto(:r, path))
     end
 end
 
 @testitem "quiet = false prints only while the build runs one job at a time" begin
-    using Targets: BUILD_JOBS, quarto_echo, with
+    using Archer: BUILD_JOBS, quarto_echo, with
     mktempdir() do dir
         path = joinpath(dir, "r.qmd")
         write(path, "text")

@@ -21,7 +21,7 @@ struct StoreLocked <: Exception
 end
 function Base.showerror(io::IO, e::StoreLocked)
     o = e.owner
-    print(io, "another Targets process is using the store at $(e.root)")
+    print(io, "another Archer process is using the store at $(e.root)")
     isempty(o) ||
         print(
             io,
@@ -164,7 +164,7 @@ end
 process_exists(pid::Integer) = FileWatching.Pidfile.isvalidpid(gethostname(), Cuint(pid))
 
 @testitem "a second build of a store is refused while the first holds it" begin
-    using Targets: open_store, lock_store, unlock_store, StoreLocked, lock_path
+    using Archer: open_store, lock_store, unlock_store, StoreLocked, lock_path
     p = tar_pipeline(target(:a, () -> 1))
     mktempdir() do dir
         store = joinpath(dir, "_targets")
@@ -179,7 +179,7 @@ process_exists(pid::Integer) = FileWatching.Pidfile.isvalidpid(gethostname(), Cu
             end
             @test err isa StoreLocked
             @test occursin(
-                "another Targets process is using the store",
+                "another Archer process is using the store",
                 sprint(showerror, err),
             )
             @test occursin("pid $(getpid())", sprint(showerror, err))
@@ -211,7 +211,7 @@ process_exists(pid::Integer) = FileWatching.Pidfile.isvalidpid(gethostname(), Cu
 end
 
 @testitem "a lock left by a process that is gone is taken over" begin
-    using Targets: open_store, lock_store, unlock_store, StoreLocked, lock_path, owner_path
+    using Archer: open_store, lock_store, unlock_store, StoreLocked, lock_path, owner_path
     using Dates: Dates
     using TOML: TOML
     p = tar_pipeline(target(:a, () -> 1))
@@ -246,7 +246,7 @@ end
 end
 
 @testitem "of two processes starting at once, exactly one holds the store" begin
-    using Targets: open_store, lock_store, unlock_store, StoreLocked
+    using Archer: open_store, lock_store, unlock_store, StoreLocked
     mktempdir() do dir
         s = open_store(joinpath(dir, "_targets"))
         tries = map(1:8) do _
