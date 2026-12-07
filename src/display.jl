@@ -92,6 +92,7 @@ mutable struct LiveDisplay <: BuildDisplay
     const lock::ReentrantLock
     const running::Vector{RunningJob}
     const nested::Dict{String, Vector{AbstractString}} # lines under a running job
+    const reporters::Dict{String, Vector{Any}} # what a running job reports (tar_reporter)
     queued::Int
     done::Int
     drawn::Int # footer lines on screen
@@ -104,6 +105,7 @@ LiveDisplay(io::IO, total::Int; now::Float64 = time()) = LiveDisplay(
     ReentrantLock(),
     RunningJob[],
     Dict{String, Vector{AbstractString}}(),
+    Dict{String, Vector{Any}}(),
     0,
     0,
     0,
@@ -125,6 +127,7 @@ end
 finished!(d::LiveDisplay, job::Job) = lock(d.lock) do
     filter!(j -> j.key != job.key, d.running)
     delete!(d.nested, job.key)
+    delete!(d.reporters, job.key)
     return nothing
 end
 
@@ -200,6 +203,20 @@ function set_nested!(d::LiveDisplay, key::AbstractString, lines)
 end
 
 """
+    attach_reporter!(d, key, reporter)
+
+Show what `reporter` (see [`tar_reporter`](@ref)) has recorded on running job
+`key`'s line in the footer, until the job finishes. Ignored for a job that is
+not running.
+"""
+function attach_reporter!(d::LiveDisplay, key::AbstractString, reporter)
+    lock(d.lock) do
+        any(j -> j.key == key, d.running) && push!(get!(d.reporters, key, Any[]), reporter)
+    end
+    return nothing
+end
+
+"""
     redraw!(d, above = nothing; now = time())
 
 Clear the footer, print the log line `above` (if any) where it was, and draw the
@@ -233,9 +250,11 @@ erase_lines(io::IO, n::Int) = print(io, n > 0 ? "\r" * "\e[A\e[2K"^n : "")
     footer_lines(d, now)
 
 A spinner line per running job with its reason and time so far, each followed by
-the job's nested lines, then a counter. Lines are cut to the terminal's width, so
-none wraps. When they do not all fit its height, nested lines are left out, and
-jobs that still do not fit are counted instead.
+the job's nested lines, then a counter. A job that reports one run (through
+[`tar_reporter`](@ref)) shows it on its own line, and several runs as nested
+lines. Lines are cut to the terminal's width, so none wraps. When they do not all
+fit its height, nested lines are left out, and jobs that still do not fit are
+counted instead.
 """
 function footer_lines(d::LiveDisplay, now::Float64)
     rows, cols = displaysize(d.io)
@@ -243,10 +262,7 @@ function footer_lines(d::LiveDisplay, now::Float64)
     room = max(rows - 2, 1)
     n = length(d.running)
     job_line(j) = "$spinner $(j.key) ($(j.reason)) $(format_seconds(now - j.started))"
-    blocks = [
-        AbstractString[job_line(j); [NESTED_INDENT * l for l in get(d.nested, j.key, ())]]
-        for j in d.running
-    ]
+    blocks = [job_block(d, j, job_line(j)) for j in d.running]
     shown, lines = if sum(length, blocks; init = 0) <= room
         n, reduce(vcat, blocks; init = AbstractString[])
     else
@@ -260,6 +276,25 @@ function footer_lines(d::LiveDisplay, now::Float64)
             format_seconds(now - d.started),
     )
     return [fit_width(line, cols - 1) for line in lines]
+end
+
+"""
+Running job `j`'s `line`, then its nested lines. What the job reports goes on
+its line when it is one run, else on nested lines before the others.
+"""
+function job_block(d::LiveDisplay, j::RunningJob, line::AbstractString)
+    reports = report_lines(get(d.reporters, j.key, ()), time_ns())
+    under = AbstractString[]
+    if length(reports) == 1
+        line = line * "  " * last(only(reports))
+    else
+        append!(
+            under,
+            [something(label, "progress") * "  " * text for (label, text) in reports],
+        )
+    end
+    append!(under, get(d.nested, j.key, ()))
+    return AbstractString[line; [NESTED_INDENT * l for l in under]]
 end
 
 fit_width(s::AbstractString, n::Int) = length(s) <= n ? s : first(s, max(n - 1, 0)) * "…"

@@ -132,6 +132,27 @@ integer, or `nothing` leaves the session's random number generator alone.
 [`tar_seed`](@ref) returns the running target's seed, for creating your own random stream
 (e.g. `StableRNG(tar_seed())`).
 
+## Progress of a target
+
+Code that reports how far it has got through a callback, such as a sampler's `progress`
+keyword, can show that on its target's line in the live footer. Give it
+[`tar_reporter`](@ref)`(total)`:
+
+```julia
+@target chain = run_chain(problem, priors, k; iterations, progress = tar_reporter(iterations))
+```
+
+```
+⠹ chain_1 (missing) 12.3s  ━━━━━───────────────  1200/5000   24%  ~38s left  acceptance=0.231
+```
+
+The callback takes a position, or a `NamedTuple` with `iteration` (or `position`), and
+optionally `accepted_count` (shown as the acceptance rate), `chain` (a line per chain under
+the target) and other fields (shown as `name=value`). `tar_reporter(f, total)` maps events
+of another shape with `f` first. Recording an event takes no lock and allocates nothing, so
+it can be called on every iteration. Without a live footer (with `progress = :lines`,
+outside a terminal, or on Slurm workers), it logs a line every tenth of the run instead.
+
 ## Progress of MCMC samplers
 
 A target that samples with a sampler reporting through

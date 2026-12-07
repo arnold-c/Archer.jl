@@ -122,6 +122,7 @@ tar_rerun
 ```@docs
 tar_progress
 tar_poll
+tar_reporter
 tar_mcmc_backend
 ```
 

@@ -1,0 +1,336 @@
+## Reporting progress from a target
+##
+## `tar_reporter(total)` returns a callback for code that reports how far it has
+## got through one, such as a sampler's `progress` keyword. A call records the
+## position (and acceptance count) of the run, or of the chain the event names,
+## in atomic integers: no lock and no allocation, so it can be called on every
+## iteration. The live footer reads them on its own clock and shows them on the
+## target's line. Without a live footer, a line is logged every tenth of the
+## run instead.
+
+const NO_COUNT = -1
+
+"What one run, or one chain of a run, has reported so far."
+mutable struct ReportSlot
+    const chain::Union{Nothing, Int} # the events' `chain`, if they have one
+    const started::UInt64            # `time_ns()` of the first event
+    @atomic position::Int
+    @atomic accepted::Int   # `NO_COUNT` until an event has `accepted_count`
+    @atomic logged::Int     # tenths of the run logged so far
+    @atomic extra::Any      # other fields of a recent event, or `nothing`
+    @atomic next_extra::Int # the position from which the next event's fields are kept
+end
+ReportSlot(chain, started::UInt64) = ReportSlot(chain, started, 0, NO_COUNT, 0, nothing, 0)
+
+"""
+The callback [`tar_reporter`](@ref) returns. It is called with an event, maps
+it with `map`, and records it in the slot of the event's chain.
+"""
+mutable struct TargetReporter{F}
+    const total::Union{Nothing, Int}
+    const map::F
+    const label::Union{Nothing, String}
+    const key::Union{Nothing, String} # the job it reports for, if any
+    const footer::Bool                # whether a live footer shows it (else it logs)
+    const lock::ReentrantLock         # held while a slot is added
+    @atomic slots::Vector{ReportSlot} # replaced, never changed, when a chain first reports
+    @atomic failed::Bool
+end
+
+"""
+    tar_reporter(total = nothing; label = nothing)
+    tar_reporter(f, total = nothing; label = nothing)
+
+A callback for code that reports its progress through one, such as an MCMC
+sampler's `progress` keyword, that shows that progress on the running target's
+line in `tar_make`'s live footer: a bar, the position out of `total`, the
+percentage, the time left at the rate so far, and diagnostics:
+
+```julia
+@target chain = run_chain(problem, priors, k; iterations, progress = tar_reporter(iterations))
+```
+
+```
+⠹ chain_1 (missing) 12.3s  ━━━━━───────────────  1200/5000   24%  ~38s left  acceptance=0.231
+```
+
+The callback takes a position, or a `NamedTuple` event with these fields:
+
+- `iteration` or `position`: how far the run has got (required);
+- `accepted_count`: accepted proposals so far, shown as `acceptance`, the rate;
+- `chain`: the chain the event is about, so that a run of several chains shows
+  a line per chain under the target;
+- anything else is shown as `name=value`, from an event kept every 0.5% of the
+  run (every 100 events without a `total`).
+
+To report events of another shape, pass `f`, which maps an event to one of
+these, or to `nothing` to skip it. Without `total`, the position and time so
+far are shown instead of a bar.
+
+Recording an event takes no lock and allocates nothing unless it has extra
+fields, so the callback can be called on every iteration. Without a live footer
+(with `progress = :lines`, outside a terminal, on another process, or outside a
+build), a line is logged every tenth of a run with a `total` instead. If
+reporting ever fails, the error is logged once and the callback does nothing
+from then on: it never throws into the code it is called from.
+"""
+function tar_reporter(f, total::Union{Nothing, Integer} = nothing; label = nothing)
+    place = running_place()
+    key = place === nothing ? CURRENT_JOB[] : last(place)
+    r = TargetReporter(
+        total === nothing ? nothing : Int(total),
+        f,
+        label === nothing ? nothing : string(label),
+        key,
+        place !== nothing,
+        ReentrantLock(),
+        ReportSlot[],
+        false,
+    )
+    place === nothing || attach_reporter!(first(place), last(place), r)
+    return r
+end
+tar_reporter(total::Union{Nothing, Integer} = nothing; label = nothing) = tar_reporter(
+    identity,
+    total;
+    label,
+)
+
+function (r::TargetReporter)(event)
+    (@atomic :monotonic r.failed) && return nothing
+    mapped = map_event(r, event)
+    mapped === nothing || record!(r, mapped)
+    return nothing
+end
+
+map_event(::TargetReporter{typeof(identity)}, event) = event
+function map_event(r::TargetReporter, event)
+    try
+        return r.map(event)
+    catch exception
+        return fail!(r, exception, catch_backtrace())
+    end
+end
+
+"Record `event` in its chain's slot; it says how far the run has got, and maybe more."
+function record!(r::TargetReporter, event)
+    position = event_position(event)
+    position === nothing &&
+        return fail!(
+            r,
+            ArgumentError(
+                "an event must be a position or have a field `iteration` or `position`, " *
+                    "got `$(repr(event))`",
+            ),
+        )
+    slot = slot_for(r, event_chain(event))
+    @atomic :monotonic slot.position = position
+    accepted = event_accepted(event)
+    accepted === nothing || (@atomic :monotonic slot.accepted = accepted)
+    keep_extra!(r, slot, event_extra(event), position)
+    r.footer || log_progress!(r, slot, position)
+    return nothing
+end
+
+const EVENT_FIELDS = (:iteration, :position, :chain, :accepted_count)
+
+event_position(position::Integer) = Int(position)
+event_position(event::NamedTuple) = hasproperty(event, :iteration) ?
+    Int(event.iteration) :
+    hasproperty(event, :position) ? Int(event.position) : nothing
+event_position(event) = nothing
+
+event_chain(event::NamedTuple) = hasproperty(event, :chain) ? Int(event.chain) : nothing
+event_chain(event) = nothing
+
+event_accepted(event::NamedTuple) = hasproperty(event, :accepted_count) ?
+    Int(event.accepted_count) :
+    nothing
+event_accepted(event) = nothing
+
+event_extra(event::NamedTuple) = Base.structdiff(event, NamedTuple{EVENT_FIELDS})
+event_extra(event) = (;)
+
+"Keep the event's other fields, from one event in every 0.5% of the run."
+keep_extra!(::TargetReporter, ::ReportSlot, ::@NamedTuple{}, ::Int) = nothing
+function keep_extra!(r::TargetReporter, slot::ReportSlot, extra::NamedTuple, position::Int)
+    position < (@atomic :monotonic slot.next_extra) && return nothing
+    @atomic :monotonic slot.extra = extra
+    step = r.total === nothing ? 100 : max(cld(r.total, 200), 1)
+    @atomic :monotonic slot.next_extra = position + step
+    return nothing
+end
+
+"The slot of `chain`, added the first time the chain reports."
+function slot_for(r::TargetReporter, chain::Union{Nothing, Int})
+    for slot in @atomic :acquire r.slots
+        slot.chain == chain && return slot
+    end
+    return lock(r.lock) do
+        slots = @atomic :acquire r.slots
+        i = findfirst(s -> s.chain == chain, slots)
+        i === nothing || return slots[i]
+        slot = ReportSlot(chain, time_ns())
+        @atomic :release r.slots = [slots; slot]
+        return slot
+    end
+end
+
+"Log a line when a run with a `total` reaches another tenth of it."
+function log_progress!(r::TargetReporter, slot::ReportSlot, position::Int)
+    r.total === nothing && return nothing
+    tenths = r.total == 0 ? 10 : clamp(10 * position ÷ r.total, 0, 10)
+    logged = @atomic :monotonic slot.logged
+    tenths > logged || return nothing
+    (@atomicreplace slot.logged logged => tenths).success || return nothing
+    who = join(filter(!isnothing, (r.key, r.label, chain_label(slot))), " ")
+    @info "$(isempty(who) ? "progress" : who): " * String(slot_text(r, slot, time_ns()))
+    return nothing
+end
+
+function fail!(r::TargetReporter, exception, backtrace = nothing)
+    (@atomicswap r.failed = true) && return nothing
+    @error "Reporting progress failed; the run continues without it." exception = (
+        exception,
+        something(backtrace, Base.backtrace()),
+    )
+    return nothing
+end
+
+## What the footer shows
+
+chain_label(slot::ReportSlot) = slot.chain === nothing ? nothing : "chain $(slot.chain)"
+
+"""
+    report_lines(reporters, now) -> Vector{Pair}
+
+`label => text` for each run or chain the `reporters` of a job have reported,
+for the footer. `now` is a `time_ns()` reading.
+"""
+report_lines(reporters, now::UInt64) = [
+    something(r.label, chain_label(slot), Some(nothing)) => slot_text(r, slot, now)
+    for r in reporters
+    for slot in @atomic(:acquire, r.slots)
+]
+
+"The progress of `slot`: a bar, or the position and time so far, then its diagnostics."
+function slot_text(r::TargetReporter, slot::ReportSlot, now::UInt64)
+    position = @atomic :monotonic slot.position
+    seconds = (max(now, slot.started) - slot.started) / 1.0e9
+    text = r.total === nothing ?
+        "$position  $(format_seconds(seconds))" :
+        progress_text(position, r.total, seconds)
+    diagnostics = pairs_text(slot_diagnostics(slot, position))
+    return isempty(diagnostics) ? text : text * "  " * diagnostics
+end
+
+function slot_diagnostics(slot::ReportSlot, position::Int)
+    accepted = @atomic :monotonic slot.accepted
+    rate = accepted == NO_COUNT || position <= 0 ?
+        (;) :
+        (; acceptance = accepted / position)
+    extra = @atomic :monotonic slot.extra
+    return extra === nothing ? rate : merge(rate, extra)
+end
+
+@testitem "tar_reporter shows a run on its target's line, and chains under it" begin
+    using Archer: LiveDisplay, footer_lines, LIVE_DISPLAY, CURRENT_JOB
+    d = LiveDisplay(IOContext(IOBuffer(), :displaysize => (20, 200)), 2; now = 0.0)
+    foreach(
+        k -> push!(d.running, (key = k, reason = :missing, started = 0.0)),
+        ("chain_1", "tuning"),
+    )
+    one, pilot = Archer.with(LIVE_DISPLAY => d, CURRENT_JOB => "chain_1") do
+        tar_reporter(200), Archer.with(() -> tar_reporter(100), CURRENT_JOB => "tuning")
+    end
+    for i in 1:50
+        one((; iteration = i, accepted_count = i ÷ 4, chain = 1))
+    end
+    for c in 1:2, i in 1:(10c)
+        pilot((; iteration = i, chain = c, step_size = 0.123456))
+    end
+    lines = String.(footer_lines(d, 1.0))
+    # one run: on the target's own line
+    @test occursin(
+        r"chain_1 \(missing\) 1\.0s  ━{5}─{15}   50/200   25%  ~.+ left  acceptance=0.24$",
+        lines[1],
+    )
+    # several chains: a line each under the target, with their other fields
+    @test endswith(lines[2], "tuning (missing) 1.0s")
+    @test startswith(lines[3], "    chain 1  ━━─") && endswith(lines[3], "step_size=0.123")
+    @test occursin("20/100   20%", lines[4])
+    @test startswith(lines[5], "0/2 targets done")
+    # nothing shown once the job finishes, and a job that is not running is ignored
+    delete!(d.reporters, "chain_1")
+    @test !any(contains("50/200"), String.(footer_lines(d, 1.0)))
+    Archer.with(() -> tar_reporter(10), LIVE_DISPLAY => d, CURRENT_JOB => "other")
+    @test !haskey(d.reporters, "other")
+end
+
+@testitem "tar_reporter records an event without allocating" begin
+    using Archer: LiveDisplay, LIVE_DISPLAY, CURRENT_JOB
+    d = LiveDisplay(IOBuffer(), 1; now = 0.0)
+    push!(d.running, (key = "chain_1", reason = :missing, started = 0.0))
+    r = Archer.with(() -> tar_reporter(10^6), LIVE_DISPLAY => d, CURRENT_JOB => "chain_1")
+    event(r, i) = r((; iteration = i, accepted_count = i ÷ 2, chain = 1))
+    position(r, i) = r(i)
+    allocations(f, r, i) = @allocated f(r, i)
+    event(r, 1) # the first event of a chain adds its slot
+    position(r, 1)
+    @test allocations(event, r, 2) == 0
+    @test allocations(position, r, 2) == 0
+end
+
+@testitem "tar_reporter logs every tenth of a run without a live footer" begin
+    using Archer: CURRENT_JOB
+    using Test: TestLogger
+    logger = TestLogger()
+    Archer.ScopedValues.with_logger(logger) do
+        Archer.with(CURRENT_JOB => "chain_1") do
+            r = tar_reporter(1000)
+            foreach(i -> r((; iteration = i, chain = 1)), 1:1000)
+        end
+    end
+    messages = [String(l.message) for l in logger.logs]
+    @test length(messages) == 10
+    @test startswith(messages[1], "chain_1 chain 1: ") &&
+        occursin("100/1000   10%", messages[1])
+    @test occursin("1000/1000  100%", messages[10])
+end
+
+@testitem "tar_reporter never throws into the code that calls it" begin
+    bad_event = tar_reporter(10)
+    @test_logs (:error, r"Reporting progress failed") bad_event((; foo = 1))
+    @test_logs bad_event((; iteration = 1)) # quiet from then on
+    bad_map = tar_reporter(e -> error("boom"), 10)
+    @test_logs (:error, r"Reporting progress failed") bad_map(1)
+    # a map can skip events, or reshape them
+    skipping = tar_reporter(e -> nothing, 10)
+    @test_logs skipping(1)
+    @test isempty(@atomic skipping.slots)
+    reshaped = tar_reporter(e -> (; position = e.step), 10)
+    reshaped((; step = 3))
+    slot = only(@atomic reshaped.slots)
+    @test (@atomic slot.position) == 3
+end
+
+@testitem "tar_make shows what a target reports on its line" setup = [SourceFixtures] begin
+    code = """
+    function sample(progress)
+        for i in 1:20
+            sleep(0.03)
+            progress((; iteration = i, accepted_count = i ÷ 2))
+        end
+        return 20
+    end
+    p = tar_pipeline(target(:draws, () -> sample(tar_reporter(20))))
+    """
+    mktempdir() do dir
+        io = IOContext(IOBuffer(), :displaysize => (24, 120))
+        build_source(code, dir; io, progress = :live)
+        @test occursin(
+            r"draws \(missing\) [0-9.]+s  [━─]{20} +\d+/20 .+acceptance=",
+            String(take!(io.io)),
+        )
+    end
+end
