@@ -199,8 +199,7 @@ function parse_target_line(ex, line::LineNumberNode; kind::Symbol = :target)
         "expected `@$kind name = expression`"
     kind === :target &&
         !isempty(args) &&
-        args[1] isa Symbol &&
-        return parse_import_line(args, line, usage, ex)
+        args[1] isa Symbol && return parse_import_line(args, line, usage, ex)
     (!isempty(args) && Meta.isexpr(args[1], :(=)) && args[1].args[1] isa Symbol) ||
         error(location_prefix(line) * "$usage, got `$(ex)`")
     name, body = args[1].args

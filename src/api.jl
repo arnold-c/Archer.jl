@@ -609,10 +609,7 @@ end
             joinpath(dir, "Project.toml"),
             "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
         )
-        write(
-            joinpath(dir, "LocalPreferences.toml"),
-            "[Archer]\non_outdated = \"error\"\n",
-        )
+        write(joinpath(dir, "LocalPreferences.toml"), "[Archer]\non_outdated = \"error\"\n")
         pushfirst!(LOAD_PATH, dir)
         try
             @test outdated_preference() == :error

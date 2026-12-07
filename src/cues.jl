@@ -57,13 +57,7 @@ function expired(cue, built_at::AbstractString, now::Dates.DateTime)
 end
 
 @testitem "cues: age, condition and switched-off rules" begin
-    using Archer:
-        outdated_reason,
-        open_store,
-        write_object,
-        write_meta,
-        Record,
-        CommandHash
+    using Archer: outdated_reason, open_store, write_object, write_meta, Record, CommandHash
     using Dates
     mktempdir() do dir
         s = open_store(joinpath(dir, "_targets"))
