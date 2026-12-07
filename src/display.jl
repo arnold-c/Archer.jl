@@ -5,7 +5,8 @@
 ## lines to show. A `PlainDisplay` prints one line per event. In a terminal, a
 ## `LiveDisplay` keeps a footer under the log instead: a spinner line per running
 ## job and a counter, redrawn by a ticker task. Log lines are printed above the
-## footer, so a job shows up once, as its `✔` or `✖` line, when it finishes.
+## footer, so a job shows up once, as its `✔` or `✖` line, when it finishes. The
+## footer clears only its own lines, so progress bars drawn by targets survive it.
 
 abstract type BuildDisplay end
 
@@ -161,19 +162,30 @@ end
 
 Clear the footer, print the log line `above` (if any) where it was, and draw the
 footer again below it, in one write. Call with `d.lock` held.
+
+Only the footer's own lines are cleared, never the rest of the screen, so output
+below it is left alone: a progress bar drawn by a target, on the cursor's line or
+pinned to the bottom of the terminal (as Term.jl and TerminalLoggers.jl do), is
+not erased on every tick.
 """
 function redraw!(d::LiveDisplay, above = nothing; now::Float64 = time())
     buffer = IOBuffer()
     io = IOContext(buffer, :color => get(d.io, :color, false))
-    d.drawn > 0 && print(io, "\r\e[", d.drawn, "A\e[J")
-    above === nothing || println(io, above)
+    erase_lines(io, d.drawn)
+    # a line written while the footer is live may land on a line another
+    # progress bar was using, so clear it first
+    clear = d.closed ? "" : "\e[2K"
+    above === nothing || println(io, clear, above)
     lines = d.closed ? String[] : footer_lines(d, now)
-    foreach(line -> println(io, line), lines)
+    foreach(line -> println(io, clear, line), lines)
     write(d.io, take!(buffer))
     flush(d.io)
     d.drawn = length(lines)
     return nothing
 end
+
+"Blank the `n` lines above the cursor's, leaving the cursor at the start of the first."
+erase_lines(io::IO, n::Int) = print(io, n > 0 ? "\r" * "\e[A\e[2K"^n : "")
 
 """
     footer_lines(d, now)
@@ -292,10 +304,14 @@ end
     redraw!(d; now = 1.0)
     @test d.drawn == 2
     take!(io)
+    # only the footer's lines are cleared, never the screen below them
     redraw!(d, "done"; now = 1.0)
-    @test startswith(String(take!(io)), "\r\e[2A\e[Jdone\n")
+    out = String(take!(io))
+    @test startswith(out, "\r\e[A\e[2K\e[A\e[2K\e[2Kdone\n\e[2K")
+    @test !occursin("\e[J", out)
+    @test d.drawn == 2
     close!(d)
-    @test String(take!(io)) == "\r\e[2A\e[J\e[?25h"
+    @test String(take!(io)) == "\r\e[A\e[2K\e[A\e[2K\e[?25h"
     redraw!(d, "after") # a closed display prints plain lines
     @test String(take!(io)) == "after\n"
 end
