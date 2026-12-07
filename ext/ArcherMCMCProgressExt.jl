@@ -62,11 +62,16 @@ end
 
 ## The handles `setup` returns
 
-"A run drawn under job `key` of a live display."
-struct FooterRun
-    display::LiveDisplay
-    key::String
+"""
+A run drawn under job `key` of a live display, until drawing it fails.
+MCMCProgress calls a handle from one task at a time, so `failed` needs no lock.
+"""
+mutable struct FooterRun
+    const display::LiveDisplay
+    const key::String
+    failed::Bool
 end
+FooterRun(display::LiveDisplay, key::String) = FooterRun(display, key, false)
 
 "A run shown nowhere: outside the live footer, without a fallback."
 struct Hidden end
@@ -77,12 +82,32 @@ function setup(b::FooterBackend, snapshot)
     return b.fallback === nothing ? Hidden() : setup(b.fallback, snapshot)
 end
 
-refresh(r::FooterRun, snapshot) = set_nested!(
-    r.display,
-    r.key,
-    run_lines(snapshot, time_ns()),
-)
-teardown(r::FooterRun, snapshot) = set_nested!(r.display, r.key, nothing)
+# A failure to draw must not fail the run: MCMCProgress would rethrow it when
+# the run ends, losing the sampler's result. Log it once and stop drawing.
+function refresh(r::FooterRun, snapshot)
+    r.failed && return nothing
+    try
+        set_nested!(r.display, r.key, run_lines(snapshot, time_ns()))
+    catch exception
+        r.failed = true
+        @error "Drawing an MCMC run in the footer failed; the run continues without it." exception = (
+            exception,
+            catch_backtrace(),
+        )
+        clear_lines(r)
+    end
+    return nothing
+end
+teardown(r::FooterRun, snapshot) = clear_lines(r)
+
+"Remove the run's lines from the footer; never throws."
+function clear_lines(r::FooterRun)
+    try
+        set_nested!(r.display, r.key, nothing)
+    catch
+    end
+    return nothing
+end
 
 refresh(::Hidden, snapshot) = nothing
 teardown(::Hidden, snapshot) = nothing

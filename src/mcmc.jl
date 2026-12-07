@@ -105,6 +105,21 @@ end
     @test occursin("[model B] chain 1/1", String(take!(io)))
 end
 
+@testitem "a run whose footer lines fail to draw goes on without them" begin
+    using MCMCProgress
+    using Archer: LiveDisplay
+    ext = Base.get_extension(Archer, :ArcherMCMCProgressExt)
+    d = LiveDisplay(IOBuffer(), 1; now = 0.0)
+    push!(d.running, (key = "draws", reason = :missing, started = 0.0))
+    run = ext.FooterRun(d, "draws")
+    Archer.set_nested!(d, "draws", ["stale"])
+    # a snapshot it cannot draw: logged, not thrown, and its lines removed
+    @test_logs (:error, r"the run continues without it") ext.refresh(run, :not_a_snapshot)
+    @test run.failed && !haskey(d.nested, "draws")
+    @test_logs ext.refresh(run, :not_a_snapshot) # quiet from then on
+    @test ext.teardown(run, :not_a_snapshot) === nothing
+end
+
 @testitem "tar_mcmc_backend is chosen by preferences or arguments" begin
     using MCMCProgress
     footer = tar_mcmc_backend() # the defaults: in the footer, else plain text
