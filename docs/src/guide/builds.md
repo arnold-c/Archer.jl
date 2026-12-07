@@ -161,7 +161,7 @@ The callback takes a position, or a `NamedTuple` with `iteration` (or `position`
 optionally `accepted_count` (shown as the acceptance rate), `chain` (a line per chain under
 the target) and other fields (shown as `name=value`). `tar_reporter(f, total)` maps events
 of another shape with `f` first. Adding `progress = tar_reporter(...)` to a target rebuilds
-nothing: a keyword whose value is a `tar_reporter` call is left out of the target's hash.
+nothing (see [Showing progress rebuilds nothing](#Showing-progress-rebuilds-nothing)).
 Recording an event takes no lock and allocates nothing, so it can be called on every
 iteration. Without a live footer (with `progress = :lines`,
 outside a terminal, or on Slurm workers), it logs a line every tenth of the run instead.
@@ -203,6 +203,34 @@ mcmc_progress_footer = true    # false: always use `mcmc_progress`
 ```
 
 `"term"` needs `using Term`, and `"logging"` needs `using ProgressLogging, TerminalLoggers`.
+
+## Showing progress rebuilds nothing
+
+Code that only shows progress is left out of what Archer hashes, both in a target's own
+code and in the functions it calls, so adding, removing or changing it rebuilds nothing:
+
+- a keyword argument whose value makes a progress display: `progress = tar_reporter(n)`,
+  `backend = tar_mcmc_backend()`, or one of MCMCProgress.jl's backends
+  (`TermBackend(...)`, `PlainTextBackend(...)`, `ProgressLoggingBackend()`), alone or in a
+  tuple;
+- a progress macro, hashed as the code it wraps: ProgressMeter.jl's `@showprogress`,
+  ProgressLogging.jl's `@progress` and `@withprogress`, and its `@logprogress` statements.
+
+Only these forms are recognised. A backend passed positionally
+(`sample(model, TermBackend())`) or made beforehand and passed by name
+(`b = TermBackend(); sample(model; backend = b)`) still counts, as do ProgressMeter's
+`Progress` and `next!` calls. So does everything in code hashed from lowered code, which
+happens only when its source file cannot be found.
+
+!!! warning "Progress flags still rebuild"
+    A plain value that switches progress on or off, such as Turing.jl's
+    `sample(model, NUTS(), 1000; progress = false)`, is part of the hash, so changing it
+    rebuilds the target. Archer can tell that `tar_reporter(n)` or `TermBackend()` only makes
+    a display, but not what a `true`, `false` or `:auto` does once it is passed to someone
+    else's function: in another function, a keyword called `progress` may well change the
+    result, and ignoring it there would keep a stale result without warning. Set such flags
+    outside target code instead, where Archer does not hash them (for Turing,
+    `Turing.setprogress!(false)` in the pipeline script), or accept one rebuild.
 
 ## Following a build from another session
 

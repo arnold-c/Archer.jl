@@ -28,6 +28,10 @@ the run is shown by `fallback`: `"plain"` (MCMCProgress's `PlainTextBackend`),
 (`ProgressLoggingBackend`, which needs `using ProgressLogging, TerminalLoggers`),
 `"none"`, or a backend. With `footer = false`, `fallback` always shows the run.
 
+Passed as a keyword argument (`backend = tar_mcmc_backend()`), it is left out of
+the target's hash, as MCMCProgress's own backends are, so adding it rebuilds
+nothing.
+
 When not given, `footer` and `fallback` are the `mcmc_progress_footer` and
 `mcmc_progress` preferences of Archer. Set them for a project in
 `LocalPreferences.toml`:

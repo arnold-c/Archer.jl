@@ -255,7 +255,9 @@ without_globalrefs(x) = x
 function method_info(d::Discovery, m::Method)
     get!(d.infos, m) do
         exprs = method_source(m)
-        exprs === nothing || return MethodInfo(method_hash(m), source_refs(m.module, exprs))
+        # what only shows progress is not hashed (`without_display`), nor followed
+        exprs === nothing ||
+            return MethodInfo(method_hash(m), source_refs(m.module, without_display(exprs)))
         refs = Tuple{Module, Symbol}[]
         lowered = lowered_source(m)
         lowered === nothing || collect_lowered_refs!(refs, lowered[1])

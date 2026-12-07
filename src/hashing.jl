@@ -22,8 +22,7 @@ method_hash(m::Method) = method_hash(m, Set{Method}())
 
 function method_hash(m::Method, visiting::Set{Method})
     exprs = method_source(m)
-    exprs === nothing ||
-        return CommandHash(canonical_hash(without_reporters(exprs)), :source)
+    exprs === nothing || return CommandHash(canonical_hash(without_display(exprs)), :source)
     lowered = lowered_source(m)
     lowered === nothing && return CommandHash(nothing, :unknown)
     push!(visiting, m)
@@ -190,7 +189,7 @@ function command_hash(t::Target)
         return CommandHash(canonical_hash((:import, string(t.f.from), t.f.check)), :source)
     own = t.source === nothing ?
         method_hash(single_method(t.f, t.name)) :
-        CommandHash(canonical_hash(without_reporters(t.source)), :source)
+        CommandHash(canonical_hash(without_display(t.source)), :source)
     own.hash === nothing && return own
     return CommandHash(
         canonical_hash((own.hash, closure_captures(t.f), target_kind(t), t.pattern)),
@@ -198,20 +197,54 @@ function command_hash(t::Target)
     )
 end
 
-## Arguments that only show progress
+## Code that only shows progress
 ##
-## `progress = tar_reporter(...)` only shows how far a target has got, so it is
-## left out of the code that is hashed: adding or removing it rebuilds nothing.
-## (Code hashed from lowered code, without a source, still includes it.)
+## Showing progress does not change what a target computes, so code that only
+## does that is left out of what is hashed, both in a target's own code and in
+## the functions it calls: adding, removing or changing it rebuilds nothing.
+## That is a keyword argument whose value makes a progress display
+## (`progress = tar_reporter(n)`, `backend = TermBackend()`), and a progress
+## macro, hashed as the code it wraps (`@showprogress for ...` as the loop).
+## Plain values such as `progress = false` still count: only the function they
+## are passed to knows whether they change its result. (Code hashed from lowered
+## code, without a source, still includes all of it.)
 
-"`x` without the keyword arguments whose value is a call to `tar_reporter`."
-without_reporters(x) = x
-without_reporters(xs::AbstractVector) = map(without_reporters, xs)
-function without_reporters(x::Expr)
+"Functions whose calls only make a progress display: Archer's, and MCMCProgress.jl's backends."
+const DISPLAY_CALLS = (
+    :tar_reporter,
+    :tar_mcmc_backend,
+    :TermBackend,
+    :PlainTextBackend,
+    :ProgressLoggingBackend,
+)
+
+"Macros that only show the progress of the code they wrap (ProgressMeter.jl, ProgressLogging.jl)."
+const PROGRESS_MACROS = (
+    Symbol("@showprogress"),
+    Symbol("@progress"),
+    Symbol("@withprogress"),
+)
+
+"Macros that only report progress, as a statement of their own (ProgressLogging.jl)."
+const REPORT_MACROS = (Symbol("@logprogress"),)
+
+"`x` without the code in it that only shows progress."
+without_display(x) = x
+without_display(xs::AbstractVector) = map(without_display, xs)
+function without_display(x::Expr)
+    x.head === :macrocall &&
+        macro_name(x) in PROGRESS_MACROS &&
+        return without_display(wrapped_code(x))
+    x.head === :macrocall && macro_name(x) in REPORT_MACROS && return nothing
     args = Any[]
     for a in x.args
-        reporter_keyword(a) && continue
-        stripped = without_reporters(a)
+        display_keyword(a) && continue
+        x.head === :block &&
+            a isa Expr &&
+            a.head === :macrocall &&
+            macro_name(a) in REPORT_MACROS &&
+            continue
+        stripped = without_display(a)
         # `f(a; progress = tar_reporter(n))` becomes `f(a)`, not `f(a;)`
         emptied = stripped isa Expr &&
             stripped.head === :parameters &&
@@ -222,20 +255,53 @@ function without_reporters(x::Expr)
     return Expr(x.head, args...)
 end
 
-reporter_keyword(a) = a isa Expr &&
-    a.head === :kw &&
-    length(a.args) == 2 &&
-    reporter_call(a.args[2])
-
-reporter_call(x) = false
-function reporter_call(x::Expr)
-    x.head === :do && return reporter_call(x.args[1]) # tar_reporter(n) do e ... end
-    return x.head === :call && reporter_name(x.args[1])
+"The name of the macro `x` calls, qualified or not (`@showprogress`), if it can tell."
+function macro_name(x::Expr)::Union{Nothing, Symbol}
+    name = x.args[1]
+    name isa Symbol && return name
+    name isa GlobalRef && return name.name
+    if name isa Expr && name.head === :. && last(name.args) isa QuoteNode
+        value = last(name.args).value
+        value isa Symbol && return value
+    end
+    return nothing
 end
 
-reporter_name(f) = f === :tar_reporter ||
-    f == GlobalRef(@__MODULE__, :tar_reporter) ||
-    f isa Expr && f.head === :. && last(f.args) == QuoteNode(:tar_reporter)
+"""
+The code a progress macro wraps: its last argument, so that
+`@withprogress name = "fit" begin loop end` is hashed as `loop`.
+"""
+function wrapped_code(x::Expr)
+    args = filter(a -> !(a isa LineNumberNode), x.args[2:end])
+    isempty(args) && return x
+    code = last(args)
+    if code isa Expr && code.head === :block
+        statements = filter(a -> !(a isa LineNumberNode), code.args)
+        length(statements) == 1 && return only(statements)
+    end
+    return code
+end
+
+display_keyword(a) = a isa Expr &&
+    a.head === :kw &&
+    length(a.args) == 2 &&
+    display_value(a.args[2])
+
+"Whether `x` only makes a progress display: a call to one, or a tuple of them."
+display_value(x) = false
+function display_value(x::Expr)
+    x.head === :do && return display_value(x.args[1]) # tar_reporter(n) do e ... end
+    x.head === :call && return display_name(x.args[1])
+    x.head === :tuple && return !isempty(x.args) && all(display_value, x.args)
+    return false
+end
+
+display_name(f::Symbol) = f in DISPLAY_CALLS
+display_name(f::GlobalRef) = f.name in DISPLAY_CALLS
+display_name(f::Expr) = f.head === :. &&
+    last(f.args) isa QuoteNode &&
+    last(f.args).value in DISPLAY_CALLS
+display_name(f) = false
 
 ## Values and files
 
@@ -392,7 +458,7 @@ end
 end
 
 @testitem "progress = tar_reporter(...) is left out of a target's command hash" begin
-    using Archer: command_hash, without_reporters
+    using Archer: command_hash, without_display
     hash_of(body) = command_hash(target(:a, () -> 1; source = Meta.parse(body)))
     plain = hash_of("run(x; n)")
     @test hash_of("run(x; n, progress = tar_reporter(n))") == plain
@@ -406,7 +472,58 @@ end
     @test hash_of("run(x; n, k = 2)") != plain
     @test hash_of("run(x; n, progress = other(n))") != plain
     # code without a reporter is hashed as before
-    @test without_reporters(Meta.parse("f(a;)")) == Meta.parse("f(a;)")
+    @test without_display(Meta.parse("f(a;)")) == Meta.parse("f(a;)")
+end
+
+@testitem "progress backends and macros are left out of hashes too" begin
+    using Archer: command_hash, canonical_hash, without_display
+    hash_of(body) = command_hash(target(:a, () -> 1; source = Meta.parse(body)))
+    plain = hash_of("sample(m; n)")
+    # MCMCProgress backends, Archer's included, alone or together
+    @test hash_of("sample(m; n, backend = tar_mcmc_backend())") == plain
+    @test hash_of("sample(m; n, backend = tar_mcmc_backend(; fallback = \"term\"))") ==
+        plain
+    @test hash_of("sample(m; n, backend = MCMCProgress.TermBackend())") == plain
+    @test hash_of("sample(m; n, backend = (TermBackend(), PlainTextBackend(io)))") == plain
+    @test hash_of("sample(m; n, backend = ProgressLoggingBackend())") == plain
+    # plain values still count: only `sample` knows what they do
+    @test hash_of("sample(m; n, backend = ())") != plain
+    @test hash_of("sample(m; n, progress = false)") != plain
+    @test hash_of("sample(m; n, backend = (TermBackend(), other()))") != plain
+    @test hash_of("sample(m, TermBackend(); n)") != plain # positional, not a keyword
+
+    # progress macros, hashed as the code they wrap
+    same(a, b) = canonical_hash(without_display(Meta.parse(a))) ==
+        canonical_hash(without_display(Meta.parse(b)))
+    loop = "function f(xs)\n    for x in xs\n        g(x)\n    end\nend"
+    @test same(
+        "function f(xs)\n    @showprogress for x in xs\n        g(x)\n    end\nend",
+        loop,
+    )
+    @test same(
+        "function f(xs)\n    ProgressMeter.@showprogress \"fitting\" for x in xs\n        g(x)\n    end\nend",
+        loop,
+    )
+    @test same(
+        "function f(xs)\n    @progress name = \"fit\" for x in xs\n        g(x)\n    end\nend",
+        loop,
+    )
+    @test same(
+        """
+        function f(xs)
+            @withprogress name = "fit" begin
+                for x in xs
+                    g(x)
+                    @logprogress x / length(xs)
+                end
+            end
+        end
+        """,
+        loop,
+    )
+    @test same("@showprogress map(g, xs)", "map(g, xs)")
+    @test !same("@showprogress map(g, xs)", "map(h, xs)") # what it wraps still counts
+    @test !same("@time map(g, xs)", "map(g, xs)")         # other macros still count
 end
 
 @testitem "adding a reporter to a target rebuilds nothing" setup = [SourceFixtures] begin
@@ -429,6 +546,22 @@ end
         helper *
             "p = @pipeline begin\n @target a = helper(3; progress = tar_reporter(3))\nend",
     ))
+    # a progress macro in a function the target calls
+    plain_loop = """
+    macro showprogress(ex)
+        esc(ex)
+    end
+    function total(n)
+        s = 0
+        for x in 1:n
+            s += x
+        end
+        return s
+    end
+    """
+    shown = replace(plain_loop, "    for x" => "    @showprogress for x")
+    pipeline = "p = tar_pipeline(target(:a, () -> total(3)))"
+    @test isempty(rebuilt_after_adding(plain_loop * pipeline, shown * pipeline))
     # any other change still rebuilds
     @test rebuilt_after_adding(
         helper * "p = @pipeline begin\n @target a = helper(3)\nend",
