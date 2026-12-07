@@ -311,12 +311,15 @@ declared_targets(
 ) = [only(template_names(d)) => assemble(d, level, asm)]
 
 # As `tar_map`: grouped by template (in order of first appearance), each
-# target's `group` is its name before this map's suffix.
+# target's `group` is its name before this map's suffix. Its `expansion` is set
+# by the innermost map, as its `group`, and renamed by each map around it.
 function map_targets(m::MapDeclaration, branches::Vector{Level}, asm::Assembly)
     pairs = Pair{Symbol, Pair{Symbol, Target}}[]
     for ((suffix, _), b) in zip(m.branches, branches), (n, t) in level_targets(b, asm)
-        renamed = final_name(n, [(suffix, m.prefix)])
-        push!(pairs, n => (renamed => with_fields(t; group = n)))
+        path = [(suffix, m.prefix)]
+        renamed = final_name(n, path)
+        expansion = t.expansion === nothing ? n : final_name(t.expansion, path)
+        push!(pairs, n => (renamed => with_fields(t; group = n, expansion)))
     end
     templates = unique(first.(pairs))
     return [last(p) for n in templates for p in pairs if first(p) == n]
@@ -384,9 +387,8 @@ end
 
 function without_suffix(name::String, suffix::String, prefix::Bool)
     affix = prefix ? suffix * "_" : "_" * suffix
-    (
-        length(name) > length(affix) && (prefix ? startswith : endswith)(name, affix)
-    ) || return nothing
+    (length(name) > length(affix) && (prefix ? startswith : endswith)(name, affix)) ||
+        return nothing
     return prefix ?
         chop(name; head = length(affix), tail = 0) :
         chop(name; head = 0, tail = length(affix))

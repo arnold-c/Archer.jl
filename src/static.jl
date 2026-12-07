@@ -97,6 +97,7 @@ function suffix_branch(ts::Vector{Target}, suffix::AbstractString)
             deps = rename.(t.deps),
             pattern = map_names(rename, t.pattern),
             group = t.name,
+            expansion = t.expansion === nothing ? t.name : branch_name(t.expansion, suffix),
         )
         for t in ts
     ]
@@ -109,6 +110,33 @@ function branch_name(name::Symbol, suffix::AbstractString)
             "tar_map: suffix `$suffix` gives `$new`, which is not a valid target name; pass `names = ...`",
         ))
     return new
+end
+
+@testitem "mapped targets record the expansion they belong to, nested or not" begin
+    using Archer
+    expansions(ts) = Dict(t.name => t.expansion for t in ts)
+    p = @pipeline begin
+        @target settings = 1
+        @map((a = 1, b = 2)) do bundle
+            @target tuning = bundle + settings
+            @map(1:2) do k
+                @target chain = tuning + k
+            end
+        end
+    end
+    e = expansions(p.targets)
+    @test e[:settings] === nothing
+    @test e[:tuning_a] == e[:tuning_b] == :tuning
+    @test e[:chain_1_a] == e[:chain_2_a] == :chain_a
+    @test e[:chain_1_b] == :chain_b
+    # tar_map, the same way
+    m = tar_map((a = 1, b = 2)) do v
+        (target(:tuning, () -> v), tar_map(k -> target(:chain, () -> v + k), 1:2))
+    end
+    e = expansions(Iterators.flatten(values(m)))
+    @test e[:tuning_a] == :tuning
+    @test e[:chain_1_a] == e[:chain_2_a] == :chain_a
+    @test e[:chain_2_b] == :chain_b
 end
 
 @testitem "tar_map suffixes: keys, simple values, positions or given names" begin

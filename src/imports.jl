@@ -65,9 +65,10 @@ function target(
         :import,
         nothing,
         :thorough,
-        nothing,
-        nothing,
-        nothing,
+        nothing, # source
+        nothing, # group
+        nothing, # expansion
+        nothing, # seed
         1,
         :main,
         :stop,
@@ -136,9 +137,8 @@ function import_reason(store::Store, t::Target, root::AbstractString)
     source === nothing && return :import_missing
     record = read_meta(store, t.name)
     record === nothing && return :missing
-    (
-        record.value_hash == source && record.import_from == string(imp.from)
-    ) || return :import_changed
+    (record.value_hash == source && record.import_from == string(imp.from)) ||
+        return :import_changed
     return nothing
 end
 
