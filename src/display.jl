@@ -93,6 +93,8 @@ mutable struct LiveDisplay <: BuildDisplay
     const running::Vector{RunningJob}
     const nested::Dict{String, Vector{AbstractString}} # lines under a running job
     const reporters::Dict{String, Vector{Any}} # what a running job reports (tar_reporter)
+    const expansions::Dict{String, Symbol} # the map expansion of a running job, if any
+    const expansion_done::Dict{Symbol, Int} # jobs of an expansion finished so far
     queued::Int
     done::Int
     drawn::Int # footer lines on screen
@@ -106,6 +108,8 @@ LiveDisplay(io::IO, total::Int; now::Float64 = time()) = LiveDisplay(
     RunningJob[],
     Dict{String, Vector{AbstractString}}(),
     Dict{String, Vector{Any}}(),
+    Dict{String, Symbol}(),
+    Dict{Symbol, Int}(),
     0,
     0,
     0,
@@ -120,6 +124,8 @@ function started!(d::LiveDisplay, job::Job)
     lock(d.lock) do
         d.queued = max(d.queued - 1, 0)
         push!(d.running, (key = job.key, reason = job.reason, started = time()))
+        expansion = job.target.expansion
+        expansion === nothing || (d.expansions[job.key] = expansion)
         redraw!(d)
     end
 end
@@ -128,6 +134,9 @@ finished!(d::LiveDisplay, job::Job) = lock(d.lock) do
     filter!(j -> j.key != job.key, d.running)
     delete!(d.nested, job.key)
     delete!(d.reporters, job.key)
+    expansion = pop!(d.expansions, job.key, nothing)
+    expansion === nothing ||
+        (d.expansion_done[expansion] = get(d.expansion_done, expansion, 0) + 1)
     return nothing
 end
 
@@ -252,22 +261,23 @@ erase_lines(io::IO, n::Int) = print(io, n > 0 ? "\r" * "\e[A\e[2K"^n : "")
 A spinner line per running job with its reason and time so far, each followed by
 the job's nested lines, then a counter. A job that reports one run (through
 [`tar_reporter`](@ref)) shows it on its own line, and several runs as nested
-lines. Lines are cut to the terminal's width, so none wraps. When they do not all
-fit its height, nested lines are left out, and jobs that still do not fit are
-counted instead.
+lines. When two or more jobs of one map expansion run, they are shown under one
+heading with their count. Lines are cut to the terminal's width, so none wraps.
+When they do not all fit its height, only the first line of each job or heading
+is shown, and those that still do not fit are counted instead.
 """
 function footer_lines(d::LiveDisplay, now::Float64)
     rows, cols = displaysize(d.io)
     spinner = SPINNER[mod1(round(Int, now / TICK_SECONDS), length(SPINNER))]
     room = max(rows - 2, 1)
     n = length(d.running)
-    job_line(j) = "$spinner $(j.key) ($(j.reason)) $(format_seconds(now - j.started))"
-    blocks = [job_block(d, j, job_line(j)) for j in d.running]
-    shown, lines = if sum(length, blocks; init = 0) <= room
-        n, reduce(vcat, blocks; init = AbstractString[])
+    blocks = footer_blocks(d, spinner, now)
+    shown, lines = if sum(b -> length(b.lines), blocks; init = 0) <= room
+        n, reduce(vcat, (b.lines for b in blocks); init = AbstractString[])
     else
-        k = n <= room ? n : room - 1
-        k, AbstractString[first(b) for b in blocks[1:k]]
+        k = length(blocks) <= room ? length(blocks) : room - 1
+        sum(b -> b.jobs, blocks[1:k]; init = 0),
+            AbstractString[first(b.lines) for b in blocks[1:k]]
     end
     n > shown && push!(lines, "  … and $(n - shown) more running")
     push!(
@@ -276,6 +286,42 @@ function footer_lines(d::LiveDisplay, now::Float64)
             format_seconds(now - d.started),
     )
     return [fit_width(line, cols - 1) for line in lines]
+end
+
+"""
+    footer_blocks(d, spinner, now) -> Vector{@NamedTuple{lines, jobs}}
+
+The footer's blocks, in the order their first job started, with the number of
+jobs each shows: a job's block, or for a map expansion with two or more running
+jobs, a heading with their count, then each job's block under it.
+"""
+function footer_blocks(d::LiveDisplay, spinner::Char, now::Float64)
+    elapsed(j) = format_seconds(now - j.started)
+    expansion(j) = get(d.expansions, j.key, nothing)
+    blocks = @NamedTuple{lines::Vector{AbstractString}, jobs::Int}[]
+    headed = Set{Symbol}()
+    for j in d.running
+        e = expansion(j)
+        members = e === nothing ? [j] : filter(m -> expansion(m) === e, d.running)
+        if length(members) == 1
+            line = "$spinner $(j.key) ($(j.reason)) $(elapsed(j))"
+            push!(blocks, (lines = job_block(d, j, line), jobs = 1))
+        elseif !(e in headed)
+            push!(headed, e)
+            done = get(d.expansion_done, e, 0)
+            head = "$spinner $e · $(length(members)) running" *
+                (done > 0 ? " · $done done" : "")
+            under = [l for m in members for l in job_block(d, m, "$(m.key) $(elapsed(m))")]
+            push!(
+                blocks,
+                (
+                    lines = AbstractString[head; NESTED_INDENT .* under],
+                    jobs = length(members),
+                ),
+            )
+        end
+    end
+    return blocks
 end
 
 """
@@ -450,6 +496,46 @@ end
         @test fetch(Threads.@spawn running_place()) == (d, "draws")
     end
     Archer.with(() -> (@test running_place() === nothing), CURRENT_JOB => "draws")
+end
+
+@testitem "the running jobs of a map expansion are grouped under a heading" begin
+    using Archer: LiveDisplay, footer_lines, set_nested!
+    function display(rows)
+        d = LiveDisplay(IOContext(IOBuffer(), :displaysize => (rows, 80)), 6; now = 0.0)
+        for (k, e) in (("chain_1_a", :chain_a), ("tuning_b", :tuning), ("chain_2_a", :chain_a))
+            push!(d.running, (key = k, reason = :missing, started = 0.0))
+            d.expansions[k] = e
+        end
+        d.expansion_done[:chain_a] = 1
+        set_nested!(d, "chain_2_a", ["model A"])
+        return d
+    end
+    lines = footer_lines(display(20), 2.0)
+    @test endswith(lines[1], " chain_a · 2 running · 1 done")
+    @test lines[2:4] == ["    chain_1_a 2.0s", "    chain_2_a 2.0s", "        model A"]
+    @test endswith(lines[5], " tuning_b (missing) 2.0s") # alone in its expansion
+    @test startswith(lines[6], "0/6 targets done · 3 running")
+    # without room for everything, a heading stands for its jobs
+    lines = footer_lines(display(4), 2.0)
+    @test length(lines) == 3
+    @test endswith(lines[1], " chain_a · 2 running · 1 done")
+    @test endswith(lines[2], " tuning_b (missing) 2.0s")
+end
+
+@testitem "tar_make groups the running targets of a map" setup = [SourceFixtures] begin
+    code = """
+    p = @pipeline begin
+        @map(1:2) do k
+            @target chain = (sleep(0.5); k)
+        end
+    end
+    """
+    mktempdir() do dir
+        io = IOBuffer()
+        build_source(code, dir; io, progress = :live, jobs = 2)
+        out = String(take!(io))
+        @test occursin(r" chain · 2 running\n\e\[2K    chain_1 [0-9.]+s\n\e\[2K    chain_2 ", out)
+    end
 end
 
 @testitem "progress lines: a bar, the count and the time left" begin
