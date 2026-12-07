@@ -114,8 +114,6 @@ teardown(::Hidden, snapshot) = nothing
 
 ## The lines of a run
 
-const BAR_WIDTH = 20
-
 """
     run_lines(snapshot, now)
 
@@ -148,13 +146,11 @@ function chain_line(chain, n::Int, width::Int, now::UInt64)
 end
 
 "A bar, the position, and an estimate of the time left, for a phase of known length."
-function progress_text(kind::Determinate, position::Int, seconds::Real)
-    total = kind.total
-    fraction = total == 0 ? 1.0 : position / total
-    count = lpad("$position/$total", 2 * ndigits(total) + 1)
-    percent = lpad("$(round(Int, 100 * fraction))%", 4)
-    return bar(fraction) * "  $count  $percent" * time_left(fraction, seconds)
-end
+progress_text(kind::Determinate, position::Int, seconds::Real) = Archer.progress_text(
+    position,
+    kind.total,
+    seconds,
+)
 progress_text(
     ::Counting,
     position::Int,
@@ -162,26 +158,8 @@ progress_text(
 ) = "$position  $(format_seconds(seconds))"
 progress_text(::Binary, ::Int, seconds::Real) = format_seconds(seconds)
 
-"A bar `fraction` full, readable without colour too."
-function bar(fraction::Real)
-    filled = clamp(round(Int, fraction * BAR_WIDTH), 0, BAR_WIDTH)
-    done, rest = "━"^filled, "─"^(BAR_WIDTH - filled)
-    return styled"{success:$done}{shadow:$rest}"
-end
-
-"The time left at the rate so far, or nothing before the first step and after the last."
-time_left(fraction::Real, seconds::Real) = 0 < fraction < 1 ?
-    "  ~$(format_seconds(seconds * (1 - fraction) / fraction)) left" :
-    ""
-
 "A chain's diagnostics as `name=value` pairs, or `\"\"` when it has none."
 diagnostics_text(::Nothing, ::Int) = ""
-function diagnostics_text(rows, index::Int)
-    text = join(("$name=$(short(value))" for (name, value) in pairs(rows[index])), ", ")
-    return replace(text, r"\s" => " ")
-end
-
-short(x::AbstractFloat) = round(x; sigdigits = 3)
-short(x) = x
+diagnostics_text(rows, index::Int) = Archer.pairs_text(rows[index])
 
 end

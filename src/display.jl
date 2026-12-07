@@ -272,6 +272,44 @@ function format_seconds(s::Real)
     return "$(hours)h $(lpad(minutes, 2, '0'))m"
 end
 
+## Pieces of progress lines, for code that reports how far it has got
+
+const BAR_WIDTH = 20
+
+"""
+    progress_text(position, total, seconds)
+
+A bar, `position/total`, the percentage, and the time left at the rate of the
+`seconds` taken so far.
+"""
+function progress_text(position::Integer, total::Integer, seconds::Real)
+    fraction = total == 0 ? 1.0 : position / total
+    count = lpad("$position/$total", 2 * ndigits(total) + 1)
+    percent = lpad("$(round(Int, 100 * fraction))%", 4)
+    return progress_bar(fraction) * "  $count  $percent" * time_left(fraction, seconds)
+end
+
+"A bar `fraction` full, readable without colour too."
+function progress_bar(fraction::Real)
+    filled = clamp(round(Int, fraction * BAR_WIDTH), 0, BAR_WIDTH)
+    done, rest = "━"^filled, "─"^(BAR_WIDTH - filled)
+    return styled"{success:$done}{shadow:$rest}"
+end
+
+"The time left at the rate so far, or `\"\"` before the first step and after the last."
+time_left(fraction::Real, seconds::Real) = 0 < fraction < 1 ?
+    "  ~$(format_seconds(seconds * (1 - fraction) / fraction)) left" :
+    ""
+
+"The fields of `row` as `name=value` pairs on one line, with numbers shortened."
+function pairs_text(row)
+    text = join(("$name=$(short_value(value))" for (name, value) in pairs(row)), ", ")
+    return replace(text, r"\s" => " ")
+end
+
+short_value(x::AbstractFloat) = round(x; sigdigits = 3)
+short_value(x) = x
+
 ## Log messages from targets, printed above the footer
 
 """
@@ -377,6 +415,14 @@ end
         @test fetch(Threads.@spawn running_place()) == (d, "draws")
     end
     Archer.with(() -> (@test running_place() === nothing), CURRENT_JOB => "draws")
+end
+
+@testitem "progress lines: a bar, the count and the time left" begin
+    using Archer: progress_text, pairs_text
+    @test String(progress_text(50, 200, 2.0)) ==
+        "━"^5 * "─"^15 * "   50/200   25%  ~6.0s left"
+    @test endswith(String(progress_text(200, 200, 8.0)), "200/200  100%") # no time left
+    @test pairs_text((acceptance = 0.81234, note = "a\nb")) == "acceptance=0.812, note=a b"
 end
 
 @testitem "a live display prints log lines above its footer" begin
