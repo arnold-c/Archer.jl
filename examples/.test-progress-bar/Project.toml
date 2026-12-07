@@ -1,0 +1,10 @@
+[deps]
+Archer = "ccd79084-dcf1-4aa0-8fea-6744ff5e7af6"
+Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
+MCMCProgress = "06619955-6986-4d5d-aa75-cd81f72cf3a1"
+ProgressLogging = "33c8b6b6-d38a-422a-b730-caa89a2f386c"
+Term = "22787eb5-b846-44ae-b979-8e399b8463ab"
+TerminalLoggers = "5d786b92-1e48-4d6f-9151-6b4477ca9bed"
+
+[sources]
+Archer = {rev = "ec34f8115c022b002e146df510569661636c3f88", url = "../.."}
