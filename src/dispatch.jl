@@ -6,6 +6,9 @@
 
 const CURRENT_SLOTS = ScopedValue{Int}(0)
 
+"The key of the job running in this task (or a task it started), else `nothing`."
+const CURRENT_JOB = ScopedValue{Union{Nothing, String}}(nothing)
+
 """
     tar_slots()
 
@@ -58,7 +61,7 @@ interrupt (Ctrl-C), which stops the build.
 """
 function execute_granted(job::Job, slots::Int; inline::Bool = false)
     try
-        return with(() -> execute(job), CURRENT_SLOTS => slots)
+        return with(() -> execute(job), CURRENT_SLOTS => slots, CURRENT_JOB => job.key)
     catch e
         inline && e isa InterruptException && rethrow()
         return JobResult(job, nothing, "", (;), 0.0, e, catch_backtrace())
@@ -167,9 +170,8 @@ end
 # Branching targets are planned as usual: whether a branch needs a job is
 # decided branch by branch.
 function needs_job(ctx::BuildContext, t::Target)
-    is_import(
-        t,
-    ) && return false # settled before any job starts, so a failed check stops at once
+    is_import(t) &&
+        return false # settled before any job starts, so a failed check stops at once
     t.pattern === nothing || return true
     isempty(upstream_failures(ctx, t)) || return false
     d = decision_for!(ctx, t)
@@ -538,8 +540,8 @@ end
             slots == granted(s, jobs) || return false
             (s.main || jobs == 1) && task != me && return false # runs in the calling task
             for d in dep_indices(i, s)
-                get(position, (name(d), :exit), typemax(Int)) <
-                    position[(n, :enter)] || return false
+                get(position, (name(d), :exit), typemax(Int)) < position[(n, :enter)] ||
+                    return false
             end
         end
         used = 0
@@ -558,8 +560,8 @@ end
         stopped = false
         for e in events
             if e.status === :started
-                stopped && return final,
-                    false # nothing starts once a failure stops the build
+                stopped &&
+                    return final, false # nothing starts once a failure stops the build
                 push!(running, e.key)
             elseif e.status in (:built, :errored, :blocked, :skipped)
                 delete!(running, e.key)
@@ -780,8 +782,8 @@ end
         isempty(e.sent_to_dead) || return false
         events = read_events(open_store(store))
         lost = Set(Symbol.(e.lost))
-        Set(Symbol(ev.key) for ev in events if ev.status === :errored) ==
-            lost || return false
+        Set(Symbol(ev.key) for ev in events if ev.status === :errored) == lost ||
+            return false
         # the build stops only once no worker is left
         summary === nothing && return length(e.dead) == workers
         blocked = blocked_by(spec, lost)

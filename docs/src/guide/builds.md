@@ -132,6 +132,43 @@ integer, or `nothing` leaves the session's random number generator alone.
 [`tar_seed`](@ref) returns the running target's seed, for creating your own random stream
 (e.g. `StableRNG(tar_seed())`).
 
+## Progress of MCMC samplers
+
+A target that samples with a sampler reporting through
+[MCMCProgress.jl](https://github.com/JuliaBayes/MCMCProgress.jl) can show the run under
+itself in the live footer. Give the sampler [`tar_mcmc_backend`](@ref)`()` as its backend
+(with `using MCMCProgress`):
+
+```julia
+progress(; label = "model A", nchains = 4, backend = tar_mcmc_backend()) do run
+    # ... open_phase!, advance!, close_phase! for each chain
+end
+```
+
+```
+⠹ draws (missing) 2.1s
+    model A
+    chain 1/2  Sampling  ━━━━━━━━━━━━────────  124/200   62%  ~1.2s left
+    chain 2/2  Warmup    ━━━━━━━━━───────────   90/200   45%  ~2.0s left
+      acceptance=0.81, divergences=0
+1/3 targets done · 1 running · 1 queued · 3.0s
+```
+
+Each chain shows its phase, its position and an estimate of the time left in the phase,
+then its diagnostics if the run reports any. When the footer has no room for every run,
+only the targets are shown. Outside the live footer (with `progress = :lines`, outside a
+terminal, on another process, or outside a build), the run is shown by another
+MCMCProgress backend instead: plain text by default. Choose it, or turn the footer off,
+in `LocalPreferences.toml`:
+
+```toml
+[Archer]
+mcmc_progress = "term"         # "plain" (default), "term", "logging" or "none"
+mcmc_progress_footer = true    # false: always use `mcmc_progress`
+```
+
+`"term"` needs `using Term`, and `"logging"` needs `using ProgressLogging, TerminalLoggers`.
+
 ## Following a build from another session
 
 ```julia

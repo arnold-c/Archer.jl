@@ -10,9 +10,13 @@
 # Run in a terminal (the footer is only drawn when stdout is a TTY), with threads
 # so the jobs overlap and the footer ticks on the interactive thread:
 #
+#     julia --project=. -t 4,1 script.jl footer   # tar_mcmc_backend: runs under their target
+#     julia --project=. -t 4,1 script.jl lines    # tar_mcmc_backend, Archer footer off
 #     julia --project=. -t 4,1 script.jl term     # MCMCProgress TermBackend
 #     julia --project=. -t 4,1 script.jl logging  # MCMCProgress ProgressLoggingBackend
-#     julia --project=. -t 4,1 script.jl lines    # TermBackend, Archer footer off
+#
+# Outside the live footer (`lines`), `tar_mcmc_backend` hands runs to the backend
+# named by the `mcmc_progress` preference in LocalPreferences.toml: Term here.
 
 using MCMCProgress
 using Term
@@ -21,28 +25,39 @@ using TerminalLoggers: TerminalLogger
 using Logging: with_logger
 using Archer
 
+const WARMUP = 100
 const DRAWS = 200
 const STEP_SECONDS = 0.02
 const JOBS = 4
 
 ## The samplers
 
+"Run `steps` fake iterations of a phase called `name` on `chain`."
+function run_phase!(chain, name, steps)
+    phase = open_phase!(chain, name, Determinate(steps))
+    for step in 1:steps
+        sleep(STEP_SECONDS)
+        advance!(phase, step)
+    end
+    close_phase!(phase)
+    return nothing
+end
+
 function fake_sampler(backend, label)
-    progress(; label, nchains = 2, backend) do run
+    # a made-up acceptance rate per chain, shown as live diagnostics
+    acceptance() = [(acceptance = 0.6 + 0.3 * rand(),) for _ in 1:2]
+    progress(; label, nchains = 2, backend, diagnostics = acceptance) do run
         @sync for chain in 1:2
             Threads.@spawn begin
-                phase = open_phase!(chain_at(run, chain), "Sampling", Determinate(DRAWS))
-                for draw in 1:DRAWS
-                    sleep(STEP_SECONDS)
-                    advance!(phase, draw)
-                end
-                close_phase!(phase)
+                run_phase!(chain_at(run, chain), "Warmup", WARMUP)
+                run_phase!(chain_at(run, chain), "Sampling", DRAWS)
             end
         end
     end
     return DRAWS
 end
 
+sample_footer(label) = fake_sampler(tar_mcmc_backend(), label)
 sample_term(label) = fake_sampler(TermBackend(), label)
 sample_logging(label) = with_logger(
     () -> fake_sampler(ProgressLoggingBackend(), label),
@@ -127,8 +142,13 @@ function build_pipeline(sampler)
 end
 
 function main(args)
-    mode = isempty(args) ? "term" : first(args)
-    sampler = mode == "logging" ? sample_logging : sample_term
+    mode = isempty(args) ? "footer" : first(args)
+    sampler = Dict(
+        "footer" => sample_footer,
+        "lines" => sample_footer,
+        "term" => sample_term,
+        "logging" => sample_logging,
+    )[mode]
     display_mode = mode == "lines" ? :lines : :live
     pipeline = build_pipeline(sampler)
     mktempdir() do store_dir

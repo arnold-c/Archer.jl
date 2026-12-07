@@ -7,6 +7,8 @@
 ## job and a counter, redrawn by a ticker task. Log lines are printed above the
 ## footer, so a job shows up once, as its `✔` or `✖` line, when it finishes. The
 ## footer clears only its own lines, so progress bars drawn by targets survive it.
+## Code running in a job can show lines of its own, indented under the job's
+## line (`set_nested!`), such as the progress of an MCMC run.
 
 abstract type BuildDisplay end
 
@@ -89,6 +91,7 @@ mutable struct LiveDisplay <: BuildDisplay
     const started::Float64
     const lock::ReentrantLock
     const running::Vector{RunningJob}
+    const nested::Dict{String, Vector{AbstractString}} # lines under a running job
     queued::Int
     done::Int
     drawn::Int # footer lines on screen
@@ -100,6 +103,7 @@ LiveDisplay(io::IO, total::Int; now::Float64 = time()) = LiveDisplay(
     now,
     ReentrantLock(),
     RunningJob[],
+    Dict{String, Vector{AbstractString}}(),
     0,
     0,
     0,
@@ -118,10 +122,11 @@ function started!(d::LiveDisplay, job::Job)
     end
 end
 
-finished!(d::LiveDisplay, job::Job) = lock(
-    () -> (filter!(j -> j.key != job.key, d.running); nothing),
-    d.lock,
-)
+finished!(d::LiveDisplay, job::Job) = lock(d.lock) do
+    filter!(j -> j.key != job.key, d.running)
+    delete!(d.nested, job.key)
+    return nothing
+end
 
 target_done!(d::LiveDisplay) = lock(() -> (d.done += 1; nothing), d.lock)
 
@@ -129,7 +134,7 @@ function showing(f, d::LiveDisplay)
     print(d.io, "\e[?25l") # hide the cursor while the footer is drawn
     Threads.@spawn :interactive tick!(d)
     try
-        return with_display_logger(f, d)
+        return with(() -> with_display_logger(f, d), LIVE_DISPLAY => d)
     finally
         close!(d)
     end
@@ -153,6 +158,43 @@ function close!(d::LiveDisplay)
         d.closed = true
         redraw!(d)
         print(d.io, "\e[?25h")
+    end
+    return nothing
+end
+
+## Lines nested under a job
+
+const NESTED_INDENT = "    "
+
+"The live display of the build running in this task, else `nothing`."
+const LIVE_DISPLAY = ScopedValue{Union{Nothing, LiveDisplay}}(nothing)
+
+"""
+    running_place() -> Union{Nothing, Tuple{LiveDisplay, String}}
+
+The live display of the build and the key of the job running in this task (or in
+a task it started), for showing lines under the job with [`set_nested!`](@ref);
+`nothing` outside a job, or when the build has no live display.
+"""
+function running_place()
+    d, key = LIVE_DISPLAY[], CURRENT_JOB[]
+    return d === nothing || key === nothing ? nothing : (d, key)
+end
+
+"""
+    set_nested!(d, key, lines)
+
+Show `lines` indented under running job `key` in the footer, from its next
+redraw until the job finishes, or until `lines` is `nothing`. Lines for a job
+that is not running are dropped. Safe to call from any task.
+"""
+function set_nested!(d::LiveDisplay, key::AbstractString, lines)
+    lock(d.lock) do
+        if lines === nothing || !any(j -> j.key == key, d.running)
+            delete!(d.nested, key)
+        else
+            d.nested[key] = collect(AbstractString, lines)
+        end
     end
     return nothing
 end
@@ -190,20 +232,27 @@ erase_lines(io::IO, n::Int) = print(io, n > 0 ? "\r" * "\e[A\e[2K"^n : "")
 """
     footer_lines(d, now)
 
-A spinner line per running job with its reason and time so far, then a counter.
-Lines are cut to the terminal's width, so none wraps, and jobs that do not fit
-its height are counted instead.
+A spinner line per running job with its reason and time so far, each followed by
+the job's nested lines, then a counter. Lines are cut to the terminal's width, so
+none wraps. When they do not all fit its height, nested lines are left out, and
+jobs that still do not fit are counted instead.
 """
 function footer_lines(d::LiveDisplay, now::Float64)
     rows, cols = displaysize(d.io)
     spinner = SPINNER[mod1(round(Int, now / TICK_SECONDS), length(SPINNER))]
     room = max(rows - 2, 1)
     n = length(d.running)
-    shown = n <= room ? n : room - 1
-    lines = String[
-        "$spinner $(j.key) ($(j.reason)) $(format_seconds(now - j.started))"
-        for j in d.running[1:shown]
+    job_line(j) = "$spinner $(j.key) ($(j.reason)) $(format_seconds(now - j.started))"
+    blocks = [
+        AbstractString[job_line(j); [NESTED_INDENT * l for l in get(d.nested, j.key, ())]]
+        for j in d.running
     ]
+    shown, lines = if sum(length, blocks; init = 0) <= room
+        n, reduce(vcat, blocks; init = AbstractString[])
+    else
+        k = n <= room ? n : room - 1
+        k, AbstractString[first(b) for b in blocks[1:k]]
+    end
     n > shown && push!(lines, "  … and $(n - shown) more running")
     push!(
         lines,
@@ -294,6 +343,40 @@ end
     @test length(lines) == 4
     @test lines[3] == "  … and 3 more running"
     @test all(l -> length(l) <= 29, lines)
+end
+
+@testitem "a job's nested lines show under it in the live footer" begin
+    using Archer: LiveDisplay, footer_lines, set_nested!, running_place
+    using Archer: LIVE_DISPLAY, CURRENT_JOB
+    running(d, keys...) = foreach(
+        k -> push!(d.running, (key = k, reason = :missing, started = 0.0)),
+        keys,
+    )
+    d = LiveDisplay(IOContext(IOBuffer(), :displaysize => (10, 60)), 2; now = 0.0)
+    running(d, "draws", "other")
+    set_nested!(d, "draws", ["model A", "chain 1/2"])
+    set_nested!(d, "gone", ["dropped"]) # not running
+    @test !haskey(d.nested, "gone")
+    lines = footer_lines(d, 1.0)
+    @test endswith(lines[1], " draws (missing) 1.0s")
+    @test lines[2:3] == ["    model A", "    chain 1/2"]
+    @test endswith(lines[4], " other (missing) 1.0s")
+    @test startswith(lines[5], "0/2 targets done")
+    set_nested!(d, "draws", nothing)
+    @test length(footer_lines(d, 1.0)) == 3
+    # when they do not fit, nested lines are left out, not the jobs
+    small = LiveDisplay(IOContext(IOBuffer(), :displaysize => (4, 60)), 2; now = 0.0)
+    running(small, "draws", "other")
+    set_nested!(small, "draws", ["model A", "chain 1/2"])
+    lines = footer_lines(small, 1.0)
+    @test length(lines) == 3 && !any(contains("model A"), lines)
+    # the job running in a task, and in the tasks it starts
+    @test running_place() === nothing
+    Archer.with(LIVE_DISPLAY => d, CURRENT_JOB => "draws") do
+        @test running_place() == (d, "draws")
+        @test fetch(Threads.@spawn running_place()) == (d, "draws")
+    end
+    Archer.with(() -> (@test running_place() === nothing), CURRENT_JOB => "draws")
 end
 
 @testitem "a live display prints log lines above its footer" begin

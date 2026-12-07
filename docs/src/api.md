@@ -122,6 +122,7 @@ tar_rerun
 ```@docs
 tar_progress
 tar_poll
+tar_mcmc_backend
 ```
 
 ## Viewing the pipeline

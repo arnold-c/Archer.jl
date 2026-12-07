@@ -357,6 +357,8 @@ terminal), the jobs still running stay in a footer below the log, each with a
 spinner and its time so far, above a count of the targets done, running and
 queued; console log messages from targets are printed above the footer, but
 what targets print straight to `stdout` can disturb it until the next redraw.
+MCMC samplers reporting through MCMCProgress.jl can show their runs under their
+target in the footer: see [`tar_mcmc_backend`](@ref).
 With `progress = :lines`, a `▶ name (reason)` line also marks each start.
 """
 tar_make(p::Pipeline; kwargs...) = Base.invokelatest(build_pipeline, p; kwargs...)
@@ -1342,10 +1344,8 @@ end
         before = previous === nothing ? nothing : combinations(dir)
         s = build_source(code, dir; jobs)
         issubset(s.built, [o.name for o in predicted]) || return false
-        issubset(
-            [o.name for o in predicted if o.reason !== :upstream_outdated],
-            s.built,
-        ) || return false
+        issubset([o.name for o in predicted if o.reason !== :upstream_outdated], s.built) ||
+            return false
         if previous !== nothing
             after = combinations(dir)
             for name in (:m, :x, :h)

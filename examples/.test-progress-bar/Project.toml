@@ -7,4 +7,4 @@ Term = "22787eb5-b846-44ae-b979-8e399b8463ab"
 TerminalLoggers = "5d786b92-1e48-4d6f-9151-6b4477ca9bed"
 
 [sources]
-Archer = {rev = "ec34f8115c022b002e146df510569661636c3f88", url = "../.."}
+Archer = {path = "../.."}

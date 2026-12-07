@@ -103,6 +103,9 @@ export Executor, TaskExecutor, DistributedExecutor
 
 include("display.jl")
 
+include("mcmc.jl")
+export tar_mcmc_backend
+
 include("make.jl")
 export tar_make, tar_outdated, BuildSummary
 
