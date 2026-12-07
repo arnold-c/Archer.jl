@@ -6,7 +6,7 @@ module ArcherMCMCProgressExt
 # (a target's), and `refresh` and `teardown` from its own refresh task, which
 # only hands finished lines to the footer: Archer's ticker draws them.
 
-using Archer: Archer, LiveDisplay, format_seconds, running_place, set_nested!
+using Archer: Archer, LiveDisplay, format_seconds, running_place, set_nested!, set_status!
 using MCMCProgress:
     MCMCProgress,
     AbstractBackend,
@@ -87,7 +87,7 @@ end
 function refresh(r::FooterRun, snapshot)
     r.failed && return nothing
     try
-        set_nested!(r.display, r.key, run_lines(snapshot, time_ns()))
+        draw!(r, snapshot, time_ns())
     catch exception
         r.failed = true
         @error "Drawing an MCMC run in the footer failed; the run continues without it." exception = (
@@ -100,9 +100,23 @@ function refresh(r::FooterRun, snapshot)
 end
 teardown(r::FooterRun, snapshot) = clear_lines(r)
 
-"Remove the run's lines from the footer; never throws."
+"""
+Show the run in the footer: a run of one chain on its target's line, since the
+target names it (as when each chain is its own target), else under it.
+"""
+function draw!(r::FooterRun, snapshot, now::UInt64)
+    if length(snapshot.chains) == 1
+        set_status!(r.display, r.key, single_chain_text(snapshot, now))
+    else
+        set_nested!(r.display, r.key, run_lines(snapshot, now))
+    end
+    return nothing
+end
+
+"Remove the run from the footer; never throws."
 function clear_lines(r::FooterRun)
     try
+        set_status!(r.display, r.key, nothing)
         set_nested!(r.display, r.key, nothing)
     catch
     end
@@ -132,17 +146,28 @@ function run_lines(snapshot, now::UInt64)
     return lines
 end
 
+"The phase, progress and diagnostics of a run's only chain, on one line."
+function single_chain_text(snapshot, now::UInt64)
+    chain = only(snapshot.chains)
+    text = chain_text(chain, 0, now)
+    diagnostics = diagnostics_text(snapshot.diagnostics, chain.index)
+    return isempty(diagnostics) ? text : text * "  " * diagnostics
+end
+
 phase_name_width(chain) = isempty(chain.phases) ? 0 : textwidth(last(chain.phases).name)
 
-function chain_line(chain, n::Int, width::Int, now::UInt64)
-    label = "chain $(chain.index)/$n"
-    chain.outcome === nothing || return "$label  $(chain.outcome)"
-    isempty(chain.phases) && return "$label  starting"
+chain_line(chain, n::Int, width::Int, now::UInt64) = "chain $(chain.index)/$n  " *
+    chain_text(chain, width, now)
+
+"How far a chain has got: its phase (padded to `width`) and its progress in it."
+function chain_text(chain, width::Int, now::UInt64)
+    chain.outcome === nothing || return string(chain.outcome)
+    isempty(chain.phases) && return "starting"
     phase = last(chain.phases)
     name = rpad(phase.name, width)
-    phase.closed === nothing || return "$label  $name  done"
+    phase.closed === nothing || return "$name  done"
     seconds = (max(now, phase.opened) - phase.opened) / 1.0e9
-    return "$label  $name  " * progress_text(phase.kind, phase.position, seconds)
+    return "$name  " * progress_text(phase.kind, phase.position, seconds)
 end
 
 "A bar, the position, and an estimate of the time left, for a phase of known length."

@@ -92,6 +92,7 @@ mutable struct LiveDisplay <: BuildDisplay
     const lock::ReentrantLock
     const running::Vector{RunningJob}
     const nested::Dict{String, Vector{AbstractString}} # lines under a running job
+    const statuses::Dict{String, AbstractString} # text on a running job's line
     const reporters::Dict{String, Vector{Any}} # what a running job reports (tar_reporter)
     const expansions::Dict{String, Symbol} # the map expansion of a running job, if any
     const expansion_done::Dict{Symbol, Int} # jobs of an expansion finished so far
@@ -107,6 +108,7 @@ LiveDisplay(io::IO, total::Int; now::Float64 = time()) = LiveDisplay(
     ReentrantLock(),
     RunningJob[],
     Dict{String, Vector{AbstractString}}(),
+    Dict{String, AbstractString}(),
     Dict{String, Vector{Any}}(),
     Dict{String, Symbol}(),
     Dict{Symbol, Int}(),
@@ -133,6 +135,7 @@ end
 finished!(d::LiveDisplay, job::Job) = lock(d.lock) do
     filter!(j -> j.key != job.key, d.running)
     delete!(d.nested, job.key)
+    delete!(d.statuses, job.key)
     delete!(d.reporters, job.key)
     expansion = pop!(d.expansions, job.key, nothing)
     expansion === nothing ||
@@ -206,6 +209,24 @@ function set_nested!(d::LiveDisplay, key::AbstractString, lines)
             delete!(d.nested, key)
         else
             d.nested[key] = collect(AbstractString, lines)
+        end
+    end
+    return nothing
+end
+
+"""
+    set_status!(d, key, text)
+
+Show `text` on running job `key`'s line in the footer, as for one run reported
+with [`tar_reporter`](@ref), until the job finishes or `text` is `nothing`.
+Ignored for a job that is not running. Safe to call from any task.
+"""
+function set_status!(d::LiveDisplay, key::AbstractString, text)
+    lock(d.lock) do
+        if text === nothing || !any(j -> j.key == key, d.running)
+            delete!(d.statuses, key)
+        else
+            d.statuses[key] = text
         end
     end
     return nothing
@@ -325,11 +346,14 @@ function footer_blocks(d::LiveDisplay, spinner::Char, now::Float64)
 end
 
 """
-Running job `j`'s `line`, then its nested lines. What the job reports goes on
-its line when it is one run, else on nested lines before the others.
+Running job `j`'s `line`, then its nested lines. What the job reports (its
+status and reporters) goes on its line when it is one run, else on nested lines
+before the others.
 """
 function job_block(d::LiveDisplay, j::RunningJob, line::AbstractString)
-    reports = report_lines(get(d.reporters, j.key, ()), time_ns())
+    reports = Pair{Any, Any}[report_lines(get(d.reporters, j.key, ()), time_ns())...]
+    status = get(d.statuses, j.key, nothing)
+    status === nothing || pushfirst!(reports, nothing => status)
     under = AbstractString[]
     if length(reports) == 1
         line = line * "  " * last(only(reports))
@@ -502,7 +526,11 @@ end
     using Archer: LiveDisplay, footer_lines, set_nested!
     function display(rows)
         d = LiveDisplay(IOContext(IOBuffer(), :displaysize => (rows, 80)), 6; now = 0.0)
-        for (k, e) in (("chain_1_a", :chain_a), ("tuning_b", :tuning), ("chain_2_a", :chain_a))
+        for (k, e) in (
+                ("chain_1_a", :chain_a),
+                ("tuning_b", :tuning),
+                ("chain_2_a", :chain_a),
+            )
             push!(d.running, (key = k, reason = :missing, started = 0.0))
             d.expansions[k] = e
         end
@@ -534,7 +562,10 @@ end
         io = IOBuffer()
         build_source(code, dir; io, progress = :live, jobs = 2)
         out = String(take!(io))
-        @test occursin(r" chain · 2 running\n\e\[2K    chain_1 [0-9.]+s\n\e\[2K    chain_2 ", out)
+        @test occursin(
+            r" chain · 2 running\n\e\[2K    chain_1 [0-9.]+s\n\e\[2K    chain_2 ",
+            out,
+        )
     end
 end
 

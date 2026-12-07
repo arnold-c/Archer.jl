@@ -19,8 +19,9 @@ give samplers that run in targets, as in
 With `footer = true`, a run started by a target while [`tar_make`](@ref) shows
 its live footer is drawn under that target: the run's label, then a line per
 chain with its phase, a bar, its position, and an estimate of the time left in
-the phase, and the chain's diagnostics if the run has any. When the footer has
-no room for them, only the targets are shown. Anywhere else (with
+the phase, and the chain's diagnostics if the run has any. A run of one chain,
+as when each chain is its own target, goes on the target's own line instead.
+When the footer has no room for them, only the targets are shown. Anywhere else (with
 `progress = :lines`, outside a terminal, on another process, or outside a build)
 the run is shown by `fallback`: `"plain"` (MCMCProgress's `PlainTextBackend`),
 `"term"` (`TermBackend`, which needs `using Term`), `"logging"`
@@ -103,6 +104,29 @@ end
         close_phase!(p)
     end
     @test occursin("[model B] chain 1/1", String(take!(io)))
+end
+
+@testitem "a run of one chain goes on its target's line" begin
+    using MCMCProgress
+    using Archer: LiveDisplay, LIVE_DISPLAY, CURRENT_JOB, footer_lines
+    d = LiveDisplay(IOContext(IOBuffer(), :displaysize => (20, 120)), 1; now = 0.0)
+    push!(d.running, (key = "chain_1", reason = :missing, started = 0.0))
+    backend = tar_mcmc_backend(; fallback = "none")
+    diagnostics() = [(acceptance = 0.25,)]
+    lines = Archer.with(LIVE_DISPLAY => d, CURRENT_JOB => "chain_1") do
+        progress(; label = "chain 1", nchains = 1, backend, diagnostics) do run
+            p = open_phase!(chain_at(run, 1), "Sampling", Determinate(200))
+            advance!(p, 50)
+            sleep(0.35) # a few of MCMCProgress's refreshes
+            String.(footer_lines(d, 1.0))
+        end
+    end
+    @test length(lines) == 2 # the target's line and the counter: nothing nested
+    @test occursin(
+        r"chain_1 \(missing\) 1\.0s  Sampling  ━{5}─{15}   50/200   25%  ~.+ left  acceptance=0\.25$",
+        lines[1],
+    )
+    @test !haskey(d.statuses, "chain_1") # gone when the run ends
 end
 
 @testitem "a run whose footer lines fail to draw goes on without them" begin

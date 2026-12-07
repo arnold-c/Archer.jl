@@ -181,7 +181,8 @@ end
 ```
 
 Each chain shows its phase, its position and an estimate of the time left in the phase,
-then its diagnostics if the run reports any. When the footer has no room for every run,
+then its diagnostics if the run reports any. A run of one chain, as when each chain is its
+own target, goes on the target's own line instead. When the footer has no room for every run,
 only the targets are shown. Outside the live footer (with `progress = :lines`, outside a
 terminal, on another process, or outside a build), the run is shown by another
 MCMCProgress backend instead: plain text by default. Choose it, or turn the footer off,
