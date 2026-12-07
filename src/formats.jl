@@ -408,6 +408,20 @@ end
     end
 end
 
+@testitem "an invalidated jls target is rebuilt" begin
+    # arnold-c/Archer.jl#7: tar_invalidate keeps the object but drops the record
+    p = tar_pipeline(target(:fit, () -> 1; format = :jls))
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        build() = tar_make(p; store, root = dir, io = devnull)
+        @test build().built == [:fit]
+        tar_invalidate(; names = :fit, store)
+        @test tar_outdated(p; store, root = dir) == [(name = :fit, reason = :missing)]
+        @test build().built == [:fit]
+        @test tar_read(:fit; store) == 1
+    end
+end
+
 @testitem "changing a target's format rebuilds it and reads the new format" begin
     using Archer: StorageFormat, JLD2Format
     struct Tagged <: StorageFormat

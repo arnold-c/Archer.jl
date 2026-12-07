@@ -57,9 +57,10 @@ function outdated_reason(
     else
         has_object(store, key)
     end
-    # objects in a format tied to the Julia version cannot be read after an upgrade
+    # objects in a format tied to the Julia version cannot be read after an
+    # upgrade; without a record (e.g. after tar_invalidate) the version is unknown
     if stored && !is_external(t) && version_bound(resolve_format(t.format))
-        stored = something(record).julia_version == string(VERSION)
+        stored = record !== nothing && record.julia_version == string(VERSION)
     end
     t.cue == :never && stored && return nothing
     record === nothing || isempty(record.error) || return :errored
