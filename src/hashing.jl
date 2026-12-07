@@ -22,7 +22,8 @@ method_hash(m::Method) = method_hash(m, Set{Method}())
 
 function method_hash(m::Method, visiting::Set{Method})
     exprs = method_source(m)
-    exprs === nothing || return CommandHash(canonical_hash(exprs), :source)
+    exprs === nothing ||
+        return CommandHash(canonical_hash(without_reporters(exprs)), :source)
     lowered = lowered_source(m)
     lowered === nothing && return CommandHash(nothing, :unknown)
     push!(visiting, m)
@@ -185,19 +186,56 @@ source text are still told apart.
 """
 function command_hash(t::Target)
     # an import has no code: what it is, is where it reads from
-    t.f isa Import && return CommandHash(
-        canonical_hash((:import, string(t.f.from), t.f.check)),
-        :source,
-    )
+    t.f isa Import &&
+        return CommandHash(canonical_hash((:import, string(t.f.from), t.f.check)), :source)
     own = t.source === nothing ?
         method_hash(single_method(t.f, t.name)) :
-        CommandHash(canonical_hash(t.source), :source)
+        CommandHash(canonical_hash(without_reporters(t.source)), :source)
     own.hash === nothing && return own
     return CommandHash(
         canonical_hash((own.hash, closure_captures(t.f), target_kind(t), t.pattern)),
         own.kind,
     )
 end
+
+## Arguments that only show progress
+##
+## `progress = tar_reporter(...)` only shows how far a target has got, so it is
+## left out of the code that is hashed: adding or removing it rebuilds nothing.
+## (Code hashed from lowered code, without a source, still includes it.)
+
+"`x` without the keyword arguments whose value is a call to `tar_reporter`."
+without_reporters(x) = x
+without_reporters(xs::AbstractVector) = map(without_reporters, xs)
+function without_reporters(x::Expr)
+    args = Any[]
+    for a in x.args
+        reporter_keyword(a) && continue
+        stripped = without_reporters(a)
+        # `f(a; progress = tar_reporter(n))` becomes `f(a)`, not `f(a;)`
+        emptied = stripped isa Expr &&
+            stripped.head === :parameters &&
+            isempty(stripped.args) &&
+            !isempty(a.args)
+        emptied || push!(args, stripped)
+    end
+    return Expr(x.head, args...)
+end
+
+reporter_keyword(a) = a isa Expr &&
+    a.head === :kw &&
+    length(a.args) == 2 &&
+    reporter_call(a.args[2])
+
+reporter_call(x) = false
+function reporter_call(x::Expr)
+    x.head === :do && return reporter_call(x.args[1]) # tar_reporter(n) do e ... end
+    return x.head === :call && reporter_name(x.args[1])
+end
+
+reporter_name(f) = f === :tar_reporter ||
+    f == GlobalRef(@__MODULE__, :tar_reporter) ||
+    f isa Expr && f.head === :. && last(f.args) == QuoteNode(:tar_reporter)
 
 ## Values and files
 
@@ -351,6 +389,52 @@ end
     u = target(:a, () -> 2; source = :(f(1)))
     @test command_hash(t) == command_hash(u)
     @test command_hash(t).kind == :source
+end
+
+@testitem "progress = tar_reporter(...) is left out of a target's command hash" begin
+    using Archer: command_hash, without_reporters
+    hash_of(body) = command_hash(target(:a, () -> 1; source = Meta.parse(body)))
+    plain = hash_of("run(x; n)")
+    @test hash_of("run(x; n, progress = tar_reporter(n))") == plain
+    @test hash_of("run(x; progress = Archer.tar_reporter(n), n)") == plain
+    @test hash_of("run(x; n, progress = tar_reporter(e -> e.i, n))") == plain
+    @test hash_of("run(x, progress = tar_reporter(n); n)") == plain
+    @test hash_of("run(x; progress = tar_reporter(n))") == hash_of("run(x)") # not `run(x;)`
+    do_block = "run(x; n, progress = tar_reporter(n) do e\n e.i\n end)"
+    @test hash_of(do_block) == plain
+    # other keywords, and other values of `progress`, still count
+    @test hash_of("run(x; n, k = 2)") != plain
+    @test hash_of("run(x; n, progress = other(n))") != plain
+    # code without a reporter is hashed as before
+    @test without_reporters(Meta.parse("f(a;)")) == Meta.parse("f(a;)")
+end
+
+@testitem "adding a reporter to a target rebuilds nothing" setup = [SourceFixtures] begin
+    function rebuilt_after_adding(before, after)
+        mktempdir() do dir
+            build_source(before, dir)
+            return build_source(after, dir).built
+        end
+    end
+    helper = "helper(n; progress = nothing) = (progress === nothing || progress(n); n)\n"
+    # function form
+    @test isempty(rebuilt_after_adding(
+        helper * "p = tar_pipeline(target(:a, () -> helper(3)))",
+        helper *
+            "p = tar_pipeline(target(:a, () -> helper(3; progress = tar_reporter(3))))",
+    ))
+    # macro form
+    @test isempty(rebuilt_after_adding(
+        helper * "p = @pipeline begin\n @target a = helper(3)\nend",
+        helper *
+            "p = @pipeline begin\n @target a = helper(3; progress = tar_reporter(3))\nend",
+    ))
+    # any other change still rebuilds
+    @test rebuilt_after_adding(
+        helper * "p = @pipeline begin\n @target a = helper(3)\nend",
+        helper * "p = @pipeline begin\n @target a = helper(4)\nend",
+    ) ==
+        [:a]
 end
 
 @testitem "value hashes use the object file unless a hook is defined" setup = [

@@ -149,8 +149,10 @@ keyword, can show that on its target's line in the live footer. Give it
 The callback takes a position, or a `NamedTuple` with `iteration` (or `position`), and
 optionally `accepted_count` (shown as the acceptance rate), `chain` (a line per chain under
 the target) and other fields (shown as `name=value`). `tar_reporter(f, total)` maps events
-of another shape with `f` first. Recording an event takes no lock and allocates nothing, so
-it can be called on every iteration. Without a live footer (with `progress = :lines`,
+of another shape with `f` first. Adding `progress = tar_reporter(...)` to a target rebuilds
+nothing: a keyword whose value is a `tar_reporter` call is left out of the target's hash.
+Recording an event takes no lock and allocates nothing, so it can be called on every
+iteration. Without a live footer (with `progress = :lines`,
 outside a terminal, or on Slurm workers), it logs a line every tenth of the run instead.
 
 ## Progress of MCMC samplers

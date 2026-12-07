@@ -67,6 +67,10 @@ To report events of another shape, pass `f`, which maps an event to one of
 these, or to `nothing` to skip it. Without `total`, the position and time so
 far are shown instead of a bar.
 
+A keyword argument whose value is a `tar_reporter` call (as `progress` above)
+is left out of the target's hash, so adding or removing it rebuilds nothing;
+only a target it makes depend on another target for the first time rebuilds.
+
 Recording an event takes no lock and allocates nothing unless it has extra
 fields, so the callback can be called on every iteration. Without a live footer
 (with `progress = :lines`, outside a terminal, on another process, or outside a
