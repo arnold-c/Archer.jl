@@ -148,6 +148,11 @@ tar_pipeline(
 )
 ```
 
+Prefer `tar_map` to a comprehension of `target(...)` calls that builds the names itself:
+only targets made by `@map` or `tar_map` can be selected by their template name
+(`names = [:fit]`) and are grouped while they run in `tar_make`'s footer (see
+[Running builds](builds.md)).
+
 Suffixes are the keys of a `NamedTuple` or `Dict`; otherwise the values themselves when
 they are symbols, strings, integers or tuples of those (`Iterators.product` crossings give
 `fit_ols_1`); otherwise positions. Override them with `names = [...]` or

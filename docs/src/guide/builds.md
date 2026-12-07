@@ -27,6 +27,14 @@ targets made by one `@map` (or [`tar_map`](@ref)) are grouped under a heading su
 `chain · 3 running · 1 done`; with nested maps, per branch of the outer map
 (`chain_bundle_a`).
 
+!!! warning "Targets made in a loop or comprehension are not grouped"
+    Only targets made by `@map` or [`tar_map`](@ref) record which expansion they belong to.
+    Targets generated any other way, such as
+    `[target(Symbol(:chain_, k), () -> run_chain(k)) for k in 1:4]`, each show on their own
+    line in the footer, and `names = [:chain]` cannot select them together either. Make
+    them with `tar_map(k -> target(:chain, () -> run_chain(k)), 1:4)` instead: the targets
+    get the same names, `chain_1` to `chain_4`.
+
 Values are held in memory only while a later target in the run still needs them, so memory
 use follows the width of the pipeline rather than its length.
 
