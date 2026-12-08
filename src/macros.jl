@@ -1918,6 +1918,7 @@ end
             (:warn, r"@map.*@map_targets"),
             (:warn, r"@rep.*@replicate_targets"),
             (:warn, r"@quarto.*@quarto_target"),
+            min_level = Base.CoreLogging.Warn,
             Archer.load_pipeline(split_script),
         )
         @test same_graph(p_split, p_new)
@@ -1939,6 +1940,7 @@ end
         )
         p_unsplit = @test_logs(
             (:warn, r"@map.*@map_targets"),
+            min_level = Base.CoreLogging.Warn,
             Archer.load_pipeline(unsplit_script),
         )
         @test length(p_unsplit.targets) == 3

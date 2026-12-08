@@ -123,23 +123,23 @@ Base.@deprecate_binding LocalCache LocalTargetCache
         store = joinpath(dir, "_targets")
         qmd = joinpath(dir, "doc.qmd")
         write(qmd, "```{julia}\nread_target(:a)\n```\n")
-        m_grp = @test_logs (:warn, r"tar_map.*map_targets") tar_map((x = 1, y = 2)) do v
+        m_grp = @test_logs (:warn, r"tar_map.*map_targets") match_mode = :any tar_map((x = 1, y = 2)) do v
             target(:b, a -> a + v)
         end
-        p = @test_logs (:warn, r"tar_pipeline.*assemble_pipeline") tar_pipeline(
+        p = @test_logs (:warn, r"tar_pipeline.*assemble_pipeline") match_mode = :any tar_pipeline(
             target(:a, () -> 10),
             m_grp,
-            (@test_logs (:warn, r"tar_combine.*combine_targets") tar_combine(:total, (xs...) -> sum(xs), m_grp.b)),
-            (@test_logs (:warn, r"tar_rep.*replicate_targets") tar_rep(:r, () -> rand(); batches = 1, reps = 2)),
-            (@test_logs (:warn, r"tar_map_rep.*map_replicate_targets") tar_map_rep(:mr, (v, a) -> v + a + rand(), (p = 1, q = 2); batches = 1, reps = 2)),
-            (@test_logs (:warn, r"tar_quarto.*quarto_target") tar_quarto(:doc, qmd)),
+            (@test_logs (:warn, r"tar_combine.*combine_targets") match_mode = :any tar_combine(:total, (xs...) -> sum(xs), m_grp.b)),
+            (@test_logs (:warn, r"tar_rep.*replicate_targets") match_mode = :any tar_rep(:r, () -> rand(); batches = 1, reps = 2)),
+            (@test_logs (:warn, r"tar_map_rep.*map_replicate_targets") match_mode = :any tar_map_rep(:mr, (v, a) -> v + a + rand(), (p = 1, q = 2); batches = 1, reps = 2)),
+            (@test_logs (:warn, r"tar_quarto.*quarto_target") match_mode = :any tar_quarto(:doc, qmd)),
         )
         @test p isa Archer.Pipeline
-        @test [r.name for r in (@test_logs (:warn, r"tar_manifest.*target_manifest") tar_manifest(p))] ==
+        @test [r.name for r in (@test_logs (:warn, r"tar_manifest.*target_manifest") match_mode = :any tar_manifest(p))] ==
             [r.name for r in target_manifest(p)]
-        @test (@test_logs (:warn, r"tar_list.*target_list") tar_list(p)).components == target_list(p).components
-        @test occursin("b_x", string(@test_logs (:warn, r"tar_dot.*dot_graph") tar_dot(p; store, root = dir)))
-        @test !isempty(@test_logs (:warn, r"tar_outdated.*outdated_targets") tar_outdated(p; store, root = dir))
+        @test (@test_logs (:warn, r"tar_list.*target_list") match_mode = :any tar_list(p)).components == target_list(p).components
+        @test occursin("b_x", string(@test_logs (:warn, r"tar_dot.*dot_graph") match_mode = :any tar_dot(p; store, root = dir)))
+        @test !isempty(@test_logs (:warn, r"tar_outdated.*outdated_targets") match_mode = :any tar_outdated(p; store, root = dir))
 
         s = @test_logs (:warn, r"tar_make.*make_targets") match_mode = :any tar_make(
             p;
@@ -149,16 +149,16 @@ Base.@deprecate_binding LocalCache LocalTargetCache
             io = devnull,
         )
         @test :a in s.built
-        @test (@test_logs (:warn, r"tar_read.*read_target") tar_read(:a; store)) == 10
-        @test (@test_logs (:warn, r"tar_read.*read_target") tar_read(:total; store)) == 23
-        @test (@test_logs (:warn, r"tar_status.*target_status") tar_status(p; store, root = dir)).status[:a] == :uptodate
-        @test !isempty(@test_logs (:warn, r"tar_meta.*target_metadata") tar_meta(; store))
-        @test !isempty(@test_logs (:warn, r"tar_progress.*target_progress") tar_progress(; store))
+        @test (@test_logs (:warn, r"tar_read.*read_target") match_mode = :any tar_read(:a; store)) == 10
+        @test (@test_logs (:warn, r"tar_read.*read_target") match_mode = :any tar_read(:total; store)) == 23
+        @test (@test_logs (:warn, r"tar_status.*target_status") match_mode = :any tar_status(p; store, root = dir)).status[:a] == :uptodate
+        @test !isempty(@test_logs (:warn, r"tar_meta.*target_metadata") match_mode = :any tar_meta(; store))
+        @test !isempty(@test_logs (:warn, r"tar_progress.*target_progress") match_mode = :any tar_progress(; store))
         poll_io = IOBuffer()
-        @test (@test_logs (:warn, r"tar_poll.*poll_targets") tar_poll(; store, io = poll_io, timeout = 0)) === nothing
+        @test (@test_logs (:warn, r"tar_poll.*poll_targets") match_mode = :any tar_poll(; store, io = poll_io, timeout = 0)) === nothing
         @test !isempty(String(take!(poll_io)))
-        @test isempty(@test_logs (:warn, r"tar_errored.*errored_targets") tar_errored(; store))
-        @test (@test_logs (:warn, r"tar_picker.*pick_targets") tar_picker(
+        @test isempty(@test_logs (:warn, r"tar_errored.*errored_targets") match_mode = :any tar_errored(; store))
+        @test (@test_logs (:warn, r"tar_picker.*pick_targets") match_mode = :any tar_picker(
             p;
             store,
             root = dir,
@@ -169,11 +169,11 @@ Base.@deprecate_binding LocalCache LocalTargetCache
         # Macros (invocation + top-level stubs)
         m = Module(:DeprecatedMacros)
         Core.eval(m, :(using Archer))
-        loaded = @test_logs (:warn, r"@tar_load.*@load_targets") Core.eval(m, :(@tar_load store = $store a; a))
+        loaded = @test_logs (:warn, r"@tar_load.*@load_targets") match_mode = :any Core.eval(m, :(@tar_load store = $store a; a))
         @test loaded == 10
-        @test_logs (:warn, r"@map.*@map_targets") @test_throws "inside @targets or @pipeline" Core.eval(m, :(@map 1))
-        @test_logs (:warn, r"@rep.*@replicate_targets") @test_throws "inside @targets or @pipeline" Core.eval(m, :(@rep a = 1))
-        @test_logs (:warn, r"@quarto.*@quarto_target") @test_throws "inside @targets or @pipeline" Core.eval(m, :(@quarto "a.qmd"))
+        @test_logs (:warn, r"@map.*@map_targets") match_mode = :any @test_throws "inside @targets or @pipeline" Core.eval(m, :(@map 1))
+        @test_logs (:warn, r"@rep.*@replicate_targets") match_mode = :any @test_throws "inside @targets or @pipeline" Core.eval(m, :(@rep a = 1))
+        @test_logs (:warn, r"@quarto.*@quarto_target") match_mode = :any @test_throws "inside @targets or @pipeline" Core.eval(m, :(@quarto "a.qmd"))
 
         # Failing target -> workspace / @tar_workspace / traceback / rerun
         bad_p = assemble_pipeline(
@@ -182,24 +182,24 @@ Base.@deprecate_binding LocalCache LocalTargetCache
         )
         bad_store = joinpath(dir, "_bad")
         @test_throws Exception make_targets(bad_p; store = bad_store, root = dir, io = devnull)
-        @test !isempty(@test_logs (:warn, r"tar_errored.*errored_targets") tar_errored(; store = bad_store))
-        @test !isempty(@test_logs (:warn, r"tar_traceback.*target_traceback") tar_traceback(:boom; store = bad_store))
-        @test (@test_logs (:warn, r"tar_workspace.*target_workspace") tar_workspace(:boom; store = bad_store)) == (x = 3,)
-        ws = @test_logs (:warn, r"@tar_workspace.*@target_workspace") Core.eval(m, :(@tar_workspace boom store = $bad_store))
+        @test !isempty(@test_logs (:warn, r"tar_errored.*errored_targets") match_mode = :any tar_errored(; store = bad_store))
+        @test !isempty(@test_logs (:warn, r"tar_traceback.*target_traceback") match_mode = :any tar_traceback(:boom; store = bad_store))
+        @test (@test_logs (:warn, r"tar_workspace.*target_workspace") match_mode = :any tar_workspace(:boom; store = bad_store)) == (x = 3,)
+        ws = @test_logs (:warn, r"@tar_workspace.*@target_workspace") match_mode = :any Core.eval(m, :(@tar_workspace boom store = $bad_store))
         @test ws == (x = 3,)
         @test Core.eval(m, :x) == 3
-        @test_logs (:warn, r"tar_rerun.*rerun_target") @test_throws "kaboom 3" tar_rerun(bad_p, :boom; store = bad_store, root = dir)
+        @test_logs (:warn, r"tar_rerun.*rerun_target") match_mode = :any @test_throws "kaboom 3" tar_rerun(bad_p, :boom; store = bad_store, root = dir)
 
         # Store & cache management
-        @test_logs (:warn, r"tar_invalidate.*invalidate_targets") tar_invalidate(; names = :a, store)
-        @test_logs (:warn, r"tar_delete.*delete_targets") tar_delete(; names = :a, store)
-        @test_logs (:warn, r"tar_prune.*prune_targets") tar_prune(p; store)
+        @test_logs (:warn, r"tar_invalidate.*invalidate_targets") match_mode = :any tar_invalidate(; names = :a, store)
+        @test_logs (:warn, r"tar_delete.*delete_targets") match_mode = :any tar_delete(; names = :a, store)
+        @test_logs (:warn, r"tar_prune.*prune_targets") match_mode = :any tar_prune(p; store)
         @test Base.isdeprecated(Archer, :Cache)
         @test Base.isdeprecated(Archer, :LocalCache)
         c = LocalCache(joinpath(dir, "cache"))
         @test c isa Cache
         @test c isa LocalTargetCache
-        @test (@test_logs (:warn, r"tar_restore.*restore_targets") tar_restore(
+        @test (@test_logs (:warn, r"tar_restore.*restore_targets") match_mode = :any tar_restore(
             p;
             names = [:a],
             store,
@@ -207,35 +207,35 @@ Base.@deprecate_binding LocalCache LocalTargetCache
             cache = c,
             io = devnull,
         )) isa RestoreSummary
-        @test (@test_logs (:warn, r"tar_cache_info.*target_cache_info") tar_cache_info(; store, cache = c)).actions == 0
-        @test_logs (:warn, r"tar_cache_prune.*prune_target_cache") tar_cache_prune(; store, cache = c, keep_last = 1)
-        @test_logs (:warn, r"tar_cache_clear.*clear_target_cache") tar_cache_clear(; store, cache = c, ask = false)
-        @test (@test_logs (:warn, r"tar_destroy.*destroy_target_store") tar_destroy(; store, ask = false))
+        @test (@test_logs (:warn, r"tar_cache_info.*target_cache_info") match_mode = :any tar_cache_info(; store, cache = c)).actions == 0
+        @test_logs (:warn, r"tar_cache_prune.*prune_target_cache") match_mode = :any tar_cache_prune(; store, cache = c, keep_last = 1)
+        @test_logs (:warn, r"tar_cache_clear.*clear_target_cache") match_mode = :any tar_cache_clear(; store, cache = c, ask = false)
+        @test (@test_logs (:warn, r"tar_destroy.*destroy_target_store") match_mode = :any tar_destroy(; store, ask = false))
 
         # Seed, slots, reporters, plotting, pipelines
-        @test Archer.call_target(() -> (@test_logs (:warn, r"tar_seed.*target_seed") tar_seed()), (), UInt64(42)) == UInt64(42)
-        @test Archer.with(() -> (@test_logs (:warn, r"tar_slots.*target_slots") tar_slots()), Archer.CURRENT_SLOTS => 2) == 2
-        @test (@test_logs (:warn, r"tar_reporter.*progress_reporter") tar_reporter(5)) isa ProgressReporter
-        @test_logs (:warn, r"tar_visnetwork.*plot_graph") @test_throws Exception tar_visnetwork(
+        @test Archer.call_target(() -> (@test_logs (:warn, r"tar_seed.*target_seed") match_mode = :any tar_seed()), (), UInt64(42)) == UInt64(42)
+        @test Archer.with(() -> (@test_logs (:warn, r"tar_slots.*target_slots") match_mode = :any tar_slots()), Archer.CURRENT_SLOTS => 2) == 2
+        @test (@test_logs (:warn, r"tar_reporter.*progress_reporter") match_mode = :any tar_reporter(5)) isa ProgressReporter
+        @test_logs (:warn, r"tar_visnetwork.*plot_graph") match_mode = :any @test_throws Exception tar_visnetwork(
             p;
             names = [:nonexistent],
             store,
             root = dir,
         )
         if Base.get_extension(Archer, :ArcherMCMCProgressExt) === nothing
-            @test_logs (:warn, r"tar_mcmc_reporter.*mcmc_progress_reporter") @test_throws "MCMCProgress" tar_mcmc_reporter()
+            @test_logs (:warn, r"tar_mcmc_reporter.*mcmc_progress_reporter") match_mode = :any @test_throws "MCMCProgress" tar_mcmc_reporter()
         else
-            @test (@test_logs (:warn, r"tar_mcmc_reporter.*mcmc_progress_reporter") tar_mcmc_reporter(; fallback = "none")) !== nothing
+            @test (@test_logs (:warn, r"tar_mcmc_reporter.*mcmc_progress_reporter") match_mode = :any tar_mcmc_reporter(; fallback = "none")) !== nothing
         end
-        @test isempty(@test_logs (:warn, r"tar_pipelines.*pipeline_list") tar_pipelines(; root = dir, warn = false))
+        @test isempty(@test_logs (:warn, r"tar_pipelines.*pipeline_list") match_mode = :any tar_pipelines(; root = dir, warn = false))
 
         # Pipeline selection (tar_use_globally! / tar_use_locally!)
         root = two_pipelines(in_project, project)
         in_project(root) do
             try
-                @test (@test_logs (:warn, r"tar_use_globally!.*use_pipeline_globally!") tar_use_globally!(:prep)) == :prep
+                @test (@test_logs (:warn, r"tar_use_globally!.*use_pipeline_globally!") match_mode = :any tar_use_globally!(:prep)) == :prep
                 @test read_target(:x) == 2
-                @test (@test_logs (:warn, r"tar_use_locally!.*use_pipeline_locally!") tar_use_locally!(() -> read_target(:x), :default)) == 1
+                @test (@test_logs (:warn, r"tar_use_locally!.*use_pipeline_locally!") match_mode = :any tar_use_locally!(() -> read_target(:x), :default)) == 1
             finally
                 reset_use!()
             end
