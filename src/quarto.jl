@@ -188,7 +188,8 @@ function read_targets!(
 )
     ex isa Expr || return nothing
     Meta.isexpr(ex, :quote) && return nothing
-    if Meta.isexpr(ex, :call) && is_named(ex.args[1], :read_target)
+    if Meta.isexpr(ex, :call) &&
+            (is_named(ex.args[1], :read_target) || is_named(ex.args[1], :tar_read))
         args = positional_args(ex)
         name = literal_symbol(isempty(args) ? nothing : args[1])
         pipeline = keyword_value(ex, :pipeline)
@@ -200,7 +201,10 @@ function read_targets!(
         else
             push!(imports, (literal_symbol(pipeline)::Symbol, name))
         end
-    elseif Meta.isexpr(ex, :macrocall) && is_named(ex.args[1], Symbol("@load_targets"))
+    elseif Meta.isexpr(ex, :macrocall) && (
+            is_named(ex.args[1], Symbol("@load_targets")) ||
+                is_named(ex.args[1], Symbol("@tar_load"))
+        )
         options = filter(a -> Meta.isexpr(a, :(=)), ex.args[3:end])
         option = findfirst(o -> o.args[1] === :pipeline, options)
         pipeline = option === nothing ? nothing : literal_symbol(options[option].args[2])
@@ -993,6 +997,18 @@ end
     @test names == [:a, :b, :c, :d, :e]
     @test dynamic == ["read_target(name)"]
     @test code_reads("x = (") == (Symbol[], String[]) # unparsable code finds nothing
+    # Deprecated names are still scanned during the deprecation window
+    old_code = """
+    a = tar_read(:a)
+    b = Archer.tar_read(:b; pipeline = :prep)
+    @tar_load c d
+    @tar_load pipeline = :prep e
+    """
+    old_imports = Tuple{Symbol, Symbol}[]
+    old_names, old_dyn = code_reads(old_code; imports = old_imports)
+    @test old_names == [:a, :c, :d]
+    @test old_dyn == String[]
+    @test old_imports == [(:prep, :b), (:prep, :e)]
 end
 
 @testitem "quarto_reads covers cells, inline code and included files" begin

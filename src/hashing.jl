@@ -215,6 +215,8 @@ end
 const DISPLAY_CALLS = (
     :progress_reporter,
     :mcmc_progress_reporter,
+    :tar_reporter,
+    :tar_mcmc_reporter,
     :TermBackend,
     :PlainTextBackend,
     :ProgressLoggingBackend,
@@ -562,6 +564,8 @@ end
     @test same("@lab_showprogress for x in xs\n g(x)\nend", "for x in xs\n g(x)\nend")
     @test same("MyLab.@lab_showprogress map(g, xs)", "map(g, xs)")
     @test same("fit(d; progress = progress_reporter(n))", "fit(d)") # built-ins still apply
+    @test same("fit(d; progress = tar_reporter(n))", "fit(d)") # deprecated built-ins still apply
+    @test same("sample(m; backend = tar_mcmc_reporter())", "sample(m)")
     # without the preference, they count
     none = display_names(String[])
     @test !same("fit(d; meter = lab_progress(n))", "fit(d)", none)

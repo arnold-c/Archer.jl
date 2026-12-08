@@ -242,10 +242,13 @@ end
 is_macro_line(ex, name) = Meta.isexpr(ex, :macrocall) && ex.args[1] === Symbol(name)
 
 const BLOCK_MACROS = (
-    Symbol("@target"),
-    Symbol("@replicate_targets"),
-    Symbol("@quarto_target"),
-    Symbol("@map_targets"),
+    Symbol("@target") => Symbol("@target"),
+    Symbol("@replicate_targets") => Symbol("@replicate_targets"),
+    Symbol("@quarto_target") => Symbol("@quarto_target"),
+    Symbol("@map_targets") => Symbol("@map_targets"),
+    Symbol("@rep") => Symbol("@replicate_targets"),
+    Symbol("@quarto") => Symbol("@quarto_target"),
+    Symbol("@map") => Symbol("@map_targets"),
 )
 
 function qualified_block_macro(ex)
@@ -257,7 +260,18 @@ function qualified_block_macro(ex)
             head.args[1] === :Archer &&
             head.args[2] isa QuoteNode
         name = head.args[2].value
-        name isa Symbol && name in BLOCK_MACROS && return name
+        if name isa Symbol
+            for (written, canonical) in BLOCK_MACROS
+                name === written && return (written, canonical)
+            end
+        end
+    end
+    return nothing
+end
+
+function warn_deprecated_block_macros(deprecations::Vector{Tuple{Symbol, Symbol}})
+    for (old, new) in deprecations
+        Base.depwarn("`$old` inside @pipeline/@targets is deprecated, use `$new` instead.", old)
     end
     return nothing
 end
@@ -267,7 +281,11 @@ is_assignment(ex) = Meta.isexpr(ex, :(=)) && !Meta.isexpr(ex.args[1], (:call, :w
 
 const MAP_OPTIONS = (:names, :prefix)
 
-function parse_map_line(ex, line::LineNumberNode)
+function parse_map_line(
+    ex,
+    line::LineNumberNode,
+    deprecations::Vector{Tuple{Symbol, Symbol}},
+)
     usage = "expected `@map_targets(values; names = ..., prefix = ...) do value ... end`"
     Meta.isexpr(ex, :do) || error(location_prefix(line) * usage * ", got `$ex`")
     call, lambda = ex.args
@@ -304,31 +322,55 @@ function parse_map_line(ex, line::LineNumberNode)
         only(positional),
         options,
         arguments,
-        parse_map_body(body, arguments),
+        parse_map_body(body, arguments, deprecations),
         line,
     )
 end
 
-function parse_map_body(body, arguments::Expr)
+function parse_map_body(
+    body,
+    arguments::Expr,
+    deprecations::Vector{Tuple{Symbol, Symbol}},
+)
     names = collect(
         ExpressionExplorer.compute_reactive_node(Expr(:(=), arguments, 0)).definitions,
     )
-    return parse_block(body; arguments = names)
+    return parse_block(body; arguments = names, deprecations)
 end
 
-function parse_line(ex, line::LineNumberNode)
+function parse_line(
+    ex,
+    line::LineNumberNode,
+    deprecations::Vector{Tuple{Symbol, Symbol}},
+)
     q = qualified_block_macro(ex)
-    q !== nothing && error(
-        location_prefix(line) *
-            "write `$q`, not `Archer.$q`, inside @pipeline/@targets",
-    )
+    if q !== nothing
+        written, canonical = q
+        error(
+            location_prefix(line) *
+                "write `$canonical`, not `Archer.$written`, inside @pipeline/@targets",
+        )
+    end
     is_macro_line(ex, "@target") && return parse_target_line(ex, line)
     is_macro_line(ex, "@replicate_targets") && return parse_target_line(ex, line; kind = :rep)
+    if is_macro_line(ex, "@rep")
+        push!(deprecations, (Symbol("@rep"), Symbol("@replicate_targets")))
+        return parse_target_line(ex, line; kind = :rep)
+    end
     is_macro_line(ex, "@quarto_target") && return parse_quarto_line(ex, line)
+    if is_macro_line(ex, "@quarto")
+        push!(deprecations, (Symbol("@quarto"), Symbol("@quarto_target")))
+        return parse_quarto_line(ex, line)
+    end
     (
         is_macro_line(ex, "@map_targets") ||
             (Meta.isexpr(ex, :do) && is_macro_line(ex.args[1], "@map_targets"))
-    ) && return parse_map_line(ex, line)
+    ) && return parse_map_line(ex, line, deprecations)
+    if is_macro_line(ex, "@map") ||
+            (Meta.isexpr(ex, :do) && is_macro_line(ex.args[1], "@map"))
+        push!(deprecations, (Symbol("@map"), Symbol("@map_targets")))
+        return parse_map_line(ex, line, deprecations)
+    end
     is_assignment(ex) && return AssignLine(ex, line)
     Meta.isexpr(ex, :(=)) &&
         error(
@@ -358,14 +400,18 @@ function assigned_names(a::AssignLine)
 end
 assigned_names(_) = Symbol[]
 
-function parse_block(block::Expr; arguments = Symbol[])
+function parse_block(
+    block::Expr;
+    arguments = Symbol[],
+    deprecations::Vector{Tuple{Symbol, Symbol}} = Tuple{Symbol, Symbol}[],
+)
     items = Any[]
     line = LineNumberNode(0, :none)
     for ex in block.args
         if ex isa LineNumberNode
             line = ex
         else
-            push!(items, parse_line(ex, line))
+            push!(items, parse_line(ex, line, deprecations))
         end
     end
     locals = Set{Symbol}(arguments)
@@ -609,7 +655,10 @@ end
 function fragment_code(block, mod::Module, caller::AbstractString)
     Meta.isexpr(block, :block) ||
         error("$caller expects a `begin ... end` block of @target lines, got `$block`")
-    code = Expr(:let, Expr(:block), block_code(parse_block(block), Block[], mod))
+    deprecations = Tuple{Symbol, Symbol}[]
+    parsed = parse_block(block; deprecations)
+    warn_deprecated_block_macros(deprecations)
+    code = Expr(:let, Expr(:block), block_code(parsed, Block[], mod))
     return Expr(:call, GlobalRef(@__MODULE__, :Fragment), code)
 end
 
@@ -773,7 +822,8 @@ statements assign.)
 """
 function split_block(block, mod::Module)
     Meta.isexpr(block, :block) || return nothing
-    b = parse_block(block)
+    deprecations = Tuple{Symbol, Symbol}[]
+    b = parse_block(block; deprecations)
     lines = [ex for ex in block.args if !(ex isa LineNumberNode)]
     assigned = map(assigned_names, b.items)
     all_assigned = reduce(vcat, assigned; init = Symbol[])
@@ -798,6 +848,7 @@ function split_block(block, mod::Module)
     # Release block-local references from the top-level dict once all closures captured them.
     push!(code, Expr(:call, GlobalRef(Base, :empty!), variables))
     fragment = Expr(:call, GlobalRef(@__MODULE__, :Fragment), declarations)
+    warn_deprecated_block_macros(deprecations)
     return code, fragment
 end
 
@@ -1793,5 +1844,55 @@ end
         make_targets(load_pipeline(path); store, root = dir, io = devnull)
         # closures in a block see a variable's last value
         @test read_target(:x; store) == read_target(:y; store) == "b"
+    end
+end
+
+@testitem "deprecated block keywords (@map, @rep, @quarto) still work with a deprecation warning" setup = [
+    MacroFixtures,
+] begin
+    mktempdir() do dir
+        report = joinpath(dir, "report.qmd")
+        write(report, "```{julia}\nread_target(:a)\n```\n")
+        m = Module(:DeprecatedBlockKeywords)
+        Core.eval(m, :(using Archer))
+        p_new = Core.eval(
+            m,
+            :(
+                @pipeline begin
+                    @target a = 1
+                    @map_targets((x = 1, y = 2)) do v
+                        @target doubled = a + v
+                    end
+                    @replicate_targets draws = rand() batches = 1 reps = 2
+                    @quarto_target report = $report
+                end
+            ),
+        )
+        p_old = @test_deprecated Core.eval(
+            m,
+            :(
+                @pipeline begin
+                    @target a = 1
+                    @map((x = 1, y = 2)) do v
+                        @target doubled = a + v
+                    end
+                    @rep draws = rand() batches = 1 reps = 2
+                    @quarto report = $report
+                end
+            ),
+        )
+        @test same_graph(p_old, p_new)
+        @test_throws "write `@map_targets`, not `Archer.@map`, inside @pipeline/@targets" Core.eval(
+            m,
+            Meta.parse("@targets begin\n    Archer.@map([1, 2]) do x\n        @target a = x\n    end\nend"),
+        )
+        @test_throws "write `@replicate_targets`, not `Archer.@rep`, inside @pipeline/@targets" Core.eval(
+            m,
+            Meta.parse("@pipeline begin\n    Archer.@rep a = 1 batches = 1 reps = 1\nend"),
+        )
+        @test_throws "write `@quarto_target`, not `Archer.@quarto`, inside @pipeline/@targets" Core.eval(
+            m,
+            Meta.parse("@pipeline begin\n    Archer.@quarto \"report.qmd\"\nend"),
+        )
     end
 end
