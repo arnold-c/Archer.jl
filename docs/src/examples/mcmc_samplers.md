@@ -21,9 +21,9 @@ targets that write to the terminal while the runs are drawn:
 - `boot` is a branching target whose branches start and finish throughout, so the footer
   changes while the runs are drawn.
 
-Unlike the other examples, this is a script rather than a pipeline directory: it builds a
-`Pipeline` value and passes it to `make_targets` directly, with a temporary `store`, since a
-`Pipeline` value would otherwise be built into the current pipeline's store. Every run
+Unlike the other examples, this is a script rather than a pipeline directory: it builds an
+`Archer.Pipeline` value and passes it to `make_targets` directly, with a temporary `store`, since an
+`Archer.Pipeline` value would otherwise be built into the current pipeline's store. Every run
 builds everything, and nothing is kept.
 
 ## Set up

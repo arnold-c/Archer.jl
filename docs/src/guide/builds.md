@@ -83,7 +83,7 @@ disk, so the results depend only on the project. Its log is printed as usual, an
 
 The price is starting Julia and loading and compiling your packages on every call, from
 seconds to minutes, so use it for final and CI runs rather than while iterating. It also
-needs the pipeline to come from a script (not a `Pipeline` value), and it cannot be
+needs the pipeline to come from a script (not an `Archer.Pipeline` value), and it cannot be
 combined with `executor`, since workers belong to the session that started them.
 
 ## Parallel builds

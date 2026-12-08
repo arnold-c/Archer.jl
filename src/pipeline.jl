@@ -9,9 +9,12 @@ end
 Base.showerror(io::IO, e::PipelineError) = print(io, "PipelineError: ", e.msg)
 
 """
-    Pipeline
+    Archer.Pipeline
 
-A validated, immutable collection of targets with its dependency graph.
+A validated, immutable collection of targets with its dependency graph,
+constructed with [`@pipeline`](@ref) or [`assemble_pipeline`](@ref).
+`Pipeline` is `public` (on Julia 1.11+) rather than exported so it does not
+clash with packages such as MLJ.
 `graph` has an edge `dep => dependent`; `order` is a deterministic build order.
 `track` lists extra modules or directories whose code counts as user code.
 `groups` maps each [`map_targets`](@ref) template name to its generated targets.
