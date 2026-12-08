@@ -6,6 +6,14 @@ using Random: Random, Xoshiro, randn
 
 const STEP_SECONDS = 0.001
 
+"""
+Whether chains run at different speeds (the `staggered` mode): chain `k` waits
+`k` times `STEP_SECONDS` per iteration (`sleep` works in whole milliseconds), so
+chain 1 finishes first and chain 4 last, about four times as late. Read from the
+environment, which Archer does not hash (it would hash a global `Ref`).
+"""
+staggered() = get(ENV, "CHAIN_REPORTER_STAGGERED", "false") == "true"
+
 "Data drawn from a normal distribution with mean `truth` and standard deviation 2."
 simulate(rng::Random.AbstractRNG, truth::Real; n::Integer = 200) = truth .+ 2 .* randn(rng, n)
 
@@ -17,12 +25,21 @@ function logposterior(θ, data)
 end
 
 """
-    run_mh(rng, data, start, scale; iterations, progress = nothing)
+    run_mh(rng, data, start, scale; iterations, progress = nothing, step_seconds)
 
-Random-walk Metropolis from `start` with step `scale`. After each iteration,
-calls `progress((; iteration, accepted_count))` if given.
+Random-walk Metropolis from `start` with step `scale`, waiting `step_seconds`
+per iteration. After each iteration, calls
+`progress((; iteration, accepted_count))` if given.
 """
-function run_mh(rng, data, start, scale; iterations::Integer, progress = nothing)
+function run_mh(
+    rng,
+    data,
+    start,
+    scale;
+    iterations::Integer,
+    progress = nothing,
+    step_seconds::Real = STEP_SECONDS,
+)
     current = collect(Float64, start)
     lp = logposterior(current, data)
     samples = Matrix{Float64}(undef, iterations, 2)
@@ -35,7 +52,7 @@ function run_mh(rng, data, start, scale; iterations::Integer, progress = nothing
             accepted_count += 1
         end
         samples[iteration, :] .= current
-        sleep(STEP_SECONDS)
+        sleep(step_seconds)
         progress === nothing || progress((; iteration, accepted_count))
     end
     return (; samples, accepted = accepted_count / iterations)
@@ -62,7 +79,16 @@ it adds its chain number to every progress event.
 function run_chain(rng, data, tuning, chain::Integer; iterations::Integer, progress = nothing)
     chain_progress = progress === nothing ? nothing : event -> progress(merge(event, (; chain)))
     start = tuning.start .+ 0.1 .* randn(rng, 2)
-    return run_mh(rng, data, start, tuning.scale; iterations, progress = chain_progress)
+    step_seconds = staggered() ? STEP_SECONDS * chain : STEP_SECONDS
+    return run_mh(
+        rng,
+        data,
+        start,
+        tuning.scale;
+        iterations,
+        progress = chain_progress,
+        step_seconds,
+    )
 end
 
 "The chains' draws after `burnin`, stacked."
@@ -78,6 +104,10 @@ Run the example in mode `first(args)`:
 
 - `footer` (the default): a live build, with the chains of each bundle grouped
   under one heading and each chain's progress on its own line;
+- `staggered`: as `footer`, but chain `k` runs `k` times slower, so
+  chains finish one by one: each leaves its bundle's heading as it finishes, the
+  freed slot starts the next chain, and the last chain of a bundle gets its own
+  line;
 - `lines`: plain lines, with a progress line logged every tenth of each chain;
 - `rebuild`: build the pipeline without reporters, add them, then add a fifth
   chain, printing what each build rebuilt. The first two builds are quiet; the
@@ -89,7 +119,9 @@ Run the example in mode `first(args)`:
 function run_example(args, make_pipeline)
     mode = isempty(args) ? "footer" : first(args)
     mode == "rebuild" && return rebuild_check(make_pipeline)
-    mode in ("footer", "lines") || error("mode must be footer, lines or rebuild, got $mode")
+    modes = ("footer", "staggered", "lines")
+    mode in modes || error("mode must be one of $(join(modes, ", ")) or rebuild, got $mode")
+    ENV["CHAIN_REPORTER_STAGGERED"] = string(mode == "staggered")
     progress = mode == "lines" ? :lines : :live
     mktempdir() do dir
         tar_make(

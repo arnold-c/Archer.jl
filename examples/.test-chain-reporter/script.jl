@@ -8,6 +8,7 @@
 # Run from this directory, in a terminal, with threads so the chains overlap:
 #
 #     julia --project=. -t 4,1 script.jl          # live footer: chains grouped per bundle
+#     julia --project=. -t 4,1 script.jl staggered  # chains at different speeds
 #     julia --project=. -t 4,1 script.jl lines    # plain lines: a log line every 10%
 #     julia --project=. -t 4,1 script.jl rebuild  # adding reporters rebuilds nothing,
 #                                                 # then watch a fifth chain build

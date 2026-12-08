@@ -3,6 +3,7 @@
 # `progress = tar_reporter(iterations)` rebuilds nothing here too.
 #
 #     julia --project=. -t 4,1 functional.jl          # live footer
+#     julia --project=. -t 4,1 functional.jl staggered  # chains at different speeds
 #     julia --project=. -t 4,1 functional.jl lines    # plain lines
 #     julia --project=. -t 4,1 functional.jl rebuild  # adding reporters rebuilds nothing
 
