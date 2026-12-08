@@ -152,7 +152,7 @@ pipeline_discovery(p::Pipeline, root::AbstractString) = Discovery(
 ## Collecting the names an expression refers to
 
 # The module may have been defined after the running code was compiled (for
-# example a script included by `tar_make`), so read bindings in the latest world.
+# example a script included by `make_targets`), so read bindings in the latest world.
 latest_isdefined(mod::Module, name::Symbol) = Base.invokelatest(isdefined, mod, name)
 latest_getglobal(mod::Module, name::Symbol) = Base.invokelatest(getglobal, mod, name)
 
@@ -763,7 +763,7 @@ end
     step(x, i) = x + i
     a = target(:a, () -> $body)
     b = target(:b, a -> step(a, 0))
-    p = tar_pipeline([a, b])
+    p = assemble_pipeline([a, b])
     """
     mktempdir() do dir
         build_source(code("1"), dir)
@@ -998,7 +998,7 @@ end
             """
             struct Box end
             Base.length(::Box) = 2
-            tar_pipeline(target(:a, () -> length([1])))
+            assemble_pipeline(target(:a, () -> length([1])))
             """,
         )
         hash_of(p) = code_hash(Discovery(user_roots(dir, [])), only(p.targets))

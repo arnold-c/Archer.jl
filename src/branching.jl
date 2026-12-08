@@ -443,7 +443,7 @@ end
     "A pipeline with a pattern target `grid` (elements given by `elements`), `fits` over it, and a `summary`."
     grid_code(; elements = "[1, 2, 3]", fit = "g * 10 + offset", extra = "") = """
     $extra
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:offset, () -> 5),
         target(:grid, () -> $elements),
         target(:fits, (offset, grid) -> $(replace(fit, "g" => "grid")); pattern = :grid),
@@ -458,7 +458,7 @@ end
     using DataFrames
     code(rows::Vector{String}) = """
     using DataFrames
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:groups, () -> groupby(DataFrame(g = $(repr(rows)), x = 1:$(length(rows))), :g)),
         target(:totals, groups -> (groups.g[1], sum(groups.x)); pattern = :groups),
     )
@@ -499,7 +499,7 @@ end
         s = build_source(code, dir)
         @test s.built == [:offset, :grid, :fits, :summary]
         @test length(s.branches[:fits]) == 3
-        @test tar_read(:fits; store = joinpath(dir, "_targets")) == [15, 25, 35]
+        @test read_target(:fits; store = joinpath(dir, "_targets")) == [15, 25, 35]
         @test read_values(dir, :summary) == (75,)
         again = build_source(code, dir)
         @test isempty(again.built) && isempty(again.branches)
@@ -585,7 +585,7 @@ end
 ] begin
     mktempdir() do dir
         code(elements) = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:grid, () -> $elements),
             target(:fits, grid -> grid * 10; pattern = :grid),
             target(:preds, fits -> fits + 1; pattern = :fits),
@@ -611,7 +611,7 @@ end
     mktempdir() do dir
         s = build_source(grid_code(; elements = "[2, 2, 2]"), dir)
         @test length(s.branches[:fits]) == 3
-        @test tar_read(:fits; store = joinpath(dir, "_targets")) == [25, 25, 25]
+        @test read_target(:fits; store = joinpath(dir, "_targets")) == [25, 25, 25]
     end
 end
 
@@ -624,7 +624,7 @@ end
     end
     mktempdir() do dir
         code(elements) = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:grid, () -> $elements),
             target(:fits, grid -> grid == 2 ? error("bad") : grid * 2; pattern = :grid),
             target(:after, fits -> sum(fits)),
@@ -653,7 +653,7 @@ end
 ] begin
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:inputs, () -> ["a.txt", "b.txt"]; format = :file),
             target(:sizes, inputs -> filesize(inputs); pattern = :inputs),
             target(:total, sizes -> sum(sizes)),
@@ -677,7 +677,7 @@ end
         code(third) = """
         models = (:ols, :lasso, $third)
         fits = [target(Symbol(:fit_, i), () -> string(m)) for (i, m) in enumerate(models)]
-        p = tar_pipeline(
+        p = assemble_pipeline(
             fits,
             target(:all_fits, (xs...) -> join(xs, ","); deps = [Symbol(:fit_, i) for i in 1:3]),
         )
@@ -694,7 +694,7 @@ end
     end
 end
 
-@testitem "tar_outdated and tar_dot understand branching targets" setup = [
+@testitem "outdated_targets and dot_graph understand branching targets" setup = [
     SourceFixtures,
     BranchFixtures,
 ] begin
@@ -709,7 +709,7 @@ end
             ]
         m, _ = load_source(grid_code(); dir)
         p = Base.invokelatest(getproperty, m, :p)
-        dot = string(tar_dot(p; store = joinpath(dir, "_targets"), root = dir))
+        dot = string(dot_graph(p; store = joinpath(dir, "_targets"), root = dir))
         @test occursin("label=\"fits [3]\"", dot)
         @test !occursin("label=\"summary [", dot)
     end
@@ -732,7 +732,7 @@ end
         store = joinpath(dir, "_targets")
         fmt = CountingFormat()
         seen_at_run = Int[]
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:grid, () -> collect(1:5)),
             target(:fits, grid -> grid * 10; pattern = :grid, format = fmt),
             target(
@@ -742,13 +742,13 @@ end
             ),
         )
         # initial build: fits values are produced into store, preds reads them lazily
-        tar_make(p; store, root = dir, io = devnull, jobs = 1, prefetch = 0)
-        @test tar_read(:preds; store) == [11, 21, 31, 41, 51]
+        make_targets(p; store, root = dir, io = devnull, jobs = 1, prefetch = 0)
+        @test read_target(:preds; store) == [11, 21, 31, 41, 51]
 
         # rebuild only preds with prefetch = 0: each branch is read only right before it runs
         PREFETCH_READS[] = 0
         empty!(seen_at_run)
-        tar_make(
+        make_targets(
             p;
             store,
             root = dir,
@@ -763,7 +763,7 @@ end
         # with prefetch = 2: running branch 1 has prefetched at most 2 upcoming branches (<= 3 total)
         PREFETCH_READS[] = 0
         empty!(seen_at_run)
-        tar_make(
+        make_targets(
             p;
             store,
             root = dir,
@@ -777,6 +777,6 @@ end
         @test seen_at_run[1] <= 3
         @test seen_at_run[2] <= 4
         @test seen_at_run[end] == 5
-        @test_throws ArgumentError tar_make(p; store, root = dir, io = devnull, prefetch = -1)
+        @test_throws ArgumentError make_targets(p; store, root = dir, io = devnull, prefetch = -1)
     end
 end

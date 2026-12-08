@@ -1,6 +1,6 @@
 ## Listing the targets of a pipeline with their status
 
-"Status => terminal colour, as `tar_status` prints it."
+"Status => terminal colour, as `target_status` prints it."
 const STATUS_TERMINAL_COLORS = (
     uptodate = :green,
     outdated = :yellow,
@@ -12,10 +12,10 @@ const STATUS_TERMINAL_COLORS = (
 """
     TargetStatus
 
-The targets of a pipeline with their status, returned by [`tar_status`](@ref):
+The targets of a pipeline with their status, returned by [`target_status`](@ref):
 `list` is their [`TargetList`](@ref), `status` maps each name to `:uptodate`,
 `:outdated`, `:errored`, `:unbuilt` or `:running`, and `reason` maps each
-outdated name to its [`tar_outdated`](@ref) reason. Prints as a sectioned list,
+outdated name to its [`outdated_targets`](@ref) reason. Prints as a sectioned list,
 coloured by status.
 """
 struct TargetStatus
@@ -25,25 +25,25 @@ struct TargetStatus
 end
 
 """
-    tar_status(p::Pipeline; names = nothing, descendants = false,
+    target_status(p::Pipeline; names = nothing, descendants = false,
                store = default_store_path(), root = nothing)
 
-[`tar_list`](@ref) with the status of each target, as a [`TargetStatus`](@ref).
+[`target_list`](@ref) with the status of each target, as a [`TargetStatus`](@ref).
 In a terminal, up-to-date targets are green, outdated ones yellow (with the
 reason they would rebuild), errored ones red and targets not built yet blue;
 targets that a build in progress is running are not coloured. Statuses are
-those of [`tar_dot`](@ref), and as conservative as [`tar_outdated`](@ref):
-everything downstream of an outdated target is outdated. `tar_status()` loads
+those of [`dot_graph`](@ref), and as conservative as [`outdated_targets`](@ref):
+everything downstream of an outdated target is outdated. `target_status()` loads
 the current pipeline's script.
 """
-function tar_status(
+function target_status(
     p::Pipeline;
     names = nothing,
     descendants::Bool = false,
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
 )
-    list = tar_list(p; names, descendants)
+    list = target_list(p; names, descendants)
     nodes = listed_names(list)
     reasons = outdated_reasons(p, nodes; store, root)
     running = running_targets(as_store(store))
@@ -52,13 +52,13 @@ function tar_status(
     return TargetStatus(list, status, reason)
 end
 """
-    tar_status(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
+    target_status(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
 
-`tar_status` of a pipeline: `pipeline` names it, `script` gives its script, and
-without either it is the current pipeline (see [`tar_make`](@ref)); its store
+`target_status` of a pipeline: `pipeline` names it, `script` gives its script, and
+without either it is the current pipeline (see [`make_targets`](@ref)); its store
 is the pipeline's unless `store` is given.
 """
-tar_status(; kwargs...) = on_chosen(tar_status; kwargs...)
+target_status(; kwargs...) = on_chosen(target_status; kwargs...)
 
 listed_names(l::TargetList) = Symbol[n for c in l.components for s in c for n in s]
 
@@ -108,12 +108,12 @@ function print_status(io::IO, s::TargetStatus, n::Symbol, width::Int)
     )
 end
 
-@testitem "tar_status lists targets coloured by status" setup = [
+@testitem "target_status lists targets coloured by status" setup = [
     SourceFixtures,
     JETChecks,
 ] begin
     code(b) = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> 1),
         target(:b, a -> $b),
         target(:bad, () -> error("boom")),
@@ -125,8 +125,8 @@ end
         build_source(code("a + 1"), dir; names = [:b, :bad], keep_going = true)
         m, _ = load_source(code("a + 2"); dir)
         p = Base.invokelatest(getproperty, m, :p)
-        s = tar_status(p; store = joinpath(dir, "_targets"), root = dir)
-        @test_call tar_status(p; store = joinpath(dir, "_targets"), root = dir)
+        s = target_status(p; store = joinpath(dir, "_targets"), root = dir)
+        @test_call target_status(p; store = joinpath(dir, "_targets"), root = dir)
         @test_call show(IOBuffer(), MIME("text/plain"), s)
         @test s.status ==
             Dict(
@@ -153,9 +153,9 @@ end
         @test occursin("\e[33mb          outdated (command_changed)", coloured)
         @test occursin("\e[31mbad        errored", coloured)
         @test occursin("\e[34mother      not built", coloured)
-        # names selects like tar_list
+        # names selects like target_list
         @test collect(keys(
-            tar_status(
+            target_status(
                 p;
                 names = [:a],
                 store = joinpath(dir, "_targets"),

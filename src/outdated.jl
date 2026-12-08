@@ -3,7 +3,7 @@
                     root = nothing, key = t.name, refresh_signatures = false)
 
 Why target `t` must be rebuilt, or `nothing` if it is up to date. The first rule
-that applies wins, so the reason is meaningful in logs and in `tar_outdated()`.
+that applies wins, so the reason is meaningful in logs and in `outdated_targets()`.
 `cmd` and `code` are the target's current command and code hashes, and
 `dep_hashes` maps each upstream name to its current value hash, and `seed` is
 the recorded form of the seed it would run with ([`seed_string`](@ref)).
@@ -57,7 +57,7 @@ function outdated_reason(
         has_object(store, key)
     end
     # objects in a format tied to the Julia version cannot be read after an
-    # upgrade; without a record (e.g. after tar_invalidate) the version is unknown
+    # upgrade; without a record (e.g. after invalidate_targets) the version is unknown
     if stored && fmt isa StorageFormat && version_bound(fmt)
         stored = record !== nothing && record.julia_version == string(VERSION)
     end
@@ -122,11 +122,11 @@ function stored_value_hash(store::Store, key)
     return hash_file(something(find_object(store, key), object_path(store, key)))
 end
 
-"Shared target evaluation used by both `tar_outdated` and `tar_restore`."
+"Shared target evaluation used by both `outdated_targets` and `restore_targets`."
 function evaluate_target_status(
     p::Pipeline,
     s::Store,
-    c::Union{Nothing, Cache},
+    c::Union{Nothing, TargetCache},
     discovery::Discovery,
     invalidated::AbstractSet{Symbol},
     rootdir::AbstractString,
@@ -171,7 +171,7 @@ function evaluate_target_status(
 end
 
 """
-    tar_outdated(p::Pipeline; names = nothing, store = default_store_path(), root = nothing,
+    outdated_targets(p::Pipeline; names = nothing, store = default_store_path(), root = nothing,
                  cache = nothing, cache_dir = nothing)
 
 Targets that a build would have to rebuild, with the reason for each, as a vector
@@ -179,15 +179,15 @@ of `(; name, reason)` in build order. Conservative: without building, it cannot
 know whether a rebuilt upstream will produce the same value, so every descendant
 of an outdated target is reported as `:upstream_outdated` (a real build may still
 skip some of them through early cutoff). With the historical cache on (`cache`,
-as in [`tar_make`](@ref)), a target a build would restore from it is `:cached`.
-`tar_outdated()` with no argument loads the current pipeline's script.
+as in [`make_targets`](@ref)), a target a build would restore from it is `:cached`.
+`outdated_targets()` with no argument loads the current pipeline's script.
 """
-function tar_outdated(
+function outdated_targets(
     p::Pipeline;
     names = nothing,
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
-    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache::Union{Nothing, Bool, TargetCache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
 )
     s = as_store(store)
@@ -232,13 +232,13 @@ function tar_outdated(
 end
 
 """
-    tar_outdated(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
+    outdated_targets(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
 
-`tar_outdated` of a pipeline: `pipeline` names it, `script` gives its script,
-and without either it is the current pipeline (see [`tar_make`](@ref)); its
+`outdated_targets` of a pipeline: `pipeline` names it, `script` gives its script,
+and without either it is the current pipeline (see [`make_targets`](@ref)); its
 store is the pipeline's unless `store` is given.
 """
-tar_outdated(; kwargs...) = on_chosen(tar_outdated; kwargs...)
+outdated_targets(; kwargs...) = on_chosen(outdated_targets; kwargs...)
 
 @testitem "a record that no longer describes its object is :object_changed" begin
     using Archer:
@@ -291,14 +291,14 @@ end
 
 @testitem "a copied store is up to date and keeps its new object signatures" begin
     using Archer: open_store, read_meta, find_object, object_signature, meta_keys
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> 1),
         target(:grid, () -> [1, 2]),
         target(:each, grid -> grid * 10; pattern = :grid),
         target(:total, (a, each) -> a + sum(each)),
     )
     mktempdir() do dir
-        build(store) = tar_make(p; store, root = dir, io = devnull)
+        build(store) = make_targets(p; store, root = dir, io = devnull)
         original = joinpath(dir, "_targets")
         build(original)
         copied = joinpath(dir, "copied")
@@ -423,7 +423,7 @@ end
             target(:each, grid -> grid + noisy(); pattern = :grid, fmt...),
             target(:total, each -> sum(each); fmt...),
         )
-        return tar_pipeline(plain..., (branching ? branches : ())...)
+        return assemble_pipeline(plain..., (branching ? branches : ())...)
     end
 
     """
@@ -485,7 +485,7 @@ end
         dir = mktempdir()
         store = joinpath(dir, "_targets")
         scripted() = ScriptedExecutor(chooser(choices); per_worker = jobs)
-        build(p, e; kwargs...) = tar_make(
+        build(p, e; kwargs...) = make_targets(
             p;
             store,
             root = dir,
@@ -515,7 +515,7 @@ end
         reads_back(store) || return false
         build(later, scripted())
         store_consistent(store) || return false
-        value(n) = tar_read(n; store, on_outdated = :ignore)
+        value(n) = read_target(n; store, on_outdated = :ignore)
         branching && value(:total) != sum(value(:each)) && return false
         return all(eachindex(spec)) do i
             s = spec[i]

@@ -4,11 +4,11 @@
 ## `action_hash` of each target's deterministic inputs. Blobs are stored once
 ## under `blobs/<prefix>/<value_hash>.<ext>` and action records under
 ## `actions/<key>/<action_hash>.toml` with a `last_used` timestamp for LRU
-## retention. The `Cache` interface keeps storage behind a small set of methods
+## retention. The `TargetCache` interface keeps storage behind a small set of methods
 ## so remote or tiered caches can plug in later without changing the build loop.
 
 """
-    Cache
+    TargetCache
 
 Supertype of target caches. A backend `C` implements:
 
@@ -22,55 +22,55 @@ Supertype of target caches. A backend `C` implements:
 - `Archer.cache_info(::C)`
 - `Archer.cache_clear(::C)`
 """
-abstract type Cache end
+abstract type TargetCache end
 
 """
-    LocalCache(root)
-    LocalCache(root, blobs::LocalBlobStore)
+    LocalTargetCache(root)
+    LocalTargetCache(root, blobs::LocalBlobStore)
 
 A local content-addressed cache rooted at directory `root`, storing immutable
 blobs in `blobs` (by default `<root>/blobs`, or shared with a `Store`'s
 `LocalBlobStore` for zero-copy caching/restores) and action records under
 `<root>/actions/<key>/<action_hash>.toml`.
 """
-struct LocalCache <: Cache
+struct LocalTargetCache <: TargetCache
     root::String
     blobs::LocalBlobStore
     actions_dir::String
 end
-function LocalCache(root::AbstractString)
+function LocalTargetCache(root::AbstractString)
     r = abspath(String(root))
-    return LocalCache(r, LocalBlobStore(joinpath(r, "blobs")), joinpath(r, "actions"))
+    return LocalTargetCache(r, LocalBlobStore(joinpath(r, "blobs")), joinpath(r, "actions"))
 end
-function LocalCache(root::AbstractString, blobs::LocalBlobStore)
+function LocalTargetCache(root::AbstractString, blobs::LocalBlobStore)
     r = abspath(String(root))
-    return LocalCache(r, blobs, joinpath(r, "actions"))
+    return LocalTargetCache(r, blobs, joinpath(r, "actions"))
 end
 
 function local_cache_for(store::Store, cache_dir::Union{Nothing, AbstractString})
     dir = resolve_cache_dir(store, cache_dir)
     if store.blobs isa LocalBlobStore && normpath(dir) == normpath(joinpath(store.root, "cache"))
-        return LocalCache(dir, store.blobs)
+        return LocalTargetCache(dir, store.blobs)
     end
-    return LocalCache(dir)
+    return LocalTargetCache(dir)
 end
 
 resolve_cache_dir(store::Store, cache_dir::Nothing) = cache_dir_preference(store)
 resolve_cache_dir(::Store, cache_dir::AbstractString) = expand_relative_dir(cache_dir)
 
 """
-    open_cache(store; cache = nothing, cache_dir = nothing) -> Union{Nothing, Cache}
+    open_cache(store; cache = nothing, cache_dir = nothing) -> Union{Nothing, TargetCache}
 
-Resolve the cache to use for `store`: a [`Cache`](@ref) passed directly,
-`nothing` when `cache === false`, a [`LocalCache`](@ref) when `cache === true`,
+Resolve the cache to use for `store`: a [`TargetCache`](@ref) passed directly,
+`nothing` when `cache === false`, a [`LocalTargetCache`](@ref) when `cache === true`,
 or the `cache` preference when `cache === nothing`.
 """
 function open_cache(
     store::Store;
-    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache::Union{Nothing, Bool, TargetCache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
 )
-    cache isa Cache && return cache
+    cache isa TargetCache && return cache
     cache === false && return nothing
     enabled = cache === true ? true : cache_preference()
     enabled || return nothing
@@ -145,12 +145,12 @@ function action_hash(
     return canonical_hash(payload)
 end
 
-## LocalCache implementation
+## LocalTargetCache implementation
 
-blob_path(c::LocalCache, value_hash::AbstractString, ext::AbstractString) =
+blob_path(c::LocalTargetCache, value_hash::AbstractString, ext::AbstractString) =
     blob_path(c.blobs, value_hash, ext)
 
-action_path(c::LocalCache, key, ahash::AbstractString) = joinpath(
+action_path(c::LocalTargetCache, key, ahash::AbstractString) = joinpath(
     c.actions_dir,
     split(string(key), '/')...,
     "$(ahash).toml",
@@ -174,25 +174,25 @@ function link_or_copy_atomic(src::AbstractString, dest::AbstractString)
     end
 end
 
-cache_has_blob(c::LocalCache, value_hash::AbstractString, ext::AbstractString) =
+cache_has_blob(c::LocalTargetCache, value_hash::AbstractString, ext::AbstractString) =
     blob_exists(c.blobs, value_hash, ext)
 
 cache_put_blob(
-    c::LocalCache,
+    c::LocalTargetCache,
     value_hash::AbstractString,
     ext::AbstractString,
     src::AbstractString,
 ) = put_blob!(c.blobs, value_hash, ext, src)
 
 cache_fetch_blob(
-    c::LocalCache,
+    c::LocalTargetCache,
     value_hash::AbstractString,
     ext::AbstractString,
     dest::AbstractString,
 ) = fetch_blob!(c.blobs, value_hash, ext, dest)
 
 function cache_put_action(
-    c::LocalCache,
+    c::LocalTargetCache,
     key,
     ahash::AbstractString,
     record::Record;
@@ -214,7 +214,7 @@ function read_action_dict(path::AbstractString)
     end
 end
 
-function cache_lookup(c::LocalCache, key, ahash::AbstractString)
+function cache_lookup(c::LocalTargetCache, key, ahash::AbstractString)
     d = read_action_dict(action_path(c, key, ahash))
     d === nothing && return nothing
     record = Record(d)
@@ -231,7 +231,7 @@ function cache_lookup(c::LocalCache, key, ahash::AbstractString)
 end
 
 function cache_touch(
-    c::LocalCache,
+    c::LocalTargetCache,
     key,
     ahash::AbstractString;
     now::Dates.DateTime = Dates.now(Dates.UTC),
@@ -248,7 +248,7 @@ end
 
 "Look up target `t` (at `key`) in `cache`, checking `cue_age` expiration."
 function lookup_cached(
-    cache::Cache,
+    cache::TargetCache,
     t::Target,
     ahash::AbstractString;
     key = t.name,
@@ -264,7 +264,7 @@ end
 "Save an object already written to `store` under `key`, along with its action record, into `cache`."
 function cache_store_object!(
     store::Store,
-    cache::Cache,
+    cache::TargetCache,
     key,
     ahash::AbstractString,
     record::Record;
@@ -274,7 +274,7 @@ function cache_store_object!(
     ext = format_extension(record)
     ext === nothing && return nothing
     bh = blob_id(record)
-    if !(cache isa LocalCache && same_blob_store(store.blobs, cache.blobs))
+    if !(cache isa LocalTargetCache && same_blob_store(store.blobs, cache.blobs))
         path = find_object(store, key)
         path === nothing && return nothing
         cache_put_blob(cache, bh, ext, path)
@@ -285,7 +285,7 @@ end
 
 "Save a branching target's parent record into `cache` (its branch blobs are already cached)."
 function cache_store_parent!(
-    cache::Cache,
+    cache::TargetCache,
     key,
     ahash::AbstractString,
     record::Record;
@@ -309,7 +309,7 @@ Returns `false` if the blob is missing.
 """
 function restore_object_from_cache!(
     store::Store,
-    cache::Cache,
+    cache::TargetCache,
     key,
     ahash::AbstractString,
     record::Record;
@@ -319,7 +319,7 @@ function restore_object_from_cache!(
     ext === nothing && return false
     bh = blob_id(record)
     dest = blob_path(store.blobs, bh, ext)
-    if cache isa LocalCache && same_blob_store(store.blobs, cache.blobs)
+    if cache isa LocalTargetCache && same_blob_store(store.blobs, cache.blobs)
         blob_exists(store.blobs, bh, ext) || return false
     elseif !blob_exists(store.blobs, bh, ext)
         cache_fetch_blob(cache, bh, ext, dest) || return false
@@ -372,7 +372,7 @@ end
 ## Pruning, inspection, and clearing
 
 function cache_prune(
-    c::LocalCache;
+    c::LocalTargetCache;
     keep_last::Int,
     protected_blobs::AbstractSet{Tuple{String, String}} = Set{Tuple{String, String}}(),
     dry_run::Bool = false,
@@ -451,7 +451,7 @@ function cache_prune(
     )
 end
 
-function cache_info(c::LocalCache)
+function cache_info(c::LocalTargetCache)
     actions_dir = c.actions_dir
     targets = Set{String}()
     referenced_blobs = Set{Tuple{String, String}}()
@@ -485,7 +485,7 @@ function cache_info(c::LocalCache)
     )
 end
 
-function cache_clear(c::LocalCache)
+function cache_clear(c::LocalTargetCache)
     rm(c.actions_dir; recursive = true, force = true)
     if normpath(c.blobs.root) == normpath(joinpath(c.root, "blobs"))
         rm(c.blobs.root; recursive = true, force = true)
@@ -496,23 +496,23 @@ end
 "Resolve a cache for maintenance commands (defaults to the store's local cache even if `cache` preference is false)."
 function maintenance_cache(
     store::Store;
-    cache::Union{Nothing, Cache} = nothing,
+    cache::Union{Nothing, TargetCache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
 )
-    cache isa Cache && return cache
+    cache isa TargetCache && return cache
     return local_cache_for(store, cache_dir)
 end
 
 "Human-readable location/name of cache `c` (for prompts and messages)."
-cache_description(c::LocalCache) = c.root
-cache_description(c::Cache) = string(typeof(c))
+cache_description(c::LocalTargetCache) = c.root
+cache_description(c::TargetCache) = string(typeof(c))
 
 "Hold a lock on `c` while running `f()` when `c` is a local cache."
-with_cache_lock(f, c::LocalCache, command::AbstractString) = with_dir_lock(f, c.root, command)
-with_cache_lock(f, ::Cache, ::AbstractString) = f()
+with_cache_lock(f, c::LocalTargetCache, command::AbstractString) = with_dir_lock(f, c.root, command)
+with_cache_lock(f, ::TargetCache, ::AbstractString) = f()
 
 """
-    tar_cache_prune(; keep_last = cache_keep_last_preference(), pipeline = nothing,
+    prune_target_cache(; keep_last = cache_keep_last_preference(), pipeline = nothing,
                     store = nothing, cache = nothing, cache_dir = nothing,
                     dry_run = false)
 
@@ -523,11 +523,11 @@ surviving cache entries or by the active store. Returns
 
 With `dry_run = true`, reports what would be removed without deleting anything.
 """
-function tar_cache_prune(;
+function prune_target_cache(;
     keep_last::Union{Nothing, Integer} = cache_keep_last_preference(),
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Nothing, Store, AbstractString} = nothing,
-    cache::Union{Nothing, Cache} = nothing,
+    cache::Union{Nothing, TargetCache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
     dry_run::Bool = false,
 )
@@ -541,8 +541,8 @@ function tar_cache_prune(;
         ))
     s = as_store(store === nothing ? store_of(pipeline) : store)
     c = maintenance_cache(s; cache, cache_dir)
-    return with_store_lock(s, "tar_cache_prune") do
-        with_cache_lock(c, "tar_cache_prune") do
+    return with_store_lock(s, "prune_target_cache") do
+        with_cache_lock(c, "prune_target_cache") do
             cache_prune(
                 c;
                 keep_last = Int(keep_last),
@@ -554,16 +554,16 @@ function tar_cache_prune(;
 end
 
 """
-    tar_cache_info(; pipeline = nothing, store = nothing, cache = nothing,
+    target_cache_info(; pipeline = nothing, store = nothing, cache = nothing,
                    cache_dir = nothing)
 
 Return summary statistics for the local cache:
 `(; path, targets, actions, blobs, bytes)`.
 """
-function tar_cache_info(;
+function target_cache_info(;
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Nothing, Store, AbstractString} = nothing,
-    cache::Union{Nothing, Cache} = nothing,
+    cache::Union{Nothing, TargetCache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
 )
     s = as_store(store === nothing ? store_of(pipeline) : store)
@@ -571,17 +571,17 @@ function tar_cache_info(;
 end
 
 """
-    tar_cache_clear(; pipeline = nothing, store = nothing, cache = nothing,
+    clear_target_cache(; pipeline = nothing, store = nothing, cache = nothing,
                     cache_dir = nothing, ask = true, input = stdin, io = stdout)
 
 Delete all entries and blobs in the historical cache without touching the active
 store (`meta/` and `objects/`). Asks for confirmation unless `ask = false`.
 Returns whether the cache was cleared.
 """
-function tar_cache_clear(;
+function clear_target_cache(;
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Nothing, Store, AbstractString} = nothing,
-    cache::Union{Nothing, Cache} = nothing,
+    cache::Union{Nothing, TargetCache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
     ask::Bool = true,
     input::IO = stdin,
@@ -589,11 +589,11 @@ function tar_cache_clear(;
 )
     s = as_store(store === nothing ? store_of(pipeline) : store)
     c = maintenance_cache(s; cache, cache_dir)
-    return with_store_lock(s, "tar_cache_clear") do
-        with_cache_lock(c, "tar_cache_clear") do
+    return with_store_lock(s, "clear_target_cache") do
+        with_cache_lock(c, "clear_target_cache") do
             (!ask || confirm("Clear the cache at $(cache_description(c))?"; input, io)) || return false
             cache_clear(c)
-            if c isa LocalCache && same_blob_store(s.blobs, c.blobs) && isdir(s.root)
+            if c isa LocalTargetCache && same_blob_store(s.blobs, c.blobs) && isdir(s.root)
                 sweep_blobs!(s.blobs, active_store_blobs(s))
             end
             return true
@@ -604,7 +604,7 @@ end
 """
     RestoreSummary
 
-Outcome of [`tar_restore`](@ref): targets `restored` from the cache, targets
+Outcome of [`restore_targets`](@ref): targets `restored` from the cache, targets
 already up to date (`skipped`), and outdated targets with no cache entry
 (`uncached`, as `(; name, reason)` pairs), each in build order.
 """
@@ -634,7 +634,7 @@ end
 function restore_branching_from_cache!(
     p::Pipeline,
     store::Store,
-    cache::Cache,
+    cache::TargetCache,
     t::Target,
     cmd::CommandHash,
     code::AbstractString,
@@ -672,7 +672,7 @@ function restore_branching_from_cache!(
 end
 
 """
-    tar_restore(p::Pipeline; names = nothing, store = default_store_path(),
+    restore_targets(p::Pipeline; names = nothing, store = default_store_path(),
                 root = nothing, cache = nothing, cache_dir = nothing,
                 io = stdout) -> RestoreSummary
 
@@ -684,12 +684,12 @@ a [`RestoreSummary`](@ref) listing targets `restored`, already up to date
 If caching is disabled or a cached entry has been pruned, affected targets are
 reported in `uncached` and left untouched.
 """
-function tar_restore(
+function restore_targets(
     p::Pipeline;
     names = nothing,
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
-    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache::Union{Nothing, Bool, TargetCache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
     io::IO = stdout,
 )
@@ -701,14 +701,14 @@ function restore_pipeline(
     names = nothing,
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
-    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache::Union{Nothing, Bool, TargetCache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
     io::IO = stdout,
 )
     rootdir = something(root, project_root())
     s = store isa Store ? store : open_store(store)
     c = open_cache(s; cache, cache_dir)
-    return with_store_lock(s, "tar_restore") do
+    return with_store_lock(s, "restore_targets") do
         selected = selected_order(p, names)
         invalidated = invalidated_targets(s)
         discovery = pipeline_discovery(p, rootdir)
@@ -772,13 +772,13 @@ function restore_pipeline(
 end
 
 """
-    tar_restore(; pipeline = nothing, script = nothing, store = nothing,
+    restore_targets(; pipeline = nothing, script = nothing, store = nothing,
                 root = nothing, kwargs...) -> RestoreSummary
 
 Restore cached targets for a pipeline loaded from its script: `pipeline` names
 it, `script` gives its script, and without either it is the current pipeline.
 """
-tar_restore(; kwargs...) = on_chosen(tar_restore; kwargs...)
+restore_targets(; kwargs...) = on_chosen(restore_targets; kwargs...)
 
 ## Tests
 
@@ -789,14 +789,14 @@ tar_restore(; kwargs...) = on_chosen(tar_restore; kwargs...)
         cache_keep_last_preference,
         open_cache,
         open_store,
-        LocalCache
+        LocalTargetCache
     mktempdir() do dir
         s = open_store(joinpath(dir, "_targets"))
         @test cache_preference() === false
         @test cache_keep_last_preference() === nothing
         @test cache_dir_preference(s) == joinpath(s.root, "cache")
         @test open_cache(s) === nothing
-        @test open_cache(s; cache = true) == LocalCache(joinpath(s.root, "cache"), s.blobs)
+        @test open_cache(s; cache = true) == LocalTargetCache(joinpath(s.root, "cache"), s.blobs)
         @test open_cache(s; cache = false) === nothing
 
         pref_dir = mktempdir()
@@ -814,7 +814,7 @@ tar_restore(; kwargs...) = on_chosen(tar_restore; kwargs...)
             @test cache_preference() === true
             @test cache_dir_preference(s) == custom_cache
             @test cache_keep_last_preference() == 4
-            @test open_cache(s) == LocalCache(custom_cache)
+            @test open_cache(s) == LocalTargetCache(custom_cache)
             @test open_cache(s; cache = false) === nothing
 
             write(
@@ -840,12 +840,12 @@ tar_restore(; kwargs...) = on_chosen(tar_restore; kwargs...)
     end
 end
 
-@testitem "LocalCache stores, looks up, restores, touches, and prunes by LRU" setup = [
+@testitem "LocalTargetCache stores, looks up, restores, touches, and prunes by LRU" setup = [
     JETChecks,
 ] begin
     using Dates
     using Archer:
-        LocalCache,
+        LocalTargetCache,
         open_store,
         write_object,
         write_meta,
@@ -865,7 +865,7 @@ end
         format_fields
     mktempdir() do dir
         s = open_store(joinpath(dir, "_targets"))
-        c = LocalCache(joinpath(s.root, "cache"))
+        c = LocalTargetCache(joinpath(s.root, "cache"))
         t = target(:model, clean -> clean)
         @test cacheable(t, CommandHash("c1", :source))
         @test !cacheable(
@@ -911,7 +911,7 @@ end
         end
 
         @test_call cache_lookup(c, :model, hashes[1])
-        info = tar_cache_info(; store = s)
+        info = target_cache_info(; store = s)
         @test info.targets == 1 && info.actions == 3 && info.blobs == 3 && info.bytes > 0
 
         # Active store currently holds version 3; restore version 1 from cache
@@ -930,11 +930,11 @@ end
 
         # Touching version 1 on restore made it the most recently used (Jan 10),
         # followed by version 3 (Jan 3), then version 2 (Jan 2).
-        dry = tar_cache_prune(; store = s, keep_last = 2, dry_run = true)
+        dry = prune_target_cache(; store = s, keep_last = 2, dry_run = true)
         @test dry.actions_removed == 1 && dry.blobs_removed == 1 && dry.dry_run
         @test cache_lookup(c, :model, hashes[2]) !== nothing # dry run left it
 
-        res = tar_cache_prune(; store = s, keep_last = 2)
+        res = prune_target_cache(; store = s, keep_last = 2)
         @test res.actions_removed == 1 && res.blobs_removed == 1 && !res.dry_run
         @test cache_lookup(c, :model, hashes[1]) !== nothing # kept (most recently used)
         @test cache_lookup(c, :model, hashes[3]) !== nothing # kept
@@ -945,18 +945,18 @@ end
         @test cache_lookup(c, :model, hashes[3]) === nothing
 
         # Clearing cache leaves active store intact
-        @test tar_cache_clear(; store = s, ask = false)
-        @test tar_cache_info(; store = s).actions == 0
-        @test tar_cache_info(; store = s).blobs == 0
+        @test clear_target_cache(; store = s, ask = false)
+        @test target_cache_info(; store = s).actions == 0
+        @test target_cache_info(; store = s).blobs == 0
         @test read_object(s, :model) == 100
     end
 end
 
-@testitem "tar_make and tar_outdated restore reverted and branched pipelines from cache" setup = [
+@testitem "make_targets and outdated_targets restore reverted and branched pipelines from cache" setup = [
     SourceFixtures,
 ] begin
     code(clean, plot) = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:raw, () -> 10),
         target(:clean, raw -> $clean),
         target(:model, clean -> clean * 2),
@@ -978,7 +978,7 @@ end
         @test s2.skipped == [:raw]
         @test read_values(dir, :clean, :model, :plot) == (15, 30, 130)
 
-        # Revert to C1: tar_outdated sees entire chain as :cached
+        # Revert to C1: outdated_targets sees entire chain as :cached
         out_c1 = outdated_source(c1, dir; cache = true)
         @test out_c1 ==
             [
@@ -1010,11 +1010,11 @@ end
     end
 end
 
-@testitem "force and tar_invalidate bypass cache reads; pruned cache falls back to rebuild" setup = [
+@testitem "force and invalidate_targets bypass cache reads; pruned cache falls back to rebuild" setup = [
     SourceFixtures,
 ] begin
     code(x) = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> $x),
         target(:b, a -> a * 10),
     )
@@ -1028,15 +1028,15 @@ end
         sf = build_source(code(1), dir; cache = true, force = true)
         @test sf.built == [:a, :b] && isempty(sf.restored)
 
-        # tar_invalidate bypasses cache on next build, then clears invalidated flag
-        tar_invalidate(; names = :a, store)
+        # invalidate_targets bypasses cache on next build, then clears invalidated flag
+        invalidate_targets(; names = :a, store)
         @test outdated_source(code(1), dir; cache = true)[1] ==
             (name = :a, reason = :missing)
         si = build_source(code(1), dir; cache = true)
         @test si.built == [:a] && si.skipped == [:b] # early cutoff skips b
 
         # After pruning cache completely (keep_last = 0), reverting cleanly rebuilds
-        tar_cache_prune(; store, keep_last = 0)
+        prune_target_cache(; store, keep_last = 0)
         @test outdated_source(code(2), dir; cache = true) ==
             [
                 (name = :a, reason = :command_changed),
@@ -1054,7 +1054,7 @@ end
     mktempdir() do dir
         data_file = joinpath(dir, "input.txt")
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:input, () -> "input.txt"; format = :file),
             target(:parsed, input -> parse(Int, read(input, String)) * 2),
             target(:out, parsed -> (write("out.txt", string(parsed)); "out.txt"); format = :file),
@@ -1064,7 +1064,7 @@ end
         build_source(code, dir; cache = true)
         @test read_values(dir, :parsed) == (20,)
         # Only `:parsed` is stored in cache (not :input or :out)
-        @test tar_cache_info(; store = joinpath(dir, "_targets")).targets == 1
+        @test target_cache_info(; store = joinpath(dir, "_targets")).targets == 1
 
         write(data_file, "25")
         build_source(code, dir; cache = true)
@@ -1095,11 +1095,11 @@ end
         build_source(c2, dir; cache = true)
         @test read_values(dir, :summary) == (135,)
 
-        # Revert to c1: tar_outdated sees fits and summary as :cached
+        # Revert to c1: outdated_targets sees fits and summary as :cached
         out = outdated_source(c1, dir; cache = true)
         @test out == [(name = :fits, reason = :cached), (name = :summary, reason = :cached)]
 
-        # tar_make restores all branches and summary without rebuilding
+        # make_targets restores all branches and summary without rebuilding
         s = build_source(c1, dir; cache = true)
         @test isempty(s.built)
         @test s.restored == [:fits, :summary]
@@ -1124,11 +1124,11 @@ end
     end
 end
 
-@testitem "tar_make auto-prunes cache when cache_keep_last preference is set" setup = [
+@testitem "make_targets auto-prunes cache when cache_keep_last preference is set" setup = [
     SourceFixtures,
 ] begin
     code(x) = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> $x),
     )
     """
@@ -1147,7 +1147,7 @@ end
             for x in 1:4
                 build_source(code(x), dir)
             end
-            info = tar_cache_info(; store = joinpath(dir, "_targets"))
+            info = target_cache_info(; store = joinpath(dir, "_targets"))
             @test info.actions == 2
             @test info.blobs == 2
             # Versions 3 and 4 survive; version 1 was pruned
@@ -1159,7 +1159,7 @@ end
     end
 end
 
-@testitem "tar_restore restores cached targets without executing uncached ones" setup = [
+@testitem "restore_targets restores cached targets without executing uncached ones" setup = [
     SourceFixtures,
     BranchFixtures,
     JETChecks,
@@ -1168,7 +1168,7 @@ end
         store = joinpath(dir, "_targets")
         ran = joinpath(dir, "ran.txt")
         code(clean, plot) = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw, () -> 10),
             target(:clean, raw -> $clean),
             target(:model, clean -> clean * 2),
@@ -1183,47 +1183,47 @@ end
         build_source(c2, dir; cache = true)
         rm(ran; force = true)
 
-        # Branch off C1 with edited plot (C3): tar_restore restores clean + model,
+        # Branch off C1 with edited plot (C3): restore_targets restores clean + model,
         # never executes plot, and reports plot as uncached
         m3, _ = load_source(c3; dir)
         p3 = Base.invokelatest(getproperty, m3, :p)
-        res = tar_restore(p3; store, root = dir, cache = true, io = devnull)
-        @test_call tar_restore(p3; store, root = dir, cache = true, io = devnull)
+        res = restore_targets(p3; store, root = dir, cache = true, io = devnull)
+        @test_call restore_targets(p3; store, root = dir, cache = true, io = devnull)
         @test res isa RestoreSummary
         @test res.skipped == [:raw]
         @test res.restored == [:clean, :model]
         @test length(res.uncached) == 1 && res.uncached[1].name == :plot
         @test !isfile(ran) # plot was NOT executed
-        @test tar_read(:clean; store) == 11
-        @test tar_read(:model; store) == 22
+        @test read_target(:clean; store) == 11
+        @test read_target(:model; store) == 22
 
-        # Now tar_make only builds plot
-        s3 = tar_make(p3; store, root = dir, cache = true, io = devnull)
+        # Now make_targets only builds plot
+        s3 = make_targets(p3; store, root = dir, cache = true, io = devnull)
         @test s3.built == [:plot]
         @test s3.skipped == [:raw, :clean, :model]
         @test isempty(s3.restored)
         @test isfile(ran)
 
-        # Script-based tar_restore restores C2 completely
+        # Script-based restore_targets restores C2 completely
         script = joinpath(dir, "_targets.jl")
         write(script, c2 * "\np\n")
-        res2 = tar_restore(; script, store, root = dir, cache = true, io = devnull)
+        res2 = restore_targets(; script, store, root = dir, cache = true, io = devnull)
         @test res2.restored == [:clean, :model, :plot]
         @test res2.skipped == [:raw]
         @test isempty(res2.uncached)
-        @test tar_read(:plot; store, script) == 130
+        @test read_target(:plot; store, script) == 130
 
         # Pruned cache degrades cleanly
-        tar_cache_prune(; store, keep_last = 0)
+        prune_target_cache(; store, keep_last = 0)
         m1, _ = load_source(c1; dir)
         p1 = Base.invokelatest(getproperty, m1, :p)
-        res_empty = tar_restore(p1; store, root = dir, cache = true, io = devnull)
+        res_empty = restore_targets(p1; store, root = dir, cache = true, io = devnull)
         @test isempty(res_empty.restored)
         @test map(r -> r.name, res_empty.uncached) == [:clean, :model, :plot]
     end
 end
 
-@testitem "tar_restore restores dynamic branching targets so tar_make skips them" setup = [
+@testitem "restore_targets restores dynamic branching targets so make_targets skips them" setup = [
     SourceFixtures,
     BranchFixtures,
 ] begin
@@ -1237,15 +1237,15 @@ end
 
         m1, _ = load_source(c1; dir)
         p1 = Base.invokelatest(getproperty, m1, :p)
-        res = tar_restore(p1; store, root = dir, cache = true, io = devnull)
+        res = restore_targets(p1; store, root = dir, cache = true, io = devnull)
         @test res.restored == [:fits, :summary]
         @test res.skipped == [:offset, :grid]
         @test isempty(res.uncached)
-        @test tar_read(:fits; store) == [15, 25, 35]
-        @test tar_read(:summary; store) == 75
+        @test read_target(:fits; store) == [15, 25, 35]
+        @test read_target(:summary; store) == 75
 
-        # Subsequent tar_make skips every branch and target
-        sm = tar_make(p1; store, root = dir, cache = true, io = devnull)
+        # Subsequent make_targets skips every branch and target
+        sm = make_targets(p1; store, root = dir, cache = true, io = devnull)
         @test isempty(sm.built) && isempty(sm.restored)
         @test sm.skipped == [:offset, :grid, :fits, :summary]
     end

@@ -9,7 +9,7 @@
     Archer.canonical_key(x)
 
 Extension point for canonical hashing of custom (especially mutable) types used
-as globals, closure captures, `@map` values, or dynamic branch elements. Return
+as globals, closure captures, `@map_targets` values, or dynamic branch elements. Return
 plain Julia data (e.g. a `Tuple` or `NamedTuple`) representing `x`'s semantic
 identity, or `nothing` (the default) to use Archer's built-in rules.
 

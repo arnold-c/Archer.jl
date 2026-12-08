@@ -14,7 +14,7 @@ Base.showerror(io::IO, e::PipelineError) = print(io, "PipelineError: ", e.msg)
 A validated, immutable collection of targets with its dependency graph.
 `graph` has an edge `dep => dependent`; `order` is a deterministic build order.
 `track` lists extra modules or directories whose code counts as user code.
-`groups` maps each [`tar_map`](@ref) template name to its generated targets.
+`groups` maps each [`map_targets`](@ref) template name to its generated targets.
 `seed` is the pipeline seed that per-target seeds are derived from.
 """
 struct Pipeline
@@ -29,16 +29,16 @@ struct Pipeline
 end
 
 """
-    tar_pipeline(targets...; track = [], seed = 0, ignore = [])
+    assemble_pipeline(targets...; track = [], seed = 0, ignore = [])
 
 Build a [`Pipeline`](@ref). Arguments may be targets, [`@targets`](@ref)
 fragments or (nested) collections of them, so comprehensions and
-[`tar_map`](@ref) results can be passed directly. `seed` is the pipeline seed:
+[`map_targets`](@ref) results can be passed directly. `seed` is the pipeline seed:
 changing it rebuilds every target with `seed = :auto`. `ignore` lists globals,
 modules, functions, or `(Module, :name)` pairs to exclude from code dependency
 hashing (such as loggers or runtime caches).
 """
-tar_pipeline(ts...; track = [], seed::Integer = 0, ignore = []) = Pipeline(
+assemble_pipeline(ts...; track = [], seed::Integer = 0, ignore = []) = Pipeline(
     assemble(declarations(ts)),
     collect(Any, track),
     Int(seed),
@@ -75,7 +75,7 @@ function build_groups(targets, index)
         t.group === nothing && continue
         haskey(index, t.group) &&
             throw(PipelineError(
-                "tar_map group `$(t.group)` has the same name as a target; rename one of them",
+                "map_targets group `$(t.group)` has the same name as a target; rename one of them",
             ))
         push!(get!(groups, t.group, Symbol[]), t.name)
     end
@@ -205,7 +205,7 @@ get_target(p::Pipeline, name::Symbol) = p.targets[p.index[name]]
 """
     resolve_names(p, names)
 
-`names` with each [`tar_map`](@ref) group name replaced by the targets of that
+`names` with each [`map_targets`](@ref) group name replaced by the targets of that
 group; errors on names that are neither.
 """
 function resolve_names(p::Pipeline, names)
@@ -284,7 +284,7 @@ selected_order(p::Pipeline, names) = ancestors(p, as_names(names))
 
 @testitem "pipeline orders targets by dependency, ties by declaration" begin
     using Archer
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:summary, (a, b) -> 1),
         target(:b, () -> 1),
         target(:a, b -> 1),
@@ -292,46 +292,46 @@ selected_order(p::Pipeline, names) = ancestors(p, as_names(names))
     )
     # lowest declaration index among ready targets goes first
     @test p.order == [:b, :a, :summary, :c]
-    @test tar_pipeline(target(:x, () -> 1), target(:y, () -> 1)).order == [:x, :y]
+    @test assemble_pipeline(target(:x, () -> 1), target(:y, () -> 1)).order == [:x, :y]
 end
 
 @testitem "pipeline flattens nested collections" setup = [JETChecks] begin
     using Archer
     fits = [target(Symbol(:fit_, m), () -> m) for m in (:ols, :lasso)]
-    p = tar_pipeline(target(:data, () -> 1), fits, (target(:z, () -> 1),))
+    p = assemble_pipeline(target(:data, () -> 1), fits, (target(:z, () -> 1),))
     @test p.order == [:data, :fit_ols, :fit_lasso, :z]
-    @test_call tar_pipeline(target(:data, () -> 1), fits, (target(:z, () -> 1),); seed = 2)
-    @test_throws ArgumentError tar_pipeline(1)
+    @test_call assemble_pipeline(target(:data, () -> 1), fits, (target(:z, () -> 1),); seed = 2)
+    @test_throws ArgumentError assemble_pipeline(1)
 end
 
 @testitem "pipeline validation errors" begin
     using Archer
     using Archer: PipelineError
-    @test_throws "duplicate target name `a`" tar_pipeline(
+    @test_throws "duplicate target name `a`" assemble_pipeline(
         target(:a, () -> 1),
         target(:a, () -> 2),
     )
-    @test_throws "did you mean `clean`" tar_pipeline(
+    @test_throws "did you mean `clean`" assemble_pipeline(
         target(:clean, () -> 1),
         target(:m, clen -> 1),
     )
-    @test_throws "not defined" tar_pipeline(target(:m, nothing_here -> 1))
-    @test_throws "a → b → c → a" tar_pipeline(
+    @test_throws "not defined" assemble_pipeline(target(:m, nothing_here -> 1))
+    @test_throws "a → b → c → a" assemble_pipeline(
         target(:a, c -> 1),
         target(:b, a -> 1),
         target(:c, b -> 1),
     )
-    @test_throws "must only name its dependencies" tar_pipeline(
+    @test_throws "must only name its dependencies" assemble_pipeline(
         target(:g, () -> 1),
         target(:f, () -> 1; pattern = :g),
     )
-    @test_throws PipelineError tar_pipeline(target(:a, a -> 1))
+    @test_throws PipelineError assemble_pipeline(target(:a, a -> 1))
 end
 
 @testitem "ancestors returns the closure in build order" begin
     using Archer
     using Archer: ancestors, selected_order, PipelineError
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:raw, () -> 1),
         target(:clean, raw -> 1),
         target(:other, () -> 1),
@@ -347,40 +347,40 @@ end
 
 @testitem "every names keyword takes a vector of symbols, or a single symbol" begin
     using Archer: selected_order, graph_nodes
-    p = tar_pipeline(target(:a, () -> 1), target(:b, a -> 1), target(:c, b -> 1))
+    p = assemble_pipeline(target(:a, () -> 1), target(:b, a -> 1), target(:c, b -> 1))
     @test selected_order(p, [:b]) == selected_order(p, :b) == [:a, :b]
     @test graph_nodes(p, :b, true) == graph_nodes(p, [:b], true) == [:a, :b, :c]
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        @test tar_make(p; names = :b, store, root = dir, io = devnull).built == [:a, :b]
-        @test tar_outdated(p; names = :c, store, root = dir) ==
+        @test make_targets(p; names = :b, store, root = dir, io = devnull).built == [:a, :b]
+        @test outdated_targets(p; names = :c, store, root = dir) ==
             [(name = :c, reason = :missing)]
-        tar_invalidate(; names = :b, store)
-        tar_delete(; names = [:a], store)
-        @test tar_outdated(p; names = [:b], store, root = dir)[1].name == :a
+        invalidate_targets(; names = :b, store)
+        delete_targets(; names = [:a], store)
+        @test outdated_targets(p; names = [:b], store, root = dir)[1].name == :a
     end
 end
 
-@testitem "tar_map group names select every arm" begin
+@testitem "map_targets group names select every arm" begin
     using Archer: ancestors, descendants, resolve_names, PipelineError
-    m = tar_map((:a, :b)) do k
+    m = map_targets((:a, :b)) do k
         (target(:fit, raw -> k), target(:summary, fit -> fit))
     end
-    p = tar_pipeline(target(:raw, () -> 1), m, tar_combine(:all, (xs...) -> xs, m.summary))
+    p = assemble_pipeline(target(:raw, () -> 1), m, combine_targets(:all, (xs...) -> xs, m.summary))
     @test p.groups == Dict(:fit => [:fit_a, :fit_b], :summary => [:summary_a, :summary_b])
     @test resolve_names(p, [:fit, :fit_a, :raw]) == [:fit_a, :fit_b, :raw]
     @test ancestors(p, [:fit]) == [:raw, :fit_a, :fit_b]
     @test descendants(p, [:summary]) == [:summary_a, :summary_b, :all]
     @test_throws "did you mean `fit`" ancestors(p, [:fitt])
-    @test_throws "same name as a target" tar_pipeline(
+    @test_throws "same name as a target" assemble_pipeline(
         target(:fit, () -> 1),
-        tar_map(k -> target(:fit, () -> k), (:a,)),
+        map_targets(k -> target(:fit, () -> k), (:a,)),
     )
 end
 
 @testitem "descendants returns the downstream closure in build order" begin
     using Archer: descendants
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:raw, () -> 1),
         target(:clean, raw -> 1),
         target(:other, () -> 1),
@@ -390,4 +390,14 @@ end
     @test descendants(p, [:clean]) == [:clean, :model, :report]
     @test descendants(p, [:other]) == [:other, :report]
     @test descendants(p, [:report]) == [:report]
+end
+
+@testitem "Pipeline is public but not exported" begin
+    @test !isdefined(@__MODULE__, :Pipeline)
+    @test isdefined(Archer, :Pipeline)
+    if VERSION >= v"1.11.0-DEV.469"
+        @test Base.ispublic(Archer, :Pipeline)
+        @test !Base.isexported(Archer, :Pipeline)
+    end
+    @test assemble_pipeline(target(:x, () -> 1)) isa Archer.Pipeline
 end

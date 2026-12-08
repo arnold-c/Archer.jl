@@ -222,7 +222,7 @@ function run_target(job::Job)
     return with(call, RUNNING_PLACE => place, CURRENT_TARGET_SEED => job.target_seed)
 end
 
-"Whether `execute` checks that targets leave their arguments unchanged (`tar_make(; check_mutation)`)."
+"Whether `execute` checks that targets leave their arguments unchanged (`make_targets(; check_mutation)`)."
 const CHECK_MUTATION = ScopedValue(false)
 
 """
@@ -307,13 +307,13 @@ function job_record(r::JobResult)
 end
 
 @testitem "check_mutation catches a target that modifies its input" begin
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:xs, () -> [1, 2]),
         target(:fine, xs -> sum(xs)),
         target(:bad, xs -> push!(xs, 3)),
     )
     mktempdir() do dir
-        build(; kwargs...) = tar_make(
+        build(; kwargs...) = make_targets(
             p;
             store = joinpath(dir, "_targets"),
             root = dir,

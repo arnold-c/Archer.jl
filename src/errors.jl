@@ -43,13 +43,13 @@ function between_frame(fr)
 end
 
 """
-    tar_errored(; pipeline = nothing, store = nothing)
+    errored_targets(; pipeline = nothing, store = nothing)
 
 Targets (and branches) whose last build failed, as a vector of
 `(; name, error, built_at)`, in `pipeline`'s store (or `store`, or the current
 pipeline's).
 """
-function tar_errored(;
+function errored_targets(;
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Store, AbstractString} = store_of(pipeline),
 )
@@ -64,12 +64,12 @@ function tar_errored(;
 end
 
 """
-    tar_traceback(key; pipeline = nothing, store = nothing)
+    target_traceback(key; pipeline = nothing, store = nothing)
 
 The stack frames of the target's (or branch's) last failure, from its own code
 inward, without Archer's frames.
 """
-function tar_traceback(
+function target_traceback(
     key;
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Store, AbstractString} = store_of(pipeline),
@@ -140,7 +140,7 @@ workspace_path(s::Store, key) = key_path(s, "workspaces", key, ".jld2")
     save_workspace!(store, result)
 
 Save the arguments, seed and error of a failed job to `_targets/workspaces`, so
-the call can be reproduced with [`tar_rerun`](@ref). Arguments that cannot be
+the call can be reproduced with [`rerun_target`](@ref). Arguments that cannot be
 saved are listed under `unsaved` instead of failing the save.
 """
 function save_workspace!(s::Store, r::JobResult)
@@ -224,30 +224,30 @@ function load_workspace(s::Store, key)
 end
 
 """
-    tar_workspace(key; pipeline = nothing, store = nothing)
+    target_workspace(key; pipeline = nothing, store = nothing)
 
 The arguments of the last failed call of target `key` (or branch `"name/id"`) as a
 `NamedTuple` named after its dependencies.
 """
-tar_workspace(
+target_workspace(
     key;
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Store, AbstractString} = store_of(pipeline),
 ) = load_workspace(as_store(store), key)["args"]
 
 """
-    @tar_workspace name [pipeline = ...] [store = ...]
+    @target_workspace name [pipeline = ...] [store = ...]
 
 Assign the arguments of the last failed call of `name` to global variables
 named after its dependencies in the calling module (the names are only known at
-run time, so unlike [`@tar_load`](@ref) they cannot be locals). Returns them as
+run time, so unlike [`@load_targets`](@ref) they cannot be locals). Returns them as
 a `NamedTuple`.
 """
-macro tar_workspace(name, options...)
+macro target_workspace(name, options...)
     kwargs = [esc(Expr(:kw, o.args...)) for o in options]
     key = name isa Symbol ? QuoteNode(name) : name
     return quote
-        local args = tar_workspace($key; $(kwargs...))
+        local args = target_workspace($key; $(kwargs...))
         for (k, v) in pairs(args)
             Core.eval($__module__, Expr(:(=), k, QuoteNode(v)))
         end
@@ -256,17 +256,17 @@ macro tar_workspace(name, options...)
 end
 
 """
-    tar_rerun(p::Pipeline, key; store = default_store_path(), root = nothing)
+    rerun_target(p::Pipeline, key; store = default_store_path(), root = nothing)
 
 Call target `key`'s current function on the arguments saved by its last failure,
 with the same seed, in this session, so the error can be inspected (for example
-with Infiltrator.jl or Debugger.jl). As in `tar_make`, it runs with the working
+with Infiltrator.jl or Debugger.jl). As in `make_targets`, it runs with the working
 directory set to the project `root` (default: the active project), so relative
-paths mean the same. `tar_rerun(key)` loads the current pipeline's script, or
+paths mean the same. `rerun_target(key)` loads the current pipeline's script, or
 the one `pipeline` names or `script` gives, and uses its store unless `store`
 is given.
 """
-function tar_rerun(
+function rerun_target(
     p::Pipeline,
     key;
     store::Union{Store, AbstractString} = default_store_path(),
@@ -279,7 +279,7 @@ function tar_rerun(
     args = collect(Any, values(ws["args"]))
     return cd(() -> call_target(t.f, args, ws["seed"]), something(root, project_root()))
 end
-function tar_rerun(
+function rerun_target(
     key;
     pipeline::Union{Nothing, Symbol} = nothing,
     script::Union{Nothing, AbstractString} = nothing,
@@ -287,12 +287,12 @@ function tar_rerun(
     root::Union{Nothing, AbstractString} = nothing,
 )
     chosen = load_chosen(; pipeline, script, store, root)
-    return tar_rerun(chosen.pipeline, key; store = chosen.store, root)
+    return rerun_target(chosen.pipeline, key; store = chosen.store, root)
 end
 
 @testitem "error modes: stop, continue and null on a chain" setup = [SourceFixtures] begin
     code(mode) = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:bad, () -> error("boom"); error = :$mode),
         target(:after, bad -> something(bad, 0) + 1),
         target(:other, () -> 7),
@@ -322,14 +322,14 @@ end
     mktempdir() do dir
         store = joinpath(dir, "_targets")
         io = IOBuffer()
-        p = tar_pipeline(target(:x, () -> flaky(); retries = 2, cue = :always))
-        @test tar_make(p; store, root = dir, io).built == [:x]
-        @test tar_read(:x; store) == 3
+        p = assemble_pipeline(target(:x, () -> flaky(); retries = 2, cue = :always))
+        @test make_targets(p; store, root = dir, io).built == [:x]
+        @test read_target(:x; store) == 3
         log = String(take!(io))
         @test occursin("x attempt 1 failed", log) && occursin("x attempt 2 failed", log)
         attempts[] = 0
-        q = tar_pipeline(target(:x, () -> flaky(); retries = 1, cue = :always))
-        @test_throws "flaky 2" tar_make(q; store, root = dir, io = devnull)
+        q = assemble_pipeline(target(:x, () -> flaky(); retries = 1, cue = :always))
+        @test_throws "flaky 2" make_targets(q; store, root = dir, io = devnull)
     end
     @test_throws "must not be negative" target(:x, () -> 1; retries = -1)
 end
@@ -339,7 +339,7 @@ end
 ] begin
     # a branch fails while its marker file exists, so fixing it changes no code
     code = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:grid, () -> [1, 2, 3]),
         target(:fits, grid -> isfile("fail_\$grid") ? error("bad element") : grid * 10;
             pattern = :grid, error = :trim),
@@ -370,12 +370,12 @@ end
     outer(x) = inner(x) + 1
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:w, () -> (@warn "careful"; 1)),
             target(:bad, w -> outer(w); error = :continue),
         )
         io = IOBuffer()
-        s = @test_logs (:warn, "careful") match_mode = :any tar_make(
+        s = @test_logs (:warn, "careful") match_mode = :any make_targets(
             p;
             store,
             root = dir,
@@ -383,19 +383,19 @@ end
         )
         @test read_meta(open_store(store), :w).warnings == ["careful"]
         @test occursin("1 with warnings", String(take!(io)))
-        tb = tar_traceback(:bad; store)
+        tb = target_traceback(:bad; store)
         @test any(f -> occursin("inner", f), tb) && any(f -> occursin("outer", f), tb)
         @test !any(f -> occursin("call_target", f) || occursin("execute", f), tb)
-        @test only(tar_errored(; store)).name == "bad"
-        @test_call tar_traceback(:bad; store)
-        @test_call tar_errored(; store)
+        @test only(errored_targets(; store)).name == "bad"
+        @test_call target_traceback(:bad; store)
+        @test_call errored_targets(; store)
         # a macro target's traceback ends at its own line, not in Archer
         q = @pipeline begin
             @target w = 1
             @target bad = outer(w) error = :continue
         end
-        tar_make(q; store, root = dir, io = devnull, force = true)
-        tb = tar_traceback(:bad; store)
+        make_targets(q; store, root = dir, io = devnull, force = true)
+        tb = target_traceback(:bad; store)
         @test any(f -> occursin("outer", f), tb)
         @test !any(f -> occursin("Archer.", f), tb)
     end
@@ -405,9 +405,9 @@ end
     using Logging
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        p = tar_pipeline(target(:w, () -> (@warn "quiet"; 1)))
+        p = assemble_pipeline(target(:w, () -> (@warn "quiet"; 1)))
         with_logger(NullLogger()) do
-            tar_make(p; store, root = dir, io = devnull)
+            make_targets(p; store, root = dir, io = devnull)
         end
         @test Archer.read_meta(Archer.open_store(store), :w).warnings == ["quiet"]
     end
@@ -416,29 +416,29 @@ end
 @testitem "a failed target leaves a workspace to rerun it from" setup = [JETChecks] begin
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        p(fail) = tar_pipeline(
+        p(fail) = assemble_pipeline(
             target(:x, () -> [1, 2, 3]),
             target(:y, x -> fail ? error("bad $(sum(x)) $(rand())") : sum(x)),
         )
         bad = p(true)
         err = try
-            tar_make(bad; store, root = dir, io = devnull)
+            make_targets(bad; store, root = dir, io = devnull)
         catch e
             e
         end
-        @test tar_workspace(:y; store) == (x = [1, 2, 3],)
+        @test target_workspace(:y; store) == (x = [1, 2, 3],)
         rerun = try
-            tar_rerun(bad, :y; store)
+            rerun_target(bad, :y; store)
         catch e
             e
         end
         @test sprint(showerror, rerun) == sprint(showerror, err) # same seed, same error
-        @test_call tar_workspace(:y; store)
-        @test_call tar_rerun(bad, :y; store, root = dir)
-        ws = @tar_workspace y store = store
+        @test_call target_workspace(:y; store)
+        @test_call rerun_target(bad, :y; store, root = dir)
+        ws = @target_workspace y store = store
         # a new global is only visible to code compiled afterwards, as at the REPL
         @test Base.invokelatest(getproperty, @__MODULE__, :x) == [1, 2, 3] == ws.x
-        tar_make(p(false); store, root = dir, io = devnull)
-        @test_throws "no workspace" tar_workspace(:y; store)
+        make_targets(p(false); store, root = dir, io = devnull)
+        @test_throws "no workspace" target_workspace(:y; store)
     end
 end

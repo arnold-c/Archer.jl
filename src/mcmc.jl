@@ -2,20 +2,20 @@
 ##
 ## MCMCProgress.jl reports the progress of a sampler to a backend chosen by the
 ## code that samples. ArcherMCMCProgressExt adds a backend that draws a run under
-## the target that started it, in `tar_make`'s live footer, and hands the run to
-## another backend anywhere else. `tar_mcmc_reporter` builds it, by default from
+## the target that started it, in `make_targets`'s live footer, and hands the run to
+## another backend anywhere else. `mcmc_progress_reporter` builds it, by default from
 ## Archer's preferences.
 
 """
-    tar_mcmc_reporter(; footer = true, fallback = "plain")
+    mcmc_progress_reporter(; footer = true, fallback = "plain")
 
 Show the progress of MCMC samplers that run in targets: the
 [MCMCProgress.jl](https://github.com/JuliaBayes/MCMCProgress.jl) backend to give
-them, as in `progress(f; label, nchains, backend = tar_mcmc_reporter())`. It only
+them, as in `progress(f; label, nchains, backend = mcmc_progress_reporter())`. It only
 shows progress and never changes what a sampler returns. Requires
 `using MCMCProgress`.
 
-With `footer = true`, a run started by a target while [`tar_make`](@ref) shows
+With `footer = true`, a run started by a target while [`make_targets`](@ref) shows
 its live footer is drawn under that target: the run's label, then a line per
 chain with its phase, a bar, its position, and an estimate of the time left in
 the phase, and the chain's diagnostics if the run has any. A run of one chain,
@@ -27,7 +27,7 @@ the run is shown by `fallback`: `"plain"` (MCMCProgress's `PlainTextBackend`),
 (`ProgressLoggingBackend`, which needs `using ProgressLogging, TerminalLoggers`),
 `"none"`, or a backend. With `footer = false`, `fallback` always shows the run.
 
-Passed as a keyword argument (`backend = tar_mcmc_reporter()`), it is left out of
+Passed as a keyword argument (`backend = mcmc_progress_reporter()`), it is left out of
 the target's hash, as MCMCProgress's own backends are, so adding it rebuilds
 nothing.
 
@@ -41,22 +41,22 @@ mcmc_reporter = "term"        # how runs are shown outside the live footer
 mcmc_reporter_footer = true   # draw runs under their target in the live footer
 ```
 """
-function tar_mcmc_reporter(;
+function mcmc_progress_reporter(;
     footer::Bool = mcmc_reporter_footer_preference(),
     fallback = mcmc_reporter_preference(),
 )
     ext = Base.get_extension(@__MODULE__, :ArcherMCMCProgressExt)
     ext === nothing &&
-        error("tar_mcmc_reporter needs MCMCProgress.jl: run `using MCMCProgress` first")
+        error("mcmc_progress_reporter needs MCMCProgress.jl: run `using MCMCProgress` first")
     return ext.reporter_backend(footer, fallback)
 end
 
-@testitem "tar_mcmc_reporter draws a run under its target in the live footer" begin
+@testitem "mcmc_progress_reporter draws a run under its target in the live footer" begin
     using MCMCProgress
     using Archer: LiveDisplay, LIVE_DISPLAY, CURRENT_JOB
     d = LiveDisplay(IOContext(IOBuffer(), :displaysize => (20, 100)), 1; now = 0.0)
     push!(d.running, (key = "draws", reason = :missing, started = 0.0))
-    backend = tar_mcmc_reporter(; footer = true, fallback = "none")
+    backend = mcmc_progress_reporter(; footer = true, fallback = "none")
     diagnostics() = [(acceptance = 0.8123,), (;)]
     seen = Archer.with(LIVE_DISPLAY => d, CURRENT_JOB => "draws") do
         progress(; label = "model A", nchains = 2, backend, diagnostics) do run
@@ -80,7 +80,7 @@ end
 
     # anywhere else, the fallback shows the run
     io = IOBuffer()
-    backend = tar_mcmc_reporter(; fallback = PlainTextBackend(io))
+    backend = mcmc_progress_reporter(; fallback = PlainTextBackend(io))
     progress(; label = "model B", nchains = 1, backend) do run
         p = open_phase!(chain_at(run, 1), "Sampling", Determinate(10))
         advance!(p, 10)
@@ -94,7 +94,7 @@ end
     using Archer: LiveDisplay, LIVE_DISPLAY, CURRENT_JOB, footer_lines
     d = LiveDisplay(IOContext(IOBuffer(), :displaysize => (20, 120)), 1; now = 0.0)
     push!(d.running, (key = "chain_1", reason = :missing, started = 0.0))
-    backend = tar_mcmc_reporter(; fallback = "none")
+    backend = mcmc_progress_reporter(; fallback = "none")
     diagnostics() = [(acceptance = 0.25,)]
     lines = Archer.with(LIVE_DISPLAY => d, CURRENT_JOB => "chain_1") do
         progress(; label = "chain 1", nchains = 1, backend, diagnostics) do run
@@ -127,23 +127,23 @@ end
     @test ext.teardown(run, :not_a_snapshot) === nothing
 end
 
-@testitem "tar_mcmc_reporter is chosen by preferences or arguments" begin
+@testitem "mcmc_progress_reporter is chosen by preferences or arguments" begin
     using MCMCProgress
-    footer = tar_mcmc_reporter() # the defaults: in the footer, else plain text
+    footer = mcmc_progress_reporter() # the defaults: in the footer, else plain text
     @test nameof(typeof(footer)) == :FooterBackend
     @test footer.fallback isa PlainTextBackend
-    @test tar_mcmc_reporter(; footer = false) isa PlainTextBackend
-    @test tar_mcmc_reporter(; footer = false, fallback = "none") == ()
-    @test tar_mcmc_reporter(; fallback = "none").fallback === nothing
-    @test_throws "one of \"plain\"" tar_mcmc_reporter(; fallback = "fancy")
-    @test_throws "needs `using Term` first" tar_mcmc_reporter(; fallback = "term")
+    @test mcmc_progress_reporter(; footer = false) isa PlainTextBackend
+    @test mcmc_progress_reporter(; footer = false, fallback = "none") == ()
+    @test mcmc_progress_reporter(; fallback = "none").fallback === nothing
+    @test_throws "one of \"plain\"" mcmc_progress_reporter(; fallback = "fancy")
+    @test_throws "needs `using Term` first" mcmc_progress_reporter(; fallback = "term")
 end
 
-@testitem "tar_make draws a target's MCMC run under it" setup = [SourceFixtures] begin
+@testitem "make_targets draws a target's MCMC run under it" setup = [SourceFixtures] begin
     code = """
     using MCMCProgress
     function sample()
-        backend = tar_mcmc_reporter(; fallback = "none")
+        backend = mcmc_progress_reporter(; fallback = "none")
         progress(; label = "model A", nchains = 2, backend) do run
             @sync for c in 1:2
                 Threads.@spawn begin
@@ -158,7 +158,7 @@ end
         end
         return 20
     end
-    p = tar_pipeline(target(:draws, sample))
+    p = assemble_pipeline(target(:draws, sample))
     """
     mktempdir() do dir
         io = IOBuffer()

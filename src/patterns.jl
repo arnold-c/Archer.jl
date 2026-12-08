@@ -210,7 +210,7 @@ end
     SourceFixtures,
 ] begin
     code(bs) = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> [1, 2]),
         target(:b, () -> $bs),
         target(:prod, (a, b) -> a * b; pattern = Cross(:a, :b)),
@@ -367,13 +367,13 @@ end
     end
     @test p.targets[3].pattern == Cross(:a, Head(:b, 1))
     @test p.targets[4].pattern == Map(:a, :b)
-    q = tar_pipeline(
+    q = assemble_pipeline(
         target(:a, () -> [1, 2]),
         target(:b, () -> [3, 4]),
         target(:c, (a, b) -> a * b; pattern = Cross(:a, Head(:b, 1))),
         target(:d, (a, b) -> a + b; pattern = Map(:a, :b)),
     )
-    @test tar_manifest(p) == tar_manifest(q)
+    @test target_manifest(p) == target_manifest(q)
 end
 
 @testitem "pattern combinators select and combine elements" begin

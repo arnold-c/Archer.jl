@@ -1,6 +1,6 @@
 ## The ready queue
 ##
-## `tar_make` takes targets from a queue of those whose selected dependencies
+## `make_targets` takes targets from a queue of those whose selected dependencies
 ## have all finished, in declaration order. With one job at a time this is
 ## exactly the pipeline's build order; it is also what lets independent targets
 ## run concurrently.
@@ -95,7 +95,7 @@ descendants_of(p::Pipeline, name::Symbol) = [
 
 @testitem "the ready queue yields the build order one job at a time" begin
     using Archer: ReadyQueue, drain!, selected_order
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:c, (a, b) -> 1),
         target(:a, () -> 1),
         target(:b, a -> 1),
@@ -110,7 +110,7 @@ end
 
 @testitem "the ready queue prefers targets on the critical path" begin
     using Archer: ReadyQueue, drain!, critical_path
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:quick, () -> 1),
         target(:slow, () -> 1),
         target(:after_slow, slow -> 1),

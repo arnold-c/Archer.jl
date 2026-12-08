@@ -38,8 +38,8 @@ as_store(store::AbstractString) = Store(abspath(String(store)))
     default_store_path()
 
 The store used when none is given: in a document a build is rendering, that
-build's store; else the store of a pipeline chosen with `tar_use_locally!` or
-`tar_use_globally!`; else a notebook's `targets-store:` front matter (relative
+build's store; else the store of a pipeline chosen with `use_pipeline_locally!` or
+`use_pipeline_globally!`; else a notebook's `targets-store:` front matter (relative
 to the document); else the current pipeline's store, `_targets/<name>/` (see
 [`current_pipeline`](@ref)).
 """
@@ -96,8 +96,8 @@ write_store_info(s::Store, info::AbstractDict) = atomic_open(
 """
     record_groups!(s, groups)
 
-Save the pipeline's [`tar_map`](@ref) groups in `store.toml`, so helpers that
-see only the store (`tar_invalidate`, `tar_delete`) can expand group names.
+Save the pipeline's [`map_targets`](@ref) groups in `store.toml`, so helpers that
+see only the store (`invalidate_targets`, `delete_targets`) can expand group names.
 """
 function record_groups!(s::Store, groups::AbstractDict{Symbol, Vector{Symbol}})
     info = read_store_info(s)
@@ -108,7 +108,7 @@ function record_groups!(s::Store, groups::AbstractDict{Symbol, Vector{Symbol}})
     return nothing
 end
 
-"The groups recorded by the last `tar_make` (none if the store does not exist yet)."
+"The groups recorded by the last `make_targets` (none if the store does not exist yet)."
 function stored_groups(s::Store)
     isfile(joinpath(s.root, "store.toml")) || return Dict{Symbol, Vector{Symbol}}()
     return Dict{Symbol, Vector{Symbol}}(
@@ -117,7 +117,7 @@ function stored_groups(s::Store)
     )
 end
 
-"Targets explicitly invalidated by `tar_invalidate` (bypasses cache reads until rebuilt)."
+"Targets explicitly invalidated by `invalidate_targets` (bypasses cache reads until rebuilt)."
 function invalidated_targets(s::Store)
     isfile(joinpath(s.root, "store.toml")) || return Set{Symbol}()
     raw = get(read_store_info(s), "invalidated", String[])
@@ -480,12 +480,12 @@ Keys of all stored records (`"model"`, or `"fits/1a2b3c4d"` for branches), sorte
 meta_keys(s::Store) = meta_list(s.meta)
 
 """
-    tar_meta(; pipeline = nothing, store = nothing)
+    target_metadata(; pipeline = nothing, store = nothing)
 
 All metadata records as a vector of `NamedTuple`s (a Tables.jl-compatible table),
 from `pipeline`'s store (or `store`, or the current pipeline's).
 """
-function tar_meta(;
+function target_metadata(;
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Store, AbstractString} = store_of(pipeline),
 )
@@ -622,14 +622,14 @@ end
     @test check_result(report).holds
 end
 
-@testitem "metadata round-trips and tar_meta assembles a table" setup = [JETChecks] begin
+@testitem "metadata round-trips and target_metadata assembles a table" setup = [JETChecks] begin
     using Archer:
         open_store,
         write_meta,
         read_meta,
         delete_meta,
         Record,
-        tar_meta,
+        target_metadata,
         meta_keys
     mktempdir() do dir
         s = open_store(joinpath(dir, "_targets"))
@@ -645,20 +645,20 @@ end
         write_meta(s, "fits/1a2b3c4d", Record(value_hash = "789"))
         @test read_meta(s, :model) == r
         @test meta_keys(s) == ["fits/1a2b3c4d", "model"]
-        table = tar_meta(; store = s)
+        table = target_metadata(; store = s)
         @test map(row -> row.name, table) == ["fits/1a2b3c4d", "model"]
         @test table[2].command_hash == "abc"
         @test table[2].dep_hashes == Dict("clean" => "123")
         @test_call write_meta(s, :model, r)
         @test_call read_meta(s, :model)
-        @test_call tar_meta(; store = s)
+        @test_call target_metadata(; store = s)
         delete_meta(s, :model)
         @test meta_keys(s) == ["fits/1a2b3c4d"]
     end
 end
 
 
-@testitem "Store and default LocalCache share one CAS blob store with zero-copy restore" begin
+@testitem "Store and default LocalTargetCache share one CAS blob store with zero-copy restore" begin
     using Archer: open_store, open_cache, same_blob_store, find_object
     mktempdir() do dir
         store = joinpath(dir, "_targets")
@@ -666,18 +666,18 @@ end
         c = open_cache(s; cache = true)
         @test same_blob_store(s.blobs, c.blobs)
 
-        p1 = tar_pipeline(target(:a, () -> [1, 2, 3]))
-        p2 = tar_pipeline(target(:a, () -> [4, 5, 6]))
-        tar_make(p1; store = s, root = dir, cache = true, io = devnull)
+        p1 = assemble_pipeline(target(:a, () -> [1, 2, 3]))
+        p2 = assemble_pipeline(target(:a, () -> [4, 5, 6]))
+        make_targets(p1; store = s, root = dir, cache = true, io = devnull)
         blob1 = find_object(s, :a)
         @test blob1 !== nothing && startswith(blob1, s.blobs.root)
-        tar_make(p2; store = s, root = dir, cache = true, io = devnull)
+        make_targets(p2; store = s, root = dir, cache = true, io = devnull)
         blob2 = find_object(s, :a)
         @test blob2 != blob1
         # Restoring p1 points straight back to the exact same immutable blob file!
-        res = tar_restore(p1; store = s, root = dir, cache = true, io = devnull)
+        res = restore_targets(p1; store = s, root = dir, cache = true, io = devnull)
         @test res.restored == [:a]
         @test find_object(s, :a) == blob1
-        @test tar_read(:a; store = s) == [1, 2, 3]
+        @test read_target(:a; store = s) == [1, 2, 3]
     end
 end

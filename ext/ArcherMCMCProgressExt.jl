@@ -1,7 +1,7 @@
 module ArcherMCMCProgressExt
 
 # A backend for MCMCProgress.jl that draws a run under the target that started
-# it, in `tar_make`'s live footer, built only on MCMCProgress's documented
+# it, in `make_targets`'s live footer, built only on MCMCProgress's documented
 # backend interface. MCMCProgress calls `setup` in the task that starts the run
 # (a target's), and `refresh` and `teardown` from its own refresh task, which
 # only hands finished lines to the footer: Archer's ticker draws them.
@@ -22,7 +22,7 @@ using StyledStrings: @styled_str
 """
     FooterBackend(fallback)
 
-Draws a run under the target that started it in `tar_make`'s live footer.
+Draws a run under the target that started it in `make_targets`'s live footer.
 Anywhere else, `fallback` (a backend, or `nothing` for no display) shows it.
 """
 struct FooterBackend{B <: Union{Nothing, AbstractBackend}} <: AbstractBackend
@@ -36,7 +36,7 @@ backend_package(b::FooterBackend) = b.fallback === nothing ?
     backend_package(b.fallback)
 is_loaded(b::FooterBackend) = b.fallback === nothing || is_loaded(b.fallback)
 
-"The backend `tar_mcmc_reporter` returns."
+"The backend `mcmc_progress_reporter` returns."
 function reporter_backend(footer::Bool, fallback)
     b = fallback_backend(fallback)
     b === nothing ||

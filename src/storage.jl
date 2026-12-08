@@ -2,7 +2,7 @@
 ##
 ## `AbstractBlobStore` stores immutable content-addressed blobs keyed by
 ## `(blob_hash, ext)`. `AbstractMetaStore` stores per-target `Record` metadata.
-## Both `Store` and `LocalCache` build on these primitives so that active
+## Both `Store` and `LocalTargetCache` build on these primitives so that active
 ## targets and historical cache entries share one blob layer with O(1) lookups
 ## and zero-copy restores.
 

@@ -116,18 +116,18 @@ end
 ] begin
     pages = Ref(Dict("/data" => ("\"v1\"", "one")))
     serve(pages) do base
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:source, () -> "$base/data"; format = :url),
             target(:size, source -> length(source)),
         )
         mktempdir() do dir
             store = joinpath(dir, "_targets")
-            build() = tar_make(p; store, root = dir, io = devnull)
+            build() = make_targets(p; store, root = dir, io = devnull)
             @test build().built == [:source, :size]
-            @test tar_read(:source; store) == "$base/data"
+            @test read_target(:source; store) == "$base/data"
             @test isempty(build().built)
             pages[] = Dict("/data" => ("\"v2\"", "two"))
-            @test tar_outdated(p; store, root = dir) ==
+            @test outdated_targets(p; store, root = dir) ==
                 [
                     (name = :source, reason = :url_changed),
                     (name = :size, reason = :upstream_outdated),
@@ -142,9 +142,9 @@ end
 end
 
 @testitem "URL targets validate what they return" begin
-    p = tar_pipeline(target(:u, () -> "not a url"; format = :url))
+    p = assemble_pipeline(target(:u, () -> "not a url"; format = :url))
     mktempdir() do dir
-        @test_throws "http(s) URL" tar_make(
+        @test_throws "http(s) URL" make_targets(
             p;
             store = joinpath(dir, "_targets"),
             root = dir,

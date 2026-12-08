@@ -228,7 +228,7 @@ end
 ] begin
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw_file, () -> "data/raw.csv"; format = :file),
             target(:raw_data, raw_file -> read(raw_file, String)),
             target(:rows, raw_data -> length(split(raw_data, "\\n"; keepempty = false))),
@@ -258,7 +258,7 @@ end
 ] begin
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:numbers, () -> [1, 2, 3]),
             target(:report, numbers -> (mkpath("output"); write("output/sum.txt", string(sum(numbers))); "output/sum.txt"); format = :file),
             target(:summary, report -> parse(Int, read(report, String)) + 1),
@@ -285,7 +285,7 @@ end
 ] begin
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:inputs, () -> ["a.txt", "tables"]; format = :file),
             target(:count, inputs -> (length(inputs), sum(length(read(f, String)) for f in inputs if isfile(f)))),
         )
@@ -310,7 +310,7 @@ end
     FileFixtures,
 ] begin
     mktempdir() do dir
-        code = "p = tar_pipeline(target(:f, () -> \"missing.txt\"; format = :file))"
+        code = "p = assemble_pipeline(target(:f, () -> \"missing.txt\"; format = :file))"
         @test_throws "do not exist" build_source(code, dir)
     end
 end

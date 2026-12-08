@@ -61,11 +61,11 @@ struct Decision
     cached::Union{Nothing, Tuple{String, Record}}
 end
 
-"State for one `tar_make` run."
+"State for one `make_targets` run."
 struct BuildContext
     pipeline::Pipeline
     store::Store
-    cache::Union{Nothing, Cache}
+    cache::Union{Nothing, TargetCache}
     root::String
     forced::Set{Symbol}
     invalidated::Set{Symbol}
@@ -113,7 +113,7 @@ end
 function BuildContext(
     p::Pipeline,
     store::Store,
-    cache::Union{Nothing, Cache},
+    cache::Union{Nothing, TargetCache},
     root::AbstractString,
     forced,
     invalidated::Set{Symbol},
@@ -293,17 +293,17 @@ function manifest_forced(store::Store, root::AbstractString, selected, track_man
         return selected
     end
     @warn "the Manifest changed since the last build ($summary); results may be stale. " *
-        "Rebuild with tar_make(force = true), tar_invalidate(), or set track_manifest = true."
+        "Rebuild with make_targets(force = true), invalidate_targets(), or set track_manifest = true."
     return Symbol[]
 end
 
-"`keep_going` as given to `tar_make`, or from the `on_error` preference when it is `nothing` (only then is the preference read)."
+"`keep_going` as given to `make_targets`, or from the `on_error` preference when it is `nothing` (only then is the preference read)."
 chosen_keep_going(keep_going) = keep_going === nothing ?
     on_error_preference() === :continue :
     keep_going
 
 """
-    tar_make(p::Pipeline; names = nothing, force = false, store = default_store_path(),
+    make_targets(p::Pipeline; names = nothing, force = false, store = default_store_path(),
              root = nothing, keep_going = nothing, track_manifest = false,
              check_stale = true, jobs = nothing, executor = nothing,
              check_mutation = false, cache = nothing, cache_dir = nothing,
@@ -329,7 +329,7 @@ on_error = "continue"
 Targets that need no build never wait for a job: every target that is up to
 date is reported before the first job starts, and a target whose upstream was
 rebuilt to the same value is settled as soon as that upstream finishes. To see
-what a build would do without building, call [`tar_outdated`](@ref) with the
+what a build would do without building, call [`outdated_targets`](@ref) with the
 same `names`.
 
 `root` is the project directory whose code counts as user code (default: the
@@ -373,8 +373,8 @@ costly, so it is off by default; turn it on in tests and CI.
 `cache = true` (or the `cache` preference of Archer) keeps every built value in
 the historical cache, and restores an outdated target from it, without running
 it, when its inputs match a version built before; the summary lists those as
-`restored`. `cache` can also be a [`Cache`](@ref), and `cache_dir` moves the
-cache from `<store>/cache`. See [`tar_restore`](@ref).
+`restored`. `cache` can also be a [`TargetCache`](@ref), and `cache_dir` moves the
+cache from `<store>/cache`. See [`restore_targets`](@ref).
 
 Progress is logged to `io` and to `log/progress.log` in the store, one line per
 finished target or branch: `✔ name 1.2s (reason)` in green, `✖ name: error`
@@ -384,12 +384,12 @@ spinner and its time so far, above a count of the targets done, running and
 queued; console log messages from targets are printed above the footer, but
 what targets print straight to `stdout` can disturb it until the next redraw.
 MCMC samplers reporting through MCMCProgress.jl can show their runs under their
-target in the footer: see [`tar_mcmc_reporter`](@ref).
+target in the footer: see [`mcmc_progress_reporter`](@ref).
 With `progress = :lines`, a `▶ name (reason)` line also marks each start.
 """
-tar_make(p::Pipeline; kwargs...) = Base.invokelatest(build_pipeline, p; kwargs...)
+make_targets(p::Pipeline; kwargs...) = Base.invokelatest(build_pipeline, p; kwargs...)
 
-# The build itself. `tar_make` enters it in the latest world: a pipeline script
+# The build itself. `make_targets` enters it in the latest world: a pipeline script
 # (or code it includes) is usually loaded after the caller was compiled, and the
 # build touches user bindings and types outside the target calls too (printing
 # stack frames and errors, saving values), which in an older world is a
@@ -399,7 +399,7 @@ function build_pipeline(p::Pipeline;
     force::Bool = false,
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
-    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache::Union{Nothing, Bool, TargetCache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
     keep_going::Union{Nothing, Bool} = nothing,
     track_manifest::Bool = false,
@@ -414,7 +414,7 @@ function build_pipeline(p::Pipeline;
     owner::Union{
         Nothing,
         Tuple{Symbol, String},
-    } = nothing, # (name, script), from `tar_make(; pipeline)`
+    } = nothing, # (name, script), from `make_targets(; pipeline)`
 )
     exec = executor === nothing ? TaskExecutor(chosen_jobs(jobs)) : executor
     continues = chosen_keep_going(keep_going)
@@ -425,7 +425,7 @@ function build_pipeline(p::Pipeline;
     s = store isa Store ? store : open_store(store)
     c = open_cache(s; cache, cache_dir)
     # one build per store: nothing below runs while another holds it
-    return with_store_lock(s, "tar_make") do
+    return with_store_lock(s, "make_targets") do
         owner === nothing || claim_store!(s, owner..., rootdir)
         selected = selected_order(p, names)
         record_groups!(s, p.groups)
@@ -570,13 +570,13 @@ function load_pipeline(script::AbstractString; included::Set{String} = Set{Strin
     p = with(() -> include_into(load, script), LOADING => load)
     p isa Pipeline ||
         error(
-            "$script must end with a `tar_pipeline(...)` call, but returned `$(typeof(p))`",
+            "$script must end with a `assemble_pipeline(...)` call, but returned `$(typeof(p))`",
         )
     return p
 end
 
 """
-    tar_make(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
+    make_targets(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
 
 Load a pipeline's script into a fresh module and build the [`Pipeline`](@ref)
 its last expression returns, into the pipeline's store. `pipeline` names the
@@ -586,9 +586,9 @@ either, it is the current pipeline. Its store is `_targets/<name>/`, unless
 `store` is given. A pipeline's store belongs to it: building it as another
 pipeline is an error. Building a pipeline in `pipelines/` warns about anything
 in its directory that is not code its script includes. Other keywords are
-those of `tar_make(p::Pipeline)`.
+those of `make_targets(p::Pipeline)`.
 """
-function tar_make(;
+function make_targets(;
     pipeline::Union{Nothing, Symbol} = nothing,
     script::Union{Nothing, AbstractString} = nothing,
     store::Union{Nothing, Store, AbstractString} = nothing,
@@ -597,13 +597,13 @@ function tar_make(;
     kwargs...,
 )
     chosen = resolve_pipeline(; pipeline, script, store, root)
-    fresh && return tar_make_fresh(chosen.script; store = chosen.store, root, kwargs...)
+    fresh && return make_targets_fresh(chosen.script; store = chosen.store, root, kwargs...)
     included = Set{String}()
     p = load_pipeline(chosen.script; included)
     rootdir = something(root, project_root())
     check_pipeline_dir(chosen.script, included, rootdir)
     owner = chosen.name === nothing ? nothing : (chosen.name, chosen.script)
-    return tar_make(p; store = chosen.store, root, owner, kwargs...)
+    return make_targets(p; store = chosen.store, root, owner, kwargs...)
 end
 
 # Drop a value from memory once its last consumer in this run has finished.
@@ -641,13 +641,13 @@ Build in a new Julia process, like the R package's `callr` default: no state fro
 the current session (stale code, redefined functions) can leak in. Requires the
 pipeline to come from a script, since a `Pipeline` cannot cross processes.
 """
-function tar_make_fresh(
+function make_targets_fresh(
     script::AbstractString;
     names = nothing,
     force::Bool = false,
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
-    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache::Union{Nothing, Bool, TargetCache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
     keep_going::Union{Nothing, Bool} = nothing,
     track_manifest::Bool = false,
@@ -663,13 +663,13 @@ function tar_make_fresh(
     check_progress(progress)
     summary_path = tempname()
     store_path = store isa Store ? store.root : String(store)
-    cache_arg = cache isa LocalCache ? true : cache
-    cache_dir_arg = cache isa LocalCache ?
+    cache_arg = cache isa LocalTargetCache ? true : cache
+    cache_dir_arg = cache isa LocalTargetCache ?
         cache.root :
         (cache_dir === nothing ? nothing : String(cache_dir))
     program = """
     using Archer
-    summary = tar_make(;
+    summary = make_targets(;
         script = $(repr(abspath(script))),
         names = $(repr(names)),
         force = $(repr(force)),
@@ -967,7 +967,7 @@ end
 @testitem "a second run with no changes builds nothing" setup = [SourceFixtures] begin
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw, () -> 10),
             target(:clean, raw -> raw + 1),
             target(:model, clean -> clean * 2),
@@ -988,7 +988,7 @@ end
     mktempdir() do dir
         code(clean; note = "") = """
         $note
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw, () -> 10),
             target(:clean, raw -> $clean),
             target(:model, clean -> clean * 2),
@@ -1011,7 +1011,7 @@ end
 ] begin
     mktempdir() do dir
         code(clean) = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw, () -> 10),
             target(:clean, raw -> $clean),
             target(:model, clean -> clean * 2),
@@ -1028,7 +1028,7 @@ end
     using Archer: open_store, delete_object
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw, () -> 10),
             target(:clean, raw -> raw + 1),
             target(:model, clean -> clean * 2),
@@ -1045,7 +1045,7 @@ end
 @testitem "names selects ancestors and force rebuilds them" setup = [SourceFixtures] begin
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw, () -> 10),
             target(:clean, raw -> raw + 1),
             target(:model, clean -> clean * 2),
@@ -1068,7 +1068,7 @@ end
     using Archer: open_store, read_meta
     mktempdir() do dir
         code(body) = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw, () -> 10),
             target(:model, raw -> $body),
             target(:report, model -> model + 1),
@@ -1091,7 +1091,7 @@ end
 ] begin
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:bad, () -> error("nope")),
             target(:after_bad, bad -> bad),
             target(:good, () -> 1),
@@ -1122,7 +1122,7 @@ end
     @test on_error_preference() == :stop
     @test chosen_keep_going(nothing) == false
     code = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:bad, () -> error("nope")),
         target(:good, () -> 1),
     )
@@ -1158,18 +1158,18 @@ end
     end
 end
 
-@testitem "tar_make() loads _targets.jl into a fresh module" setup = [JETChecks] begin
+@testitem "make_targets() loads _targets.jl into a fresh module" setup = [JETChecks] begin
     using Archer: build_pipeline, load_pipeline, open_store
     mktempdir() do dir
         script = joinpath(dir, "_targets.jl")
-        write(script, "tar_pipeline(target(:x, () -> 41), target(:y, x -> x + 1))\n")
+        write(script, "assemble_pipeline(target(:x, () -> 41), target(:y, x -> x + 1))\n")
         store = joinpath(dir, "_targets")
-        s = tar_make(; script, store, io = devnull)
+        s = make_targets(; script, store, io = devnull)
         @test s.built == [:x, :y]
-        @test tar_read(:y; store) == 42
-        @test isempty(tar_make(; script, store, io = devnull).built)
-        @test_call tar_make(; script, store, io = devnull)
-        # `tar_make(p)` enters the build through `invokelatest`, which JET does
+        @test read_target(:y; store) == 42
+        @test isempty(make_targets(; script, store, io = devnull).built)
+        @test_call make_targets(; script, store, io = devnull)
+        # `make_targets(p)` enters the build through `invokelatest`, which JET does
         # not follow, so check the build itself
         p = load_pipeline(script)
         @test_call build_pipeline(p; store, root = dir, io = devnull)
@@ -1186,7 +1186,7 @@ end
             progress = :lines,
         )
         write(script, "1 + 1\n")
-        @test_throws "must end with" tar_make(; script, store, io = devnull)
+        @test_throws "must end with" make_targets(; script, store, io = devnull)
     end
 end
 
@@ -1196,17 +1196,17 @@ end
         script = joinpath(dir, "_targets.jl")
         write(
             script,
-            "include(joinpath(@__DIR__, \"helpers.jl\"))\ntar_pipeline(target(:x, () -> double(21)))\n",
+            "include(joinpath(@__DIR__, \"helpers.jl\"))\nassemble_pipeline(target(:x, () -> double(21)))\n",
         )
         store = joinpath(dir, "_targets")
-        @test tar_make(; script, store, root = dir, io = devnull).built == [:x]
-        @test tar_read(:x; store) == 42
+        @test make_targets(; script, store, root = dir, io = devnull).built == [:x]
+        @test read_target(:x; store) == 42
     end
 end
 
-@testitem "tar_make writes a progress log" setup = [SourceFixtures] begin
+@testitem "make_targets writes a progress log" setup = [SourceFixtures] begin
     mktempdir() do dir
-        build_source("p = tar_pipeline(target(:a, () -> 1))", dir)
+        build_source("p = assemble_pipeline(target(:a, () -> 1))", dir)
         log = read(joinpath(dir, "_targets", "log", "progress.log"), String)
         @test occursin("▶ a (missing)", log)
         @test occursin(r"✔ a [0-9.]+s \(missing\)", log)
@@ -1223,7 +1223,7 @@ end
         helper(x) = $helper
         unused(x) = x
         mid(x) = helper(x) * 2
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:a, () -> mid(1)),
             target(:b, a -> a + 1),
             target(:c, () -> 5),
@@ -1249,7 +1249,7 @@ end
         const ALPHA = $alpha
         h(x::Int) = x + ALPHA
         $methods
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:a, () -> h(1)),
             target(:b, a -> a * 10),
         )
@@ -1272,11 +1272,11 @@ end
 ] begin
     mktempdir() do dir
         m, path = load_source(
-            "h(x) = x + 1\np = tar_pipeline(target(:a, () -> h(1)))\n";
+            "h(x) = x + 1\np = assemble_pipeline(target(:a, () -> h(1)))\n";
             dir,
         )
         p = Base.invokelatest(getproperty, m, :p)
-        run(; kwargs...) = tar_make(
+        run(; kwargs...) = make_targets(
             p;
             store = joinpath(dir, "_targets"),
             root = dir,
@@ -1286,7 +1286,7 @@ end
         @test run().built == [:a]
         write(
             path,
-            "h(x) = x + 2\np = tar_pipeline(target(:a, () -> h(1)))\n",
+            "h(x) = x + 2\np = assemble_pipeline(target(:a, () -> h(1)))\n",
         ) # edited, not reloaded
         Archer.with_revise_assumed(false) do
             @test_throws "Revise" run()
@@ -1308,7 +1308,7 @@ end
             joinpath(dir, "Manifest.toml"),
             "manifest_format = \"2.0\"\n[[deps.Foo]]\nuuid = \"x\"\nversion = \"$version\"\n",
         )
-        code = "p = tar_pipeline(target(:a, () -> 1), target(:b, a -> a + 1))"
+        code = "p = assemble_pipeline(target(:a, () -> 1), target(:b, a -> a + 1))"
         manifest("1.0.0")
         @test build_source(code, dir).built == [:a, :b]
         @test isempty(build_source(code, dir).built)
@@ -1325,13 +1325,13 @@ end
     end
 end
 
-@testitem "tar_outdated explains what a build would do" setup = [
+@testitem "outdated_targets explains what a build would do" setup = [
     SourceFixtures,
     JETChecks,
 ] begin
     mktempdir() do dir
         code(clean) = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw, () -> 10),
             target(:clean, raw -> $clean),
             target(:model, clean -> clean * 2),
@@ -1355,8 +1355,8 @@ end
         m, _ = load_source(code("raw + 2"); dir)
         p = Base.invokelatest(getproperty, m, :p)
         store = joinpath(dir, "_targets")
-        @test_call tar_outdated(p; store, root = dir)
-        @test_call tar_outdated(p; names = [:raw], store, root = dir)
+        @test_call outdated_targets(p; store, root = dir)
+        @test_call outdated_targets(p; names = [:raw], store, root = dir)
     end
 end
 
@@ -1376,7 +1376,7 @@ end
             "const MODULUS = $(spec.modulus)",
             "wrap(x) = mod(x, MODULUS)",
             spec.noise,
-            "p = tar_pipeline(",
+            "p = assemble_pipeline(",
         ]
         for (i, t) in enumerate(spec.targets)
             args = join(("t$d" for d in t.deps), ", ")
@@ -1463,7 +1463,7 @@ end
 
     """
     Build `spec` into `dir`, where `previous` was built last (or `nothing`). The
-    build matches `tar_outdated`'s prediction, which may only overstate targets
+    build matches `outdated_targets`'s prediction, which may only overstate targets
     downstream of an outdated one; it builds just the branches whose combination
     of elements is new, or all of a target's branches if its code changed; it
     leaves nothing outdated; and the values equal those of a clean build.
@@ -1519,7 +1519,7 @@ end
 ] begin
     mktempdir() do dir
         chain = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:a, () -> collect(1:100)),
             target(:b, a -> sum(a)),
             target(:c, b -> b + 1),
@@ -1531,7 +1531,7 @@ end
         @test sizes == [1, 1, 1, 0] # never more than one finished value held
 
         diamond = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw, () -> 1),
             target(:left, raw -> raw + 1),
             target(:right, raw -> raw + 2),
@@ -1562,7 +1562,7 @@ end
         struct Reader end
         (::Reader)(values...) = length(values)
         Archer.passes_values(::Reader) = false
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:a, () -> $n),
             target(:reader, Reader(); deps = [:a], source = :(read_store())),
         )
@@ -1580,12 +1580,12 @@ end
 @testitem "a fresh build runs in a new process and reports the same summary" begin
     mktempdir() do dir
         script = joinpath(dir, "_targets.jl")
-        write(script, "tar_pipeline(target(:x, () -> 41), target(:y, x -> x + 1))\n")
+        write(script, "assemble_pipeline(target(:x, () -> 41), target(:y, x -> x + 1))\n")
         store = joinpath(dir, "_targets")
-        s = tar_make(; script, store, root = dir, fresh = true, io = devnull)
+        s = make_targets(; script, store, root = dir, fresh = true, io = devnull)
         @test s.built == [:x, :y]
-        @test tar_read(:y; store) == 42
-        again = tar_make(;
+        @test read_target(:y; store) == 42
+        again = make_targets(;
             script,
             store,
             root = dir,
@@ -1594,8 +1594,8 @@ end
             names = [:y],
         )
         @test isempty(again.built) && again.skipped == [:x, :y]
-        write(script, "tar_pipeline(target(:x, () -> error(\"boom\")))\n")
-        @test_throws "fresh build failed" tar_make(;
+        write(script, "assemble_pipeline(target(:x, () -> error(\"boom\")))\n")
+        @test_throws "fresh build failed" make_targets(;
             script,
             store,
             root = dir,

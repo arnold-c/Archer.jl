@@ -148,7 +148,7 @@ load_hint(
 load_hint(
     ::JLSFormat,
 ) = "Serialization files can only be read by the Julia version that wrote them; " *
-    "rebuild the target with tar_make()."
+    "rebuild the target with make_targets()."
 
 const DEFAULT_FORMAT = JLD2Format()
 
@@ -162,7 +162,7 @@ const DEFAULT_FORMAT = JLD2Format()
 Arrow IPC files, for any Tables.jl table; `compress` may be `:lz4` or `:zstd`.
 Needs `using Arrow`. Reading returns an `Arrow.Table` read into memory (not
 memory-mapped, so the file can be replaced on Windows); use
-`DataFrame(tar_read(:x))` or `copy` for a mutable table.
+`DataFrame(read_target(:x))` or `copy` for a mutable table.
 """
 Base.@kwdef struct ArrowFormat <: StorageFormat
     compress::Union{Nothing, Symbol} = nothing
@@ -180,7 +180,7 @@ with_options(::ArrowFormat, options) = haskey(options, "compress") ?
     ParquetFormat()
 
 Parquet files, for any Tables.jl table. Needs `using Parquet2`. Reading returns
-a `Parquet2.Dataset`; use `DataFrame(tar_read(:x))` for a table.
+a `Parquet2.Dataset`; use `DataFrame(read_target(:x))` for a table.
 """
 struct ParquetFormat <: StorageFormat end
 format_name(::ParquetFormat) = :parquet
@@ -425,16 +425,16 @@ end
     using CSV, DataFrames
     using Archer: open_store, read_meta, write_meta, update
     # one column, so the header has no delimiter to detect
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:semi, () -> DataFrame(c1 = ["x", "x,"]); format = CSVFormat(delim = ';')),
         target(:plain, () -> DataFrame(c1 = ["x", "x;"]); format = :csv),
     )
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        build() = tar_make(p; store, root = dir, io = devnull)
+        build() = make_targets(p; store, root = dir, io = devnull)
         @test build().built == [:semi, :plain]
-        @test DataFrame(tar_read(:semi; store)).c1 == ["x", "x,"]
-        @test DataFrame(tar_read(:plain; store)).c1 == ["x", "x;"]
+        @test DataFrame(read_target(:semi; store)).c1 == ["x", "x,"]
+        @test DataFrame(read_target(:plain; store)).c1 == ["x", "x;"]
         s = open_store(store)
         # only options that differ from the format's defaults are recorded
         @test read_meta(s, :semi).format_options == Dict("delim" => ";")
@@ -447,7 +447,7 @@ end
                 update(read_meta(s, name); format_options = Dict{String, Any}()),
             )
         end
-        @test tar_outdated(p; store, root = dir) ==
+        @test outdated_targets(p; store, root = dir) ==
             [(name = :semi, reason = :format_changed)]
         @test build().built == [:semi]
     end
@@ -456,17 +456,17 @@ end
 @testitem "a target stored as a table format builds, reads and stays up to date" begin
     using Arrow, CSV, Parquet2, DataFrames
     for format in (:arrow, :parquet, :csv)
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:tbl, () -> DataFrame(a = 1:3, b = [0.5, 1.5, 2.5]); format),
             target(:total, tbl -> sum(DataFrame(tbl).a)),
         )
         mktempdir() do dir
             store = joinpath(dir, "_targets")
-            build() = tar_make(p; store, root = dir, io = devnull)
+            build() = make_targets(p; store, root = dir, io = devnull)
             @test build().built == [:tbl, :total]
-            @test DataFrame(tar_read(:tbl; store)) ==
+            @test DataFrame(read_target(:tbl; store)) ==
                 DataFrame(a = 1:3, b = [0.5, 1.5, 2.5])
-            @test tar_read(:total; store) == 6
+            @test read_target(:total; store) == 6
             @test isempty(build().built)
         end
     end
@@ -474,34 +474,34 @@ end
 
 @testitem "the jls format round-trips, and is rebuilt on another Julia version" begin
     using Archer: open_store, read_meta, write_meta, update
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:x, () -> Dict(:a => [1, 2])),
         target(:y, x -> length(x); format = :jls),
     )
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        build() = tar_make(p; store, root = dir, io = devnull)
+        build() = make_targets(p; store, root = dir, io = devnull)
         @test build().built == [:x, :y]
         @test endswith(something(Archer.find_object(open_store(store), :y)), ".jls")
-        @test tar_read(:y; store) == 1
+        @test read_target(:y; store) == 1
         s = open_store(store)
         write_meta(s, :y, update(read_meta(s, :y); julia_version = "1.0.0"))
-        @test tar_outdated(p; store, root = dir) == [(name = :y, reason = :missing)]
+        @test outdated_targets(p; store, root = dir) == [(name = :y, reason = :missing)]
         @test build().built == [:y]
     end
 end
 
 @testitem "an invalidated jls target is rebuilt" begin
-    # arnold-c/Archer.jl#7: tar_invalidate keeps the object but drops the record
-    p = tar_pipeline(target(:fit, () -> 1; format = :jls))
+    # arnold-c/Archer.jl#7: invalidate_targets keeps the object but drops the record
+    p = assemble_pipeline(target(:fit, () -> 1; format = :jls))
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        build() = tar_make(p; store, root = dir, io = devnull)
+        build() = make_targets(p; store, root = dir, io = devnull)
         @test build().built == [:fit]
-        tar_invalidate(; names = :fit, store)
-        @test tar_outdated(p; store, root = dir) == [(name = :fit, reason = :missing)]
+        invalidate_targets(; names = :fit, store)
+        @test outdated_targets(p; store, root = dir) == [(name = :fit, reason = :missing)]
         @test build().built == [:fit]
-        @test tar_read(:fit; store) == 1
+        @test read_target(:fit; store) == 1
     end
 end
 
@@ -521,25 +521,25 @@ end
     Archer.storage_format(::Val{:tagged}) = Tagged(0)
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        p(format) = tar_pipeline(target(:x, () -> [1, 2]), target(:y, x -> sum(x); format))
-        build(format) = tar_make(p(format); store, root = dir, io = devnull)
+        p(format) = assemble_pipeline(target(:x, () -> [1, 2]), target(:y, x -> sum(x); format))
+        build(format) = make_targets(p(format); store, root = dir, io = devnull)
         @test build(:jld2).built == [:x, :y]
-        @test tar_outdated(p(:jls); store, root = dir) ==
+        @test outdated_targets(p(:jls); store, root = dir) ==
             [(name = :y, reason = :format_changed)]
         @test build(:jls).built == [:y]
-        @test tar_read(:y; store) == 3
+        @test read_target(:y; store) == 3
         s = Archer.open_store(store)
         @test endswith(something(Archer.find_object(s, :x)), ".jld2")
         @test endswith(something(Archer.find_object(s, :y)), ".jls")
         @test build(Tagged(1)).built == [:y]
         @test build(Tagged(1)).built == []
         @test build(Tagged(2)).built == [:y] # options count
-        @test tar_read(:y; store) == 3
+        @test read_target(:y; store) == 3
     end
 end
 
 
-@testitem "custom ExternalFormat integrates into tar_make, tar_outdated, and tar_read" begin
+@testitem "custom ExternalFormat integrates into make_targets, outdated_targets, and read_target" begin
     struct MockResourceFormat <: ExternalFormat
         versions::Dict{String, String}
     end
@@ -558,21 +558,21 @@ end
 
     versions = Dict("table_a" => "v1")
     fmt = MockResourceFormat(versions)
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:src, () -> "table_a"; format = fmt),
         target(:downstream, src -> src * ":" * versions[src]),
     )
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        @test tar_make(p; store, root = dir, io = devnull).built == [:src, :downstream]
-        @test tar_read(:src; store) == "table_a"
-        @test tar_read(:downstream; store) == "table_a:v1"
-        @test isempty(tar_make(p; store, root = dir, io = devnull).built)
+        @test make_targets(p; store, root = dir, io = devnull).built == [:src, :downstream]
+        @test read_target(:src; store) == "table_a"
+        @test read_target(:downstream; store) == "table_a:v1"
+        @test isempty(make_targets(p; store, root = dir, io = devnull).built)
 
         versions["table_a"] = "v2"
-        out = tar_outdated(p; store, root = dir)
+        out = outdated_targets(p; store, root = dir)
         @test out == [(name = :src, reason = :mock_changed), (name = :downstream, reason = :upstream_outdated)]
-        @test tar_make(p; store, root = dir, io = devnull).built == [:src, :downstream]
-        @test tar_read(:downstream; store) == "table_a:v2"
+        @test make_targets(p; store, root = dir, io = devnull).built == [:src, :downstream]
+        @test read_target(:downstream; store) == "table_a:v2"
     end
 end

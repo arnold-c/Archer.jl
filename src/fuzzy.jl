@@ -1,4 +1,4 @@
-## A fuzzy finder for the terminal (used by `tar_picker`)
+## A fuzzy finder for the terminal (used by `pick_targets`)
 
 """
     word_start(chars, i)

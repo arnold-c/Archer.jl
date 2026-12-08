@@ -37,7 +37,7 @@ pipeline's script. Otherwise the build stops, before any target runs, asking to
 build it there first. A build never builds the other pipeline.
 
 ```julia
-tar_pipeline(
+assemble_pipeline(
     target(:clean; from = :prep),
     target(:model, clean -> fit(clean)),
 )
@@ -116,7 +116,7 @@ function check_import(imp::Import, root::AbstractString)
             "import `$(imp.name)`: its last build in $where failed; fix it and build it there first",
         )
     if imp.check === :current
-        outdated = tar_outdated(; pipeline = imp.from::Symbol, names = [imp.name], root)
+        outdated = outdated_targets(; pipeline = imp.from::Symbol, names = [imp.name], root)
         isempty(outdated) ||
             error(
                 "import `$(imp.name)` is outdated in $where ($(first(outdated).reason)); " *
@@ -220,9 +220,9 @@ read_import(s::Store, name::Symbol) = read_import(
 @testitem "an import reads another pipeline's target, and its consumers follow it" setup = [
     PipelineFixtures,
 ] begin
-    prep(value) = "tar_pipeline(target(:clean, () -> $value))"
+    prep(value) = "assemble_pipeline(target(:clean, () -> $value))"
     analysis(; options = "") = """
-    tar_pipeline(
+    assemble_pipeline(
         target(:clean; from = :prep$options),
         target(:model, clean -> clean * 10),
     )
@@ -230,31 +230,31 @@ read_import(s::Store, name::Symbol) = read_import(
     root = project("pipelines/prep/_targets.jl" => prep(1), "_targets.jl" => analysis())
     set_prep(value) = write(joinpath(root, "pipelines", "prep", "_targets.jl"), prep(value))
     in_project(root) do
-        build(; kwargs...) = tar_make(; io = devnull, kwargs...)
+        build(; kwargs...) = make_targets(; io = devnull, kwargs...)
         @test_throws "pipeline `prep` has no `clean`; build it there first" build()
-        @test isempty(tar_meta()) # stopped before anything ran
+        @test isempty(target_metadata()) # stopped before anything ran
         build(; pipeline = :prep)
         @test build().built == [:clean, :model]
-        @test tar_read(:model) == 10
-        @test tar_read(:clean) == 1 # read from prep's store
+        @test read_target(:model) == 10
+        @test read_target(:clean) == 1 # read from prep's store
         @test isempty(build().built)
-        @test occursin("clean ← prep", string(tar_dot()))
+        @test occursin("clean ← prep", string(dot_graph()))
         # an edit to prep changes nothing here until prep is built
         set_prep(2)
-        @test isempty(tar_outdated())
+        @test isempty(outdated_targets())
         @test isempty(build().built)
         build(; pipeline = :prep)
-        @test [r.reason for r in tar_outdated()] == [:import_changed, :upstream_outdated]
+        @test [r.reason for r in outdated_targets()] == [:import_changed, :upstream_outdated]
         @test build().built == [:clean, :model]
-        @test tar_read(:model) == 20
+        @test read_target(:model) == 20
         # check = :current also requires it to be up to date in prep
         write(joinpath(root, "_targets.jl"), analysis(; options = ", check = :current"))
         set_prep(3)
         @test_throws "import `clean` is outdated in pipeline `prep`" build()
         build(; pipeline = :prep)
-        @test tar_read(:model) == 20 # (the failed build changed nothing)
+        @test read_target(:model) == 20 # (the failed build changed nothing)
         @test build().built == [:clean, :model]
-        @test tar_read(:model) == 30
+        @test read_target(:model) == 30
         # a failed build of the source stops the import
         set_prep("error(\"boom\")")
         @test_throws "boom" build(; pipeline = :prep)
@@ -265,10 +265,10 @@ read_import(s::Store, name::Symbol) = read_import(
         store = joinpath(root, "_targets", "prep")
         write(
             joinpath(root, "_targets.jl"),
-            "tar_pipeline(target(:clean; from = $(repr(store))), target(:model, clean -> clean * 10))",
+            "assemble_pipeline(target(:clean; from = $(repr(store))), target(:model, clean -> clean * 10))",
         )
         @test build().built == [:clean, :model]
-        @test tar_read(:model) == 40
+        @test read_target(:model) == 40
     end
 end
 
@@ -276,12 +276,12 @@ end
     using Archer: code_reads
     imports = Tuple{Symbol, Symbol}[]
     code = """
-    a = tar_read(:own)
-    b = tar_read(:clean; pipeline = :prep)
-    c = tar_read(:other, pipeline = :prep)
-    @tar_load pipeline = :analysis fits summary
-    d = tar_read(:x; pipeline = p)
-    @tar_load pipeline = q y
+    a = read_target(:own)
+    b = read_target(:clean; pipeline = :prep)
+    c = read_target(:other, pipeline = :prep)
+    @load_targets pipeline = :analysis fits summary
+    d = read_target(:x; pipeline = p)
+    @load_targets pipeline = q y
     """
     names, dynamic = code_reads(code; imports)
     @test names == [:own]
@@ -294,30 +294,30 @@ end
     PipelineFixtures,
 ] begin
     using Archer: read_meta, open_store
-    prep(value) = "tar_pipeline(target(:clean, () -> $value))"
+    prep(value) = "assemble_pipeline(target(:clean, () -> $value))"
     root = project(
         "pipelines/prep/_targets.jl" => prep(1),
-        "reports/report.qmd" => "```{julia}\ntar_read(:clean; pipeline = :prep)\n```\n",
+        "reports/report.qmd" => "```{julia}\nread_target(:clean; pipeline = :prep)\n```\n",
         "_targets.jl" =>
             """
         fake(args, dir) = write(splitext(args[2])[1] * ".html", "rendered")
-        tar_pipeline(
+        assemble_pipeline(
             target(:n, () -> 1),
-            tar_quarto(:report, "reports/report.qmd"; render = fake),
+            quarto_target(:report, "reports/report.qmd"; render = fake),
         )
         """,
     )
     in_project(root) do
-        build(; kwargs...) = tar_make(; io = devnull, kwargs...)
+        build(; kwargs...) = make_targets(; io = devnull, kwargs...)
         build(; pipeline = :prep)
         @test build().built == [:n, :report]
         record = read_meta(open_store(joinpath(root, "_targets", "default")), :report)
         @test collect(keys(record.import_hashes)) == ["prep/clean"]
         @test isempty(build().built)
         write(joinpath(root, "pipelines", "prep", "_targets.jl"), prep(2))
-        @test isempty(tar_outdated()) # until prep is built
+        @test isempty(outdated_targets()) # until prep is built
         build(; pipeline = :prep)
-        @test tar_outdated() == [(name = :report, reason = :import_changed)]
+        @test outdated_targets() == [(name = :report, reason = :import_changed)]
         @test build().built == [:report]
         @test isempty(build().built)
     end

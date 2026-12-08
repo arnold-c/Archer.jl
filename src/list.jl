@@ -8,13 +8,13 @@ const LIST_SECTIONS = (
     outputs = "Output files",
 )
 
-"The targets of one connected component, by section (see [`tar_list`](@ref))."
+"The targets of one connected component, by section (see [`target_list`](@ref))."
 const ListComponent = NamedTuple{keys(LIST_SECTIONS), NTuple{4, Vector{Symbol}}}
 
 """
     TargetList
 
-The targets of a pipeline, returned by [`tar_list`](@ref): `components` holds one
+The targets of a pipeline, returned by [`target_list`](@ref): `components` holds one
 `NamedTuple` per connected component of the graph, with the fields
 `constants`, `inputs`, `computations` and `outputs`, each a vector of names.
 Prints as a sectioned list.
@@ -26,7 +26,7 @@ end
 """
     list_section(t::Target)
 
-Which section of [`tar_list`](@ref) `t` belongs to: file and URL targets are
+Which section of [`target_list`](@ref) `t` belongs to: file and URL targets are
 `:inputs` without dependencies and `:outputs` with them; other targets are
 `:constants` without dependencies and `:computations` with them.
 """
@@ -68,7 +68,7 @@ function list_component(p::Pipeline, nodes::Vector{Symbol})
 end
 
 """
-    tar_list(p::Pipeline; names = nothing, descendants = false)
+    target_list(p::Pipeline; names = nothing, descendants = false)
 
 List the pipeline's targets without their dependencies, as a [`TargetList`](@ref).
 Targets are grouped into constants, input files, computations and output files
@@ -80,18 +80,18 @@ alphabetically.
 
 With `names`, only those targets and their ancestors are listed;
 `descendants = true` adds everything downstream of them (as in
-[`tar_dot`](@ref)). The store is not consulted. `tar_list()` loads
+[`dot_graph`](@ref)). The store is not consulted. `target_list()` loads
 `_targets.jl`.
 """
-function tar_list(p::Pipeline; names = nothing, descendants::Bool = false)
+function target_list(p::Pipeline; names = nothing, descendants::Bool = false)
     nodes = graph_nodes(p, names, descendants)
     return TargetList([list_component(p, c) for c in connected_components(p, nodes)])
 end
-tar_list(;
+target_list(;
     pipeline::Union{Nothing, Symbol} = nothing,
     script::Union{Nothing, AbstractString} = nothing,
     kwargs...,
-) = tar_list(load_chosen(; pipeline, script).pipeline; kwargs...)
+) = target_list(load_chosen(; pipeline, script).pipeline; kwargs...)
 
 count_targets(c::ListComponent) = sum(length, c)
 plural(n, word) = n == 1 ? "$n $word" : "$n $(word)s"
@@ -145,7 +145,7 @@ end
     export listed
 
     "A pipeline with every section, declared out of build order, plus a separate part."
-    listed() = tar_pipeline(
+    listed() = assemble_pipeline(
         target(:settings, () -> (; scale = 2)),
         target(:raw_file, () -> "raw.csv"; format = :file),
         target(:zeta, clean -> clean),
@@ -158,8 +158,8 @@ end
     )
 end
 
-@testitem "tar_list sorts targets into sections in build order" setup = [ListFixtures] begin
-    l = tar_list(listed())
+@testitem "target_list sorts targets into sections in build order" setup = [ListFixtures] begin
+    l = target_list(listed())
     @test length(l.components) == 2
     main, other = l.components
     @test main.constants == [:settings]
@@ -176,10 +176,10 @@ end
         )
 end
 
-@testitem "tar_list splits disconnected parts and prints sections" setup = [
+@testitem "target_list splits disconnected parts and prints sections" setup = [
     ListFixtures,
 ] begin
-    text = sprint(show, MIME("text/plain"), tar_list(listed()))
+    text = sprint(show, MIME("text/plain"), target_list(listed()))
     @test startswith(text, "Component 1 of 2 (7 targets)\n  Constants (1)\n    settings\n")
     @test occursin(
         "  Computations (4)\n    clean\n    beta\n    zeta\n    alpha\n  Output files (1)\n    report",
@@ -193,26 +193,26 @@ end
         "Input files",
         split(text, "Component 2")[2],
     ) # empty sections are left out
-    @test sprint(show, tar_list(listed())) == "TargetList(2 components, 9 targets)"
+    @test sprint(show, target_list(listed())) == "TargetList(2 components, 9 targets)"
 
     # one component: no component heading or indent
-    one = sprint(show, MIME("text/plain"), tar_list(listed(); names = [:other_summary]))
+    one = sprint(show, MIME("text/plain"), target_list(listed(); names = [:other_summary]))
     @test one == "Constants (1)\n  other\nComputations (1)\n  other_summary"
 end
 
-@testitem "tar_list selects targets by name like tar_dot" setup = [
+@testitem "target_list selects targets by name like dot_graph" setup = [
     ListFixtures,
     JETChecks,
 ] begin
     p = listed()
-    @test_call tar_list(p; names = [:beta], descendants = true)
-    @test_call show(IOBuffer(), MIME("text/plain"), tar_list(p))
-    l = tar_list(p; names = [:beta])
+    @test_call target_list(p; names = [:beta], descendants = true)
+    @test_call show(IOBuffer(), MIME("text/plain"), target_list(p))
+    l = target_list(p; names = [:beta])
     @test only(l.components).computations == [:clean, :beta]
-    l = tar_list(p; names = [:beta], descendants = true)
+    l = target_list(p; names = [:beta], descendants = true)
     @test only(l.components).computations == [:clean, :beta, :alpha]
     @test only(l.components).outputs == [:report]
     @test isempty(
-        tar_list(p; names = :settings, descendants = false).components[1].computations,
+        target_list(p; names = :settings, descendants = false).components[1].computations,
     )
 end

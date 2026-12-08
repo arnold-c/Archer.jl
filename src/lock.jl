@@ -224,14 +224,14 @@ process_exists(pid::Integer) = FileWatching.Pidfile.isvalidpid(gethostname(), Cu
 
 @testitem "a second build of a store is refused while the first holds it" begin
     using Archer: open_store, lock_store, unlock_store, StoreLocked, lock_path
-    p = tar_pipeline(target(:a, () -> 1))
+    p = assemble_pipeline(target(:a, () -> 1))
     mktempdir() do dir
         store = joinpath(dir, "_targets")
         s = open_store(store)
-        held = lock_store(s, "tar_make")
+        held = lock_store(s, "make_targets")
         try
             err = try
-                tar_make(p; store, root = dir, io = devnull)
+                make_targets(p; store, root = dir, io = devnull)
                 nothing
             catch e
                 e
@@ -243,10 +243,10 @@ process_exists(pid::Integer) = FileWatching.Pidfile.isvalidpid(gethostname(), Cu
             )
             @test occursin("pid $(getpid())", sprint(showerror, err))
             for remove in (
-                    () -> tar_delete(; names = :a, store),
-                    () -> tar_invalidate(; names = :a, store),
-                    () -> tar_prune(p; store),
-                    () -> tar_destroy(; store, ask = false),
+                    () -> delete_targets(; names = :a, store),
+                    () -> invalidate_targets(; names = :a, store),
+                    () -> prune_targets(p; store),
+                    () -> destroy_target_store(; store, ask = false),
                 )
                 @test_throws StoreLocked remove()
             end
@@ -254,17 +254,17 @@ process_exists(pid::Integer) = FileWatching.Pidfile.isvalidpid(gethostname(), Cu
             unlock_store(held)
         end
         @test !ispath(lock_path(s.root))
-        @test tar_make(p; store, root = dir, io = devnull).built == [:a]
+        @test make_targets(p; store, root = dir, io = devnull).built == [:a]
         @test !ispath(lock_path(s.root)) # released after the build
-        @test_throws "boom" tar_make(
-            tar_pipeline(target(:a, () -> error("boom")));
+        @test_throws "boom" make_targets(
+            assemble_pipeline(target(:a, () -> error("boom")));
             store,
             root = dir,
             io = devnull,
         )
         @test !ispath(lock_path(s.root)) # and after a failed one
-        held = lock_store(s, "tar_make")
-        @test tar_read(:a; store, on_outdated = :ignore) == 1 # reading needs no lock
+        held = lock_store(s, "make_targets")
+        @test read_target(:a; store, on_outdated = :ignore) == 1 # reading needs no lock
         unlock_store(held)
     end
 end
@@ -273,7 +273,7 @@ end
     using Archer: open_store, lock_store, unlock_store, StoreLocked, lock_path, owner_path
     using Dates: Dates
     using TOML: TOML
-    p = tar_pipeline(target(:a, () -> 1))
+    p = assemble_pipeline(target(:a, () -> 1))
     leave_lock(s, owner) = (
         mkpath(lock_path(s.root));
         open(io -> TOML.print(io, owner), owner_path(s.root), "w")
@@ -285,21 +285,21 @@ end
         gone = run(`$(Base.julia_cmd()) --startup-file=no -e 0`; wait = false)
         pid = Int(getpid(gone))
         wait(gone)
-        leave_lock(s, Dict("pid" => pid, "host" => gethostname(), "command" => "tar_make"))
-        @test tar_make(p; store, root = dir, io = devnull).built == [:a]
+        leave_lock(s, Dict("pid" => pid, "host" => gethostname(), "command" => "make_targets"))
+        @test make_targets(p; store, root = dir, io = devnull).built == [:a]
         @test !ispath(lock_path(s.root))
         # a process on another host: held while its heartbeat is recent
         beat(minutes) = string(Dates.now(Dates.UTC) - Dates.Minute(minutes))
         other(minutes) = Dict(
             "pid" => 1,
             "host" => "another-host",
-            "command" => "tar_make",
+            "command" => "make_targets",
             "heartbeat" => beat(minutes),
         )
         leave_lock(s, other(1))
-        @test_throws StoreLocked tar_make(p; store, root = dir, io = devnull)
+        @test_throws StoreLocked make_targets(p; store, root = dir, io = devnull)
         leave_lock(s, other(30))
-        @test isempty(tar_make(p; store, root = dir, io = devnull).built)
+        @test isempty(make_targets(p; store, root = dir, io = devnull).built)
         @test !ispath(lock_path(s.root))
     end
 end
@@ -310,7 +310,7 @@ end
         s = open_store(joinpath(dir, "_targets"))
         tries = map(1:8) do _
             Threads.@spawn try
-                lock_store(s, "tar_make")
+                lock_store(s, "make_targets")
             catch e
                 e isa StoreLocked || rethrow()
                 nothing

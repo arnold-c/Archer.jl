@@ -163,7 +163,7 @@ function closure_captures(f)
         for n in names
     )
 end
-# A `@target`'s variables from enclosing scopes (such as a `@map` argument) are
+# A `@target`'s variables from enclosing scopes (such as a `@map_targets` argument) are
 # captured by its body or, when the target might have named a target instead,
 # by its scope.
 closure_captures(c::MacroCommand) = (closure_captures(c.body), closure_captures(c.scope))
@@ -204,7 +204,7 @@ end
 ## does that is left out of what is hashed, both in a target's own code and in
 ## the functions it calls: adding, removing or changing it rebuilds nothing.
 ## That is a keyword argument whose value makes a progress display
-## (`progress = tar_reporter(n)`, `backend = TermBackend()`), and a progress
+## (`progress = progress_reporter(n)`, `backend = TermBackend()`), and a progress
 ## macro, hashed as the code it wraps (`@showprogress for ...` as the loop).
 ## Plain values such as `progress = false` still count: only the function they
 ## are passed to knows whether they change its result. The `display_only`
@@ -213,8 +213,8 @@ end
 
 "Functions whose calls only make a progress display: Archer's, and MCMCProgress.jl's backends."
 const DISPLAY_CALLS = (
-    :tar_reporter,
-    :tar_mcmc_reporter,
+    :progress_reporter,
+    :mcmc_progress_reporter,
     :TermBackend,
     :PlainTextBackend,
     :ProgressLoggingBackend,
@@ -271,7 +271,7 @@ function without_display(x::Expr, names::DisplayNames = display_names())
             macro_name(a) in REPORT_MACROS &&
             continue
         stripped = without_display(a, names)
-        # `f(a; progress = tar_reporter(n))` becomes `f(a)`, not `f(a;)`
+        # `f(a; progress = progress_reporter(n))` becomes `f(a)`, not `f(a;)`
         emptied = stripped isa Expr &&
             stripped.head === :parameters &&
             isempty(stripped.args) &&
@@ -307,7 +307,7 @@ display_keyword(a, names::DisplayNames) = a isa Expr &&
 "Whether `x` only makes a progress display: a call to one, or a tuple of them."
 display_value(x, ::DisplayNames) = false
 function display_value(x::Expr, names::DisplayNames)
-    x.head === :do && return display_value(x.args[1], names) # tar_reporter(n) do e ... end
+    x.head === :do && return display_value(x.args[1], names) # progress_reporter(n) do e ... end
     x.head === :call && return called_name(x.args[1]) in names.calls
     x.head === :tuple &&
         return !isempty(x.args) && all(a -> display_value(a, names), x.args)
@@ -374,7 +374,7 @@ end
 ] begin
     using Archer: command_hash
     pipeline_code(second) = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> 1),
         target(:b, a -> $second),
         target(:c, b -> b * 2),
@@ -482,16 +482,16 @@ end
     @test command_hash(t).kind == :source
 end
 
-@testitem "progress = tar_reporter(...) is left out of a target's command hash" begin
+@testitem "progress = progress_reporter(...) is left out of a target's command hash" begin
     using Archer: command_hash, without_display
     hash_of(body) = command_hash(target(:a, () -> 1; source = Meta.parse(body)))
     plain = hash_of("run(x; n)")
-    @test hash_of("run(x; n, progress = tar_reporter(n))") == plain
-    @test hash_of("run(x; progress = Archer.tar_reporter(n), n)") == plain
-    @test hash_of("run(x; n, progress = tar_reporter(e -> e.i, n))") == plain
-    @test hash_of("run(x, progress = tar_reporter(n); n)") == plain
-    @test hash_of("run(x; progress = tar_reporter(n))") == hash_of("run(x)") # not `run(x;)`
-    do_block = "run(x; n, progress = tar_reporter(n) do e\n e.i\n end)"
+    @test hash_of("run(x; n, progress = progress_reporter(n))") == plain
+    @test hash_of("run(x; progress = Archer.progress_reporter(n), n)") == plain
+    @test hash_of("run(x; n, progress = progress_reporter(e -> e.i, n))") == plain
+    @test hash_of("run(x, progress = progress_reporter(n); n)") == plain
+    @test hash_of("run(x; progress = progress_reporter(n))") == hash_of("run(x)") # not `run(x;)`
+    do_block = "run(x; n, progress = progress_reporter(n) do e\n e.i\n end)"
     @test hash_of(do_block) == plain
     # other keywords, and other values of `progress`, still count
     @test hash_of("run(x; n, k = 2)") != plain
@@ -505,8 +505,8 @@ end
     hash_of(body) = command_hash(target(:a, () -> 1; source = Meta.parse(body)))
     plain = hash_of("sample(m; n)")
     # MCMCProgress backends, Archer's included, alone or together
-    @test hash_of("sample(m; n, backend = tar_mcmc_reporter())") == plain
-    @test hash_of("sample(m; n, backend = tar_mcmc_reporter(; fallback = \"term\"))") ==
+    @test hash_of("sample(m; n, backend = mcmc_progress_reporter())") == plain
+    @test hash_of("sample(m; n, backend = mcmc_progress_reporter(; fallback = \"term\"))") ==
         plain
     @test hash_of("sample(m; n, backend = MCMCProgress.TermBackend())") == plain
     @test hash_of("sample(m; n, backend = (TermBackend(), PlainTextBackend(io)))") == plain
@@ -561,7 +561,7 @@ end
     @test same("fit(d; meter = MyLab.lab_progress(n))", "fit(d)")
     @test same("@lab_showprogress for x in xs\n g(x)\nend", "for x in xs\n g(x)\nend")
     @test same("MyLab.@lab_showprogress map(g, xs)", "map(g, xs)")
-    @test same("fit(d; progress = tar_reporter(n))", "fit(d)") # built-ins still apply
+    @test same("fit(d; progress = progress_reporter(n))", "fit(d)") # built-ins still apply
     # without the preference, they count
     none = display_names(String[])
     @test !same("fit(d; meter = lab_progress(n))", "fit(d)", none)
@@ -581,15 +581,15 @@ end
     helper = "helper(n; progress = nothing) = (progress === nothing || progress(n); n)\n"
     # function form
     @test isempty(rebuilt_after_adding(
-        helper * "p = tar_pipeline(target(:a, () -> helper(3)))",
+        helper * "p = assemble_pipeline(target(:a, () -> helper(3)))",
         helper *
-            "p = tar_pipeline(target(:a, () -> helper(3; progress = tar_reporter(3))))",
+            "p = assemble_pipeline(target(:a, () -> helper(3; progress = progress_reporter(3))))",
     ))
     # macro form
     @test isempty(rebuilt_after_adding(
         helper * "p = @pipeline begin\n @target a = helper(3)\nend",
         helper *
-            "p = @pipeline begin\n @target a = helper(3; progress = tar_reporter(3))\nend",
+            "p = @pipeline begin\n @target a = helper(3; progress = progress_reporter(3))\nend",
     ))
     # a progress macro in a function the target calls
     plain_loop = """
@@ -605,7 +605,7 @@ end
     end
     """
     shown = replace(plain_loop, "    for x" => "    @showprogress for x")
-    pipeline = "p = tar_pipeline(target(:a, () -> total(3)))"
+    pipeline = "p = assemble_pipeline(target(:a, () -> total(3)))"
     @test isempty(rebuilt_after_adding(plain_loop * pipeline, shown * pipeline))
     # any other change still rebuilds
     @test rebuilt_after_adding(

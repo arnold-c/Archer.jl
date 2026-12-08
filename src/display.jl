@@ -1,6 +1,6 @@
 ## Showing a build in the terminal
 ##
-## `tar_make` reports through a `BuildDisplay`: the scheduler tells it when jobs
+## `make_targets` reports through a `BuildDisplay`: the scheduler tells it when jobs
 ## are queued, start and finish, and when a target is done, and hands it the log
 ## lines to show. A `PlainDisplay` prints one line per event. In a terminal, a
 ## `LiveDisplay` keeps a footer under the log instead: a spinner line per running
@@ -13,8 +13,8 @@
 """
     BuildDisplay
 
-Abstract base type for displaying and observing a [`tar_make`](@ref) build.
-Pass a custom `BuildDisplay` via `tar_make(...; progress = my_display)` and
+Abstract base type for displaying and observing a [`make_targets`](@ref) build.
+Pass a custom `BuildDisplay` via `make_targets(...; progress = my_display)` and
 implement any subset of:
 
 - `Archer.showing(f, d)` (default `f()`): wrap the build execution
@@ -30,7 +30,7 @@ abstract type BuildDisplay end
 """
     BuildEvent
 
-A typed build lifecycle event emitted during [`tar_make`](@ref) for each status
+A typed build lifecycle event emitted during [`make_targets`](@ref) for each status
 transition (`:run_started`, `:queued`, `:started`, `:built`, `:restored`,
 `:skipped`, `:errored`, `:blocked`, `:run_finished`) and forwarded to
 `Archer.on_event!(display, event)`.
@@ -175,7 +175,7 @@ mutable struct LiveDisplay <: BuildDisplay
     const running::Vector{RunningJob}
     const nested::Dict{String, Vector{AbstractString}} # lines under a running job
     const statuses::Dict{String, AbstractString} # text on a running job's line
-    const reporters::Dict{String, Vector{Any}} # what a running job reports (tar_reporter)
+    const reporters::Dict{String, Vector{Any}} # what a running job reports (progress_reporter)
     const expansions::Dict{String, Symbol} # the map expansion of a running job, if any
     const expansion_sizes::Dict{Symbol, Int} # the targets of an expansion in this build
     const expansion_done::Dict{Symbol, Int} # its targets done: built, up to date or failed
@@ -336,7 +336,7 @@ end
     set_status!(d, key, text)
 
 Show `text` on running job `key`'s line in the footer, as for one run reported
-with [`tar_reporter`](@ref), until the job finishes or `text` is `nothing`.
+with [`progress_reporter`](@ref), until the job finishes or `text` is `nothing`.
 Ignored for a job that is not running. Safe to call from any task.
 """
 function set_status!(d::LiveDisplay, key::AbstractString, text)
@@ -353,7 +353,7 @@ end
 """
     attach_reporter!(d, key, reporter)
 
-Show what `reporter` (a [`ProgressReporter`](@ref), see [`tar_reporter`](@ref))
+Show what `reporter` (a [`ProgressReporter`](@ref), see [`progress_reporter`](@ref))
 has recorded on running job `key`'s line in the footer, until the job finishes
 or `detach_reporter!` is called. Ignored for a job that is not running.
 """
@@ -414,7 +414,7 @@ erase_lines(io::IO, n::Int) = print(io, n > 0 ? "\r" * "\e[A\e[2K"^n : "")
 
 A spinner line per running job with its reason and time so far, each followed by
 the job's nested lines, then a counter. A job that reports one run (through
-[`tar_reporter`](@ref)) shows it on its own line, and several runs as nested
+[`progress_reporter`](@ref)) shows it on its own line, and several runs as nested
 lines. When two or more jobs of one map expansion run, they are shown under one
 heading with their count. Lines are cut to the terminal's width, so none wraps.
 When they do not all fit its height, only the first line of each job or heading
@@ -762,7 +762,7 @@ end
         end
         d.expansion_done[:chain] = 1
         reporter(k) = Archer.with(
-            () -> tar_reporter(100),
+            () -> progress_reporter(100),
             LIVE_DISPLAY => d,
             CURRENT_JOB => k,
         )
@@ -791,10 +791,10 @@ end
     @test startswith(lines[2], "    chain_2 ")
 end
 
-@testitem "tar_make groups the running targets of a map" setup = [SourceFixtures] begin
+@testitem "make_targets groups the running targets of a map" setup = [SourceFixtures] begin
     code = """
     p = @pipeline begin
-        @map(1:2) do k
+        @map_targets(1:2) do k
             @target chain = (sleep(0.5); k)
         end
     end
@@ -838,12 +838,12 @@ end
     @test String(take!(io)) == "after\n"
 end
 
-@testitem "tar_make shows a finished job once, with its reason" setup = [
+@testitem "make_targets shows a finished job once, with its reason" setup = [
     SourceFixtures,
 ] begin
     using Logging
     code = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> (@info "hello from a"; 1)),
         target(:b, a -> a + 1),
         target(:bad, () -> error("boom")),
@@ -910,9 +910,9 @@ end
 
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        p = tar_pipeline(target(:a, () -> 1), target(:b, a -> a + 1))
+        p = assemble_pipeline(target(:a, () -> 1), target(:b, a -> a + 1))
         d = RecordingDisplay()
-        tar_make(p; store, root = dir, progress = d)
+        make_targets(p; store, root = dir, progress = d)
         @test d.shown[]
         @test d.queued_total[] == 2
         @test d.started_keys == ["a", "b"]

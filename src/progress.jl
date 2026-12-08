@@ -1,9 +1,9 @@
 ## Progress events
 ##
 ## Each run appends machine-readable events to the store's `log/events.tsv`: run id,
-## time, key, status, seconds and worker. Only the process running `tar_make`
+## time, key, status, seconds and worker. Only the process running `make_targets`
 ## writes them, so no locking is needed, and other sessions can follow a build
-## by reading the file (`tar_progress`, `tar_poll`).
+## by reading the file (`target_progress`, `poll_targets`).
 
 const EVENT_STATUSES = (
     :run_started,
@@ -99,7 +99,7 @@ function read_events(s::Store)
 end
 
 """
-    tar_progress(; pipeline = nothing, store = nothing)
+    target_progress(; pipeline = nothing, store = nothing)
 
 The latest run's progress: a vector of `(; key, status, seconds)` with the most
 recent status of every target and branch it touched, in the order they first
@@ -125,7 +125,7 @@ function latest_run_rows(events::Vector{ProgressEvent})
     ]
 end
 
-function tar_progress(;
+function target_progress(;
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Store, AbstractString} = store_of(pipeline),
 )
@@ -138,14 +138,14 @@ run_finished(events::Vector{ProgressEvent}) = isempty(events) ||
 run_finished(s::Store) = run_finished(read_events(s))
 
 """
-    tar_poll(; interval = 2, pipeline = nothing, store = nothing, io = stdout, timeout = Inf)
+    poll_targets(; interval = 2, pipeline = nothing, store = nothing, io = stdout, timeout = Inf)
 
 Print a one-line summary of the latest run every `interval` seconds until it
 finishes (or `timeout` seconds pass), for following a build from another Julia
 session. The estimate of the time left adds up the last recorded build times of
 the targets still queued or running.
 """
-function tar_poll(;
+function poll_targets(;
     interval::Real = 2,
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Store, AbstractString} = store_of(pipeline),
@@ -163,7 +163,7 @@ function tar_poll(;
     end
 end
 
-progress_line(s::Store) = progress_line(s, tar_progress(; store = s))
+progress_line(s::Store) = progress_line(s, target_progress(; store = s))
 function progress_line(s::Store, rows)
     count(status) = Base.count(r -> r.status === status, rows)
     pending = [r.key for r in rows if r.status in (:queued, :started)]
@@ -187,13 +187,13 @@ function running_targets(s::Store)
     )
 end
 
-@testitem "a run's events record what happened, and tar_progress reads them" setup = [
+@testitem "a run's events record what happened, and target_progress reads them" setup = [
     SourceFixtures,
     JETChecks,
 ] begin
     using Archer: read_events
     code = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:bad, () -> error("boom")),
         target(:after, bad -> bad),
         target(:good, () -> 1),
@@ -210,7 +210,7 @@ end
             observe = ctx -> push!(finished_during, Archer.run_finished(ctx.store)),
         )
         @test !any(finished_during)
-        rows = tar_progress(; store = joinpath(dir, "_targets"))
+        rows = target_progress(; store = joinpath(dir, "_targets"))
         status = Dict(r.key => r.status for r in rows)
         @test status["bad"] === :errored && status["after"] === :blocked
         @test status["good"] === :built && status["fits"] === :built
@@ -219,10 +219,10 @@ end
         @test first(events).status === :run_started && last(events).status === :run_finished
         @test any(e -> e.key == "good" && e.status === :queued, events)
         io = IOBuffer()
-        tar_poll(; store = joinpath(dir, "_targets"), io)
+        poll_targets(; store = joinpath(dir, "_targets"), io)
         @test occursin("5 built", String(take!(io))) # good, grid, fits and its two branches
-        @test_call tar_progress(; store = joinpath(dir, "_targets"))
-        @test_call tar_poll(; store = joinpath(dir, "_targets"), io)
+        @test_call target_progress(; store = joinpath(dir, "_targets"))
+        @test_call poll_targets(; store = joinpath(dir, "_targets"), io)
         build_source(code, dir; keep_going = true)
         @test length(unique(
             e.run_id
@@ -231,7 +231,7 @@ end
             2
         @test Dict(
             r.key => r.status
-            for r in tar_progress(; store = joinpath(dir, "_targets"))
+            for r in target_progress(; store = joinpath(dir, "_targets"))
         )["good"] ===
             :skipped
         # a run in progress elsewhere: its running targets are coloured in the graph
@@ -242,7 +242,7 @@ end
         @test Archer.running_targets(s) == Set([:good])
         m, _ = load_source(code; dir)
         p = Base.invokelatest(getproperty, m, :p)
-        dot = string(tar_dot(p; store = s.root, root = dir))
+        dot = string(dot_graph(p; store = s.root, root = dir))
         @test occursin("#80b1d3", dot)
     end
 end

@@ -2,13 +2,13 @@ function plain_targets(ts)
     ds = declarations(ts)
     all(d -> d isa PlainDeclaration, ds) ||
         throw(ArgumentError(
-            "tar_map/tar_combine expects plain `target()` values (inside `@targets`, use `@map`)",
+            "map_targets/combine_targets expects plain `target()` values (inside `@targets`, use `@map_targets`)",
         ))
     return Target[(d::PlainDeclaration).target for d in ds]
 end
 
 """
-    tar_map(template, values; names = nothing)
+    map_targets(template, values; names = nothing)
 
 Static branching: call `template(value)` for each element of `values` and give
 every target it returns a suffix, so `:fit` becomes `:fit_ols`. A dependency (or
@@ -17,8 +17,8 @@ the same suffix; any other dependency is left alone. `template` returns a
 target or a collection of targets.
 
 Returns a `NamedTuple` mapping each template name to its generated targets
-(`m.fit == [fit_ols, fit_lasso]`); pass it to [`tar_pipeline`](@ref) and
-combine a group with [`tar_combine`](@ref).
+(`m.fit == [fit_ols, fit_lasso]`); pass it to [`assemble_pipeline`](@ref) and
+combine a group with [`combine_targets`](@ref).
 
 Suffixes come from `names` when given: a collection with one suffix per
 element, or a function of the element. Otherwise, for each element:
@@ -29,16 +29,16 @@ element, or a function of the element. Otherwise, for each element:
 - its position (1, 2, ...) otherwise.
 
 ```julia
-m = tar_map((ols = OLS(), lasso = Lasso(0.1))) do model
+m = map_targets((ols = OLS(), lasso = Lasso(0.1))) do model
     (
         target(:fit, raw -> fit(model, raw)),          # fit_ols, fit_lasso
         target(:summary, fit -> summarize(fit)),       # depends on fit_ols / fit_lasso
     )
 end
-tar_pipeline(target(:raw, load), m, tar_combine(:all, (xs...) -> reduce(vcat, xs), m.summary))
+assemble_pipeline(target(:raw, load), m, combine_targets(:all, (xs...) -> reduce(vcat, xs), m.summary))
 ```
 """
-function tar_map(template, values; names = nothing)
+function map_targets(template, values; names = nothing)
     elements = map_elements(values)
     suffixes = map_suffixes(values, elements, names)
     branches = map(
@@ -50,13 +50,13 @@ function tar_map(template, values; names = nothing)
 end
 
 """
-    tar_combine(name, f, targets...; kwargs...)
+    combine_targets(name, f, targets...; kwargs...)
 
 A target that depends on every target in `targets` (which may be nested
-collections, such as a group from [`tar_map`](@ref)) and passes their values to
+collections, such as a group from [`map_targets`](@ref)) and passes their values to
 `f` positionally, in order. Keyword arguments go to [`target`](@ref).
 """
-tar_combine(name::Symbol, f, ts...; kwargs...) = target(
+combine_targets(name::Symbol, f, ts...; kwargs...) = target(
     name,
     f;
     deps = [t.name for t in plain_targets(ts)],
@@ -70,12 +70,12 @@ function map_suffixes(values, elements, names)
     suffixes = string.(given_suffixes(values, elements, names))
     length(suffixes) == length(elements) ||
         throw(ArgumentError(
-            "tar_map: `names` has $(length(suffixes)) suffixes for $(length(elements)) values",
+            "map_targets: `names` has $(length(suffixes)) suffixes for $(length(elements)) values",
         ))
     dup = findfirst(s -> count(==(s), suffixes) > 1, suffixes)
     dup === nothing ||
         throw(ArgumentError(
-            "tar_map: suffix `$(suffixes[dup])` is used more than once; pass `names = ...`",
+            "map_targets: suffix `$(suffixes[dup])` is used more than once; pass `names = ...`",
         ))
     return suffixes
 end
@@ -115,7 +115,7 @@ function branch_name(name::Symbol, suffix::AbstractString)
     new = Symbol(name, :_, suffix)
     Base.isidentifier(new) ||
         throw(ArgumentError(
-            "tar_map: suffix `$suffix` gives `$new`, which is not a valid target name; pass `names = ...`",
+            "map_targets: suffix `$suffix` gives `$new`, which is not a valid target name; pass `names = ...`",
         ))
     return new
 end
@@ -139,9 +139,9 @@ end
     expansions(ts) = Dict(t.name => t.expansion for t in ts)
     p = @pipeline begin
         @target settings = 1
-        @map((a = 1, b = 2)) do bundle
+        @map_targets((a = 1, b = 2)) do bundle
             @target tuning = bundle + settings
-            @map(1:2) do k
+            @map_targets(1:2) do k
                 @target chain = tuning + k
             end
         end
@@ -151,9 +151,9 @@ end
     @test e[:tuning_a] == e[:tuning_b] == :tuning
     @test e[:chain_1_a] == e[:chain_2_a] == :chain_a
     @test e[:chain_1_b] == :chain_b
-    # tar_map, the same way
-    m = tar_map((a = 1, b = 2)) do v
-        (target(:tuning, () -> v), tar_map(k -> target(:chain, () -> v + k), 1:2))
+    # map_targets, the same way
+    m = map_targets((a = 1, b = 2)) do v
+        (target(:tuning, () -> v), map_targets(k -> target(:chain, () -> v + k), 1:2))
     end
     e = expansions(Iterators.flatten(values(m)))
     @test e[:tuning_a] == :tuning
@@ -161,11 +161,11 @@ end
     @test e[:chain_2_b] == :chain_b
 end
 
-@testitem "tar_map suffixes: keys, simple values, positions or given names" begin
+@testitem "map_targets suffixes: keys, simple values, positions or given names" begin
     using Archer
     names_for(values; kw...) = [
         t.name
-        for t in tar_map(v -> target(:x, () -> v), values; kw...).x
+        for t in map_targets(v -> target(:x, () -> v), values; kw...).x
     ]
     struct Spec
         alpha::Float64
@@ -180,46 +180,46 @@ end
     @test names_for([Spec(1), Spec(2)]; names = (:lo, :hi)) == [:x_lo, :x_hi]
 end
 
-@testitem "tar_map renames dependencies within a branch only" setup = [JETChecks] begin
+@testitem "map_targets renames dependencies within a branch only" setup = [JETChecks] begin
     using Archer
     template(k) = (
         target(:grid, () -> [1, 2]),
         target(:fit, (raw, grid) -> (k, raw, grid); pattern = :grid),
         target(:summary, fit -> fit),
     )
-    m = tar_map(template, (:a, :b))
-    @test_call tar_map(template, (:a, :b))
-    @test_call tar_map(template, (a = 1, b = 2); names = string)
+    m = map_targets(template, (:a, :b))
+    @test_call map_targets(template, (:a, :b))
+    @test_call map_targets(template, (a = 1, b = 2); names = string)
     @test keys(m) == (:grid, :fit, :summary)
     @test [t.name for t in m.fit] == [:fit_a, :fit_b]
     @test m.fit[2].deps == [:raw, :grid_b]
     @test m.fit[2].pattern == :grid_b
     @test m.summary[1].deps == [:fit_a]
-    all = tar_combine(:all, (xs...) -> xs, m.summary)
+    all = combine_targets(:all, (xs...) -> xs, m.summary)
     @test all.deps == [:summary_a, :summary_b]
-    @test_call tar_combine(:all, (xs...) -> xs, m.summary)
-    p = tar_pipeline(target(:raw, () -> 1), m, all)
+    @test_call combine_targets(:all, (xs...) -> xs, m.summary)
+    p = assemble_pipeline(target(:raw, () -> 1), m, all)
     @test p.order == [:raw, :grid_a, :grid_b, :fit_a, :fit_b, :summary_a, :summary_b, :all]
 end
 
-@testitem "tar_map errors name the problem and suggest `names`" begin
+@testitem "map_targets errors name the problem and suggest `names`" begin
     using Archer
-    make(values; kw...) = tar_map(v -> target(:x, () -> v), values; kw...)
+    make(values; kw...) = map_targets(v -> target(:x, () -> v), values; kw...)
     @test_throws "used more than once" make([1, 1])
     @test_throws "not a valid target name" make(["a b"])
     @test_throws "not a valid target name" make([-1])
     @test_throws "2 suffixes for 3 values" make(1:3; names = (:a, :b))
 end
 
-@testitem "tar_map: changing one value rebuilds only its branch" setup = [
+@testitem "map_targets: changing one value rebuilds only its branch" setup = [
     SourceFixtures,
 ] begin
     mktempdir() do dir
         code(lasso) = """
-        m = tar_map((ols = 1, lasso = $lasso)) do w
+        m = map_targets((ols = 1, lasso = $lasso)) do w
             (target(:fit, raw -> raw * w), target(:summary, fit -> fit + 1))
         end
-        p = tar_pipeline(target(:raw, () -> 10), m, tar_combine(:all, (xs...) -> sum(xs), m.summary))
+        p = assemble_pipeline(target(:raw, () -> 10), m, combine_targets(:all, (xs...) -> sum(xs), m.summary))
         """
         @test build_source(code(2), dir).built ==
             [:raw, :fit_ols, :fit_lasso, :summary_ols, :summary_lasso, :all]

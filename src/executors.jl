@@ -66,7 +66,7 @@ Base.showerror(io::IO, e::WorkerLost) = print(
     TaskExecutor(n)
 
 Run up to `n` slots' worth of jobs at once as tasks in this process (what
-`tar_make(; jobs = n)` uses).
+`make_targets(; jobs = n)` uses).
 """
 struct TaskExecutor <: Executor
     jobs::Int
@@ -339,7 +339,7 @@ end
             write(
                 script,
                 """
-                tar_pipeline(
+                assemble_pipeline(
                     target(:grid, () -> [1, 2, 3]),
                     target(:draws, grid -> grid + rand(); pattern = :grid),
                     target(:who, () -> Distributed.myid()),
@@ -350,7 +350,7 @@ end
             )
             # the script uses Distributed too
             write(script, "using Distributed\n" * read(script, String))
-            build(store; kwargs...) = tar_make(;
+            build(store; kwargs...) = make_targets(;
                 script,
                 store,
                 root = dir,
@@ -362,9 +362,9 @@ end
             build(local_store; jobs = 2)
             s = build(remote_store; executor = DistributedExecutor(pids; script))
             @test s.built == [:grid, :draws, :who, :total, :files]
-            @test tar_read(:who; store = remote_store) in pids
+            @test read_target(:who; store = remote_store) in pids
             for n in (:grid, :draws, :total, :files)
-                @test tar_read(n; store = remote_store) == tar_read(n; store = local_store)
+                @test read_target(n; store = remote_store) == read_target(n; store = local_store)
             end
             @test isempty(
                 build(remote_store; executor = DistributedExecutor(pids; script)).built,
@@ -376,7 +376,7 @@ end
                 """
                 using Distributed
                 boom_remote() = error("remote boom")
-                tar_pipeline(
+                assemble_pipeline(
                     target(:grid, () -> [1, 2, 3]),
                     target(:draws, grid -> grid + rand(); pattern = :grid),
                     target(:who, () -> Distributed.myid()),
@@ -393,7 +393,7 @@ end
             )
             @test s_err.errored == [:fail]
             @test isempty(s_err.built)
-            tb = tar_traceback(:fail; store = remote_store)
+            tb = target_traceback(:fail; store = remote_store)
             @test any(contains("boom_remote"), tb)
             # a worker running different code is rejected (`remotecall_eval` is
             # only exported from Julia 1.11)
@@ -402,7 +402,7 @@ end
                 Main,
                 pids[1:1],
                 :(
-                    Archer.WORKER_PIPELINES[$script] = tar_pipeline(target(
+                    Archer.WORKER_PIPELINES[$script] = assemble_pipeline(target(
                         :grid,
                         () -> [9],
                     ))
@@ -449,14 +449,14 @@ end
     mktempdir() do dir
         store = joinpath(dir, "_targets")
         exec = StringPlaceExecutor(["node-a", "node-b"])
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:a, () -> 10),
             target(:b, () -> 20),
             target(:c, (a, b) -> a + b),
         )
-        s = tar_make(p; store, root = dir, io = devnull, executor = exec)
+        s = make_targets(p; store, root = dir, io = devnull, executor = exec)
         @test s.built == [:a, :b, :c]
-        @test tar_read(:c; store) == 30
+        @test read_target(:c; store) == 30
         @test exec.started_info isa BuildInfo
         @test exec.started_info.store.root == store
         @test !isempty(exec.places_seen)

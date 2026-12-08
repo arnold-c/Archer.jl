@@ -40,7 +40,7 @@ dir_preference(name::AbstractString, default::AbstractString) = pref_path(name, 
 """
     on_error_preference()
 
-What a failure does in a [`tar_make`](@ref) without `keep_going`: the
+What a failure does in a [`make_targets`](@ref) without `keep_going`: the
 `on_error` preference of Archer (e.g. in `LocalPreferences.toml`), `:stop`
 (the default) or `:continue`.
 """
@@ -49,7 +49,7 @@ on_error_preference() = Symbol(pref_string_in("on_error", "stop", ON_ERROR))
 """
     jobs_preference()
 
-The `jobs` of a [`tar_make`](@ref) without one: the `jobs` preference of
+The `jobs` of a [`make_targets`](@ref) without one: the `jobs` preference of
 Archer (e.g. in `LocalPreferences.toml`), a positive integer or `"auto"`, else
 `1`.
 """
@@ -95,7 +95,7 @@ end
 """
     cache_keep_last_preference() -> Union{Nothing, Int}
 
-How many cached versions per target to keep automatically after `tar_make`:
+How many cached versions per target to keep automatically after `make_targets`:
 the `cache_keep_last` preference of Archer (a non-negative integer), or
 `nothing` (no automatic pruning).
 """
@@ -115,7 +115,7 @@ check_on_outdated(mode::Symbol) = mode in ON_OUTDATED ?
 """
     outdated_preference()
 
-The default `on_outdated` of [`tar_read`](@ref) and [`@tar_load`](@ref): the
+The default `on_outdated` of [`read_target`](@ref) and [`@load_targets`](@ref): the
 `on_outdated` preference of Archer (e.g. in `LocalPreferences.toml`), or `:warn`.
 """
 function outdated_preference()
@@ -134,7 +134,7 @@ check_on_cache(mode::Symbol) = mode in ON_CACHE ?
 """
     cache_read_preference()
 
-The default `on_cache` of [`tar_read`](@ref) and [`@tar_load`](@ref): the
+The default `on_cache` of [`read_target`](@ref) and [`@load_targets`](@ref): the
 `on_cache` preference of Archer (e.g. in `LocalPreferences.toml`), or `:ask`.
 """
 function cache_read_preference()
@@ -149,7 +149,7 @@ end
 """
 The `display_only` preference of Archer: names of more functions, and of macros
 (starting with `@`), that only show progress, so that a build leaves them out of
-hashes as it does `tar_reporter` and `@showprogress`.
+hashes as it does `progress_reporter` and `@showprogress`.
 """
 display_only_preference() =
     check_display_only(Preferences.load_preference(@__MODULE__, "display_only", String[]))

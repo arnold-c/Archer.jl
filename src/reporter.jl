@@ -1,6 +1,6 @@
 ## Reporting progress from a target
 ##
-## `tar_reporter(total)` returns a callback for code that reports how far it has
+## `progress_reporter(total)` returns a callback for code that reports how far it has
 ## got through one, such as a sampler's `progress` keyword. A call records the
 ## position (and acceptance count) of the run, or of the chain the event names,
 ## in atomic integers: no lock and no allocation, so it can be called on every
@@ -24,7 +24,7 @@ end
 ReportSlot(chain, started::UInt64) = ReportSlot(chain, started, 0, NO_COUNT, 0, nothing, 0)
 
 """
-The callback [`tar_reporter`](@ref) returns. It is called with an event, maps
+The callback [`progress_reporter`](@ref) returns. It is called with an event, maps
 it with `map`, and records it in the slot of the event's chain.
 """
 mutable struct TargetReporter{F} <: ProgressReporter
@@ -40,16 +40,16 @@ mutable struct TargetReporter{F} <: ProgressReporter
 end
 
 """
-    tar_reporter(total = nothing; label = nothing)
-    tar_reporter(f, total = nothing; label = nothing)
+    progress_reporter(total = nothing; label = nothing)
+    progress_reporter(f, total = nothing; label = nothing)
 
 A callback for code that reports its progress through one, such as an MCMC
 sampler's `progress` keyword, that shows that progress on the running target's
-line in `tar_make`'s live footer: a bar, the position out of `total`, the
+line in `make_targets`'s live footer: a bar, the position out of `total`, the
 percentage, the time left at the rate so far, and diagnostics:
 
 ```julia
-@target chain = run_chain(problem, priors, k; iterations, progress = tar_reporter(iterations))
+@target chain = run_chain(problem, priors, k; iterations, progress = progress_reporter(iterations))
 ```
 
 ```
@@ -69,7 +69,7 @@ To report events of another shape, pass `f`, which maps an event to one of
 these, or to `nothing` to skip it. Without `total`, the position and time so
 far are shown instead of a bar.
 
-A keyword argument whose value is a `tar_reporter` call (as `progress` above)
+A keyword argument whose value is a `progress_reporter` call (as `progress` above)
 is left out of the target's hash, like other code that only shows progress, so
 adding or removing it rebuilds nothing; only a target it makes depend on another
 target for the first time rebuilds.
@@ -83,7 +83,7 @@ a line is logged every tenth of a run with a `total` instead: in a build with
 reporting ever fails, the error is logged once and the callback does nothing
 from then on: it never throws into the code it is called from.
 """
-function tar_reporter(f, total::Union{Nothing, Integer} = nothing; label = nothing)
+function progress_reporter(f, total::Union{Nothing, Integer} = nothing; label = nothing)
     place = running_place()
     key = place === nothing ? CURRENT_JOB[] : last(place)
     r = TargetReporter(
@@ -100,7 +100,7 @@ function tar_reporter(f, total::Union{Nothing, Integer} = nothing; label = nothi
     place === nothing || attach_reporter!(first(place), last(place), r)
     return r
 end
-tar_reporter(total::Union{Nothing, Integer} = nothing; label = nothing) = tar_reporter(
+progress_reporter(total::Union{Nothing, Integer} = nothing; label = nothing) = progress_reporter(
     identity,
     total;
     label,
@@ -306,7 +306,7 @@ function slot_diagnostics(slot::ReportSlot, position::Int)
     return extra === nothing ? rate : merge(rate, extra)
 end
 
-@testitem "tar_reporter shows a run on its target's line, and chains under it" begin
+@testitem "progress_reporter shows a run on its target's line, and chains under it" begin
     using Archer: LiveDisplay, footer_lines, LIVE_DISPLAY, CURRENT_JOB
     d = LiveDisplay(IOContext(IOBuffer(), :displaysize => (20, 200)), 2; now = 0.0)
     foreach(
@@ -314,7 +314,7 @@ end
         ("chain_1", "tuning"),
     )
     one, pilot = Archer.with(LIVE_DISPLAY => d, CURRENT_JOB => "chain_1") do
-        tar_reporter(200), Archer.with(() -> tar_reporter(100), CURRENT_JOB => "tuning")
+        progress_reporter(200), Archer.with(() -> progress_reporter(100), CURRENT_JOB => "tuning")
     end
     for i in 1:50
         one((; iteration = i, accepted_count = i ÷ 4, chain = 1))
@@ -336,15 +336,15 @@ end
     # nothing shown once the job finishes, and a job that is not running is ignored
     delete!(d.reporters, "chain_1")
     @test !any(contains("50/200"), String.(footer_lines(d, 1.0)))
-    Archer.with(() -> tar_reporter(10), LIVE_DISPLAY => d, CURRENT_JOB => "other")
+    Archer.with(() -> progress_reporter(10), LIVE_DISPLAY => d, CURRENT_JOB => "other")
     @test !haskey(d.reporters, "other")
 end
 
-@testitem "tar_reporter records an event without allocating" begin
+@testitem "progress_reporter records an event without allocating" begin
     using Archer: LiveDisplay, LIVE_DISPLAY, CURRENT_JOB
     d = LiveDisplay(IOBuffer(), 1; now = 0.0)
     push!(d.running, (key = "chain_1", reason = :missing, started = 0.0))
-    r = Archer.with(() -> tar_reporter(10^6), LIVE_DISPLAY => d, CURRENT_JOB => "chain_1")
+    r = Archer.with(() -> progress_reporter(10^6), LIVE_DISPLAY => d, CURRENT_JOB => "chain_1")
     event(r, i) = r((; iteration = i, accepted_count = i ÷ 2, chain = 1))
     position(r, i) = r(i)
     allocations(f, r, i) = @allocated f(r, i)
@@ -354,13 +354,13 @@ end
     @test allocations(position, r, 2) == 0
 end
 
-@testitem "tar_reporter logs every tenth of a run without a live footer" begin
+@testitem "progress_reporter logs every tenth of a run without a live footer" begin
     using Archer: CURRENT_JOB
     using Test: TestLogger
     logger = TestLogger()
     Archer.ScopedValues.with_logger(logger) do
         Archer.with(CURRENT_JOB => "chain_1") do
-            r = tar_reporter(1000)
+            r = progress_reporter(1000)
             foreach(i -> r((; iteration = i, chain = 1)), 1:1000)
         end
     end
@@ -371,23 +371,23 @@ end
     @test occursin("1000/1000  100%", messages[10])
 end
 
-@testitem "tar_reporter logs among the build's lines when there is a build" begin
+@testitem "progress_reporter logs among the build's lines when there is a build" begin
     using Archer: CURRENT_JOB, BUILD_LOG
     lines = String[]
     report_all(r) = foreach(i -> r((; iteration = i)), 1:100)
     # with a build, its lines go where the build logs its own, never to @info
     @test_logs Archer.with(CURRENT_JOB => "chain_1", BUILD_LOG => (l -> push!(lines, l))) do
-        report_all(tar_reporter(100))
+        report_all(progress_reporter(100))
     end
     @test length(lines) == 10 && startswith(lines[1], "chain_1: ")
     # a build that cannot take the line does not stop the run
     failing(l) = error("the log is closed")
     @test_logs (:error, r"Reporting progress failed") Archer.with(BUILD_LOG => failing) do
-        report_all(tar_reporter(100))
+        report_all(progress_reporter(100))
     end
 end
 
-@testitem "tar_make with plain lines logs a target's progress with them" setup = [
+@testitem "make_targets with plain lines logs a target's progress with them" setup = [
     SourceFixtures,
 ] begin
     using Test: TestLogger
@@ -396,7 +396,7 @@ end
         foreach(i -> progress((; iteration = i, accepted_count = i ÷ 2)), 1:20)
         return 20
     end
-    p = tar_pipeline(target(:draws, () -> sample(tar_reporter(20))))
+    p = assemble_pipeline(target(:draws, () -> sample(progress_reporter(20))))
     """
     mktempdir() do dir
         io = IOBuffer()
@@ -416,23 +416,23 @@ end
     end
 end
 
-@testitem "tar_reporter never throws into the code that calls it" begin
-    bad_event = tar_reporter(10)
+@testitem "progress_reporter never throws into the code that calls it" begin
+    bad_event = progress_reporter(10)
     @test_logs (:error, r"Reporting progress failed") bad_event((; foo = 1))
     @test_logs bad_event((; iteration = 1)) # quiet from then on
-    bad_map = tar_reporter(e -> error("boom"), 10)
+    bad_map = progress_reporter(e -> error("boom"), 10)
     @test_logs (:error, r"Reporting progress failed") bad_map(1)
     # a map can skip events, or reshape them
-    skipping = tar_reporter(e -> nothing, 10)
+    skipping = progress_reporter(e -> nothing, 10)
     @test_logs skipping(1)
     @test isempty(@atomic skipping.slots)
-    reshaped = tar_reporter(e -> (; position = e.step), 10)
+    reshaped = progress_reporter(e -> (; position = e.step), 10)
     reshaped((; step = 3))
     slot = only(@atomic reshaped.slots)
     @test (@atomic slot.position) == 3
 end
 
-@testitem "tar_make shows what a target reports on its line" setup = [SourceFixtures] begin
+@testitem "make_targets shows what a target reports on its line" setup = [SourceFixtures] begin
     code = """
     function sample(progress)
         for i in 1:20
@@ -441,7 +441,7 @@ end
         end
         return 20
     end
-    p = tar_pipeline(target(:draws, () -> sample(tar_reporter(20))))
+    p = assemble_pipeline(target(:draws, () -> sample(progress_reporter(20))))
     """
     mktempdir() do dir
         io = IOContext(IOBuffer(), :displaysize => (24, 120))
