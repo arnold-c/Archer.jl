@@ -206,8 +206,9 @@ end
 ## (`progress = tar_reporter(n)`, `backend = TermBackend()`), and a progress
 ## macro, hashed as the code it wraps (`@showprogress for ...` as the loop).
 ## Plain values such as `progress = false` still count: only the function they
-## are passed to knows whether they change its result. (Code hashed from lowered
-## code, without a source, still includes all of it.)
+## are passed to knows whether they change its result. The `display_only`
+## preference names more functions and macros to treat this way. (Code hashed
+## from lowered code, without a source, still includes all of it.)
 
 "Functions whose calls only make a progress display: Archer's, and MCMCProgress.jl's backends."
 const DISPLAY_CALLS = (
@@ -228,23 +229,65 @@ const PROGRESS_MACROS = (
 "Macros that only report progress, as a statement of their own (ProgressLogging.jl)."
 const REPORT_MACROS = (Symbol("@logprogress"),)
 
+"The names of the functions and macros that only show progress."
+struct DisplayNames
+    calls::Set{Symbol}           # whose calls, passed as keyword arguments, make a display
+    progress_macros::Set{Symbol} # hashed as the code they wrap
+end
+
+"""
+    display_names(extra = display_only_preference())
+
+The built-in names of code that only shows progress, with the `extra` names of
+functions and macros (starting with `@`), qualified or not.
+"""
+function display_names(extra = display_only_preference())
+    names = Symbol.(last.(split.(extra, '.')))
+    is_macro(n) = startswith(string(n), "@")
+    return DisplayNames(
+        union(Set(DISPLAY_CALLS), filter(!is_macro, names)),
+        union(Set(PROGRESS_MACROS), filter(is_macro, names)),
+    )
+end
+
+"""
+The `display_only` preference of Archer: names of more functions, and of macros
+(starting with `@`), that only show progress, so that a build leaves them out of
+hashes as it does `tar_reporter` and `@showprogress`.
+"""
+display_only_preference() =
+    check_display_only(Preferences.load_preference(@__MODULE__, "display_only", String[]))
+
+function check_display_only(names)
+    names isa AbstractVector &&
+        all(n -> n isa AbstractString && !isempty(n), names) &&
+        return String.(names)
+    throw(ArgumentError(
+        "the `display_only` preference of Archer must be a list of function or macro " *
+            "names, such as [\"lab_progress\", \"@lab_showprogress\"], got `$(repr(names))`",
+    ))
+end
+
 "`x` without the code in it that only shows progress."
-without_display(x) = x
-without_display(xs::AbstractVector) = map(without_display, xs)
-function without_display(x::Expr)
+without_display(x, names::DisplayNames = display_names()) = x
+without_display(xs::AbstractVector, names::DisplayNames = display_names()) = map(
+    x -> without_display(x, names),
+    xs,
+)
+function without_display(x::Expr, names::DisplayNames = display_names())
     x.head === :macrocall &&
-        macro_name(x) in PROGRESS_MACROS &&
-        return without_display(wrapped_code(x))
+        macro_name(x) in names.progress_macros &&
+        return without_display(wrapped_code(x), names)
     x.head === :macrocall && macro_name(x) in REPORT_MACROS && return nothing
     args = Any[]
     for a in x.args
-        display_keyword(a) && continue
+        display_keyword(a, names) && continue
         x.head === :block &&
             a isa Expr &&
             a.head === :macrocall &&
             macro_name(a) in REPORT_MACROS &&
             continue
-        stripped = without_display(a)
+        stripped = without_display(a, names)
         # `f(a; progress = tar_reporter(n))` becomes `f(a)`, not `f(a;)`
         emptied = stripped isa Expr &&
             stripped.head === :parameters &&
@@ -282,26 +325,30 @@ function wrapped_code(x::Expr)
     return code
 end
 
-display_keyword(a) = a isa Expr &&
+display_keyword(a, names::DisplayNames) = a isa Expr &&
     a.head === :kw &&
     length(a.args) == 2 &&
-    display_value(a.args[2])
+    display_value(a.args[2], names)
 
 "Whether `x` only makes a progress display: a call to one, or a tuple of them."
-display_value(x) = false
-function display_value(x::Expr)
-    x.head === :do && return display_value(x.args[1]) # tar_reporter(n) do e ... end
-    x.head === :call && return display_name(x.args[1])
-    x.head === :tuple && return !isempty(x.args) && all(display_value, x.args)
+display_value(x, ::DisplayNames) = false
+function display_value(x::Expr, names::DisplayNames)
+    x.head === :do && return display_value(x.args[1], names) # tar_reporter(n) do e ... end
+    x.head === :call && return called_name(x.args[1]) in names.calls
+    x.head === :tuple &&
+        return !isempty(x.args) && all(a -> display_value(a, names), x.args)
     return false
 end
 
-display_name(f::Symbol) = f in DISPLAY_CALLS
-display_name(f::GlobalRef) = f.name in DISPLAY_CALLS
-display_name(f::Expr) = f.head === :. &&
-    last(f.args) isa QuoteNode &&
-    last(f.args).value in DISPLAY_CALLS
-display_name(f) = false
+"The name of the function a call calls, qualified or not, if it can tell."
+called_name(f::Symbol) = f
+called_name(f::GlobalRef) = f.name
+function called_name(f::Expr)::Union{Nothing, Symbol}
+    f.head === :. && last(f.args) isa QuoteNode || return nothing
+    value = last(f.args).value
+    return value isa Symbol ? value : nothing
+end
+called_name(f) = nothing
 
 ## Values and files
 
@@ -524,6 +571,26 @@ end
     @test same("@showprogress map(g, xs)", "map(g, xs)")
     @test !same("@showprogress map(g, xs)", "map(h, xs)") # what it wraps still counts
     @test !same("@time map(g, xs)", "map(g, xs)")         # other macros still count
+end
+
+@testitem "the display_only preference names more code that only shows progress" begin
+    using Archer: canonical_hash, without_display, display_names, check_display_only
+    lab = display_names(["lab_progress", "MyLab.@lab_showprogress"])
+    same(a, b, names = lab) =
+        canonical_hash(without_display(Meta.parse(a), names)) ==
+        canonical_hash(without_display(Meta.parse(b), names))
+    @test same("fit(d; meter = lab_progress(n))", "fit(d)")
+    @test same("fit(d; meter = MyLab.lab_progress(n))", "fit(d)")
+    @test same("@lab_showprogress for x in xs\n g(x)\nend", "for x in xs\n g(x)\nend")
+    @test same("MyLab.@lab_showprogress map(g, xs)", "map(g, xs)")
+    @test same("fit(d; progress = tar_reporter(n))", "fit(d)") # built-ins still apply
+    # without the preference, they count
+    none = display_names(String[])
+    @test !same("fit(d; meter = lab_progress(n))", "fit(d)", none)
+    @test !same("@lab_showprogress map(g, xs)", "map(g, xs)", none)
+    @test check_display_only(["a", "@b"]) == ["a", "@b"]
+    @test_throws "must be a list of function or macro names" check_display_only("a")
+    @test_throws "must be a list of function or macro names" check_display_only([""])
 end
 
 @testitem "adding a reporter to a target rebuilds nothing" setup = [SourceFixtures] begin

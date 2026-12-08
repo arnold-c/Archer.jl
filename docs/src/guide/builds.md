@@ -232,6 +232,33 @@ happens only when its source file cannot be found.
     outside target code instead, where Archer does not hash them (for Turing,
     `Turing.setprogress!(false)` in the pipeline script), or accept one rebuild.
 
+### Naming your own progress code
+
+Archer only recognises the functions and macros above. For others, such as a helper in your
+own package that builds a progress meter, or another package's progress macro, name them in
+the `display_only` preference of Archer, in `LocalPreferences.toml`:
+
+```toml
+[Archer]
+display_only = ["lab_progress", "Progress", "@lab_showprogress"]
+```
+
+A call to a named function passed as a keyword argument is then left out of hashes like
+`tar_reporter` (`meter = lab_progress(n)`, `meter = ProgressMeter.Progress(n)`), and a named
+macro (starting with `@`) is hashed as the code it wraps, like `@showprogress`. Names match
+qualified calls too (`MyLab.lab_progress`), and every function or macro with that name, in
+any module.
+
+!!! warning "Only name code that never changes a result"
+    Archer takes your word for it: once a name is listed, its calls are not hashed at all.
+    If a listed function or macro ever does more than show progress (it changes a
+    computation, a seed or a file), editing its arguments, or adding or removing it, does
+    not rebuild the targets that use it, and they keep their old results without warning.
+    A name also covers every function or macro called that in any module, including ones
+    you did not mean. Prefer specific names (`lab_progress` over `progress`), and when in
+    doubt, leave it out and accept a rebuild. Adding or removing a name changes the hashes
+    of the targets whose code uses it, so they rebuild once.
+
 ## Following a build from another session
 
 ```julia
