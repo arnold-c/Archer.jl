@@ -15,6 +15,9 @@ is an error that gives the line of each declaration.
     target declarations. Values are stored with JLD2, which records types by module path,
     so types defined inside `_targets.jl` cannot be loaded later.
 
+Every pipeline in the [Examples](../examples/index.md) is written in both forms, macros and
+functions, side by side.
+
 ## The macro form
 
 `@pipeline` takes a block of `@target name = expression` lines:
@@ -108,6 +111,8 @@ tar_pipeline(loading, modelling)
 ```
 
 Variables assigned in a block (`directory = "output"`) are visible only in that block.
+The [static branching example](../examples/mapping.md) splices in a fragment declared apart
+from its pipeline.
 
 ## Static branching
 
@@ -162,6 +167,9 @@ A template name also works in every `names` keyword: `tar_make(names = [:fit])`,
 `tar_invalidate(names = :fit)` and `tar_delete(names = :fit)` act on all of its targets,
 while a generated name such as `:fit_ols` acts on that one alone.
 
+See the [static branching example](../examples/mapping.md), and [MCMC chains with
+progress](../examples/mcmc_chains.md), which declares one target per chain with `@map`.
+
 ## Replication
 
 [`@rep`](@ref) (or [`tar_rep`](@ref)) evaluates an expression many times, in batches, each
@@ -177,4 +185,5 @@ end
 This declares `null_batch` (the batch numbers), `null_batches` (one branch per batch) and
 `null`, the vector of all 1,000 replications in order, which is what consumers should use.
 Results do not depend on how the work is batched. Inside a `@map`, `@rep` replicates per
-value, as [`tar_map_rep`](@ref) does.
+value, as [`tar_map_rep`](@ref) does. See the [replication
+example](../examples/replication.md).

@@ -98,7 +98,8 @@ tar_make(executor = DistributedExecutor(workers()))   # on worker processes
 threads (`julia -t 8`). A target's `slots` option says how much of the build's capacity it
 occupies, and `deployment = :main` keeps a target in your session's task. [Parallel and
 distributed builds](parallel.md) explains how jobs, tasks, threads, slots and workers relate,
-and what targets must avoid when they run concurrently.
+and what targets must avoid when they run concurrently. The [parallel builds
+example](../examples/parallel.md) shows the difference `jobs` makes.
 
 ## Errors and retries
 
@@ -144,6 +145,9 @@ tar_workspace(:model)       # the arguments it failed with, as a NamedTuple
 tar_rerun(:model)           # call its current function on those arguments, in this session
 ```
 
+The [errors example](../examples/errors.md) fails in each mode, retries, and debugs a
+failure.
+
 ## Random seeds
 
 Every target runs with its own seed, derived from the pipeline seed and the target's name,
@@ -152,7 +156,8 @@ seed with `@pipeline seed = 2026 begin ... end` or `tar_pipeline(...; seed = 202
 changing it rebuilds every seeded target. A target's `seed` option pins its seed to an
 integer, or `nothing` leaves the session's random number generator alone.
 [`tar_seed`](@ref) returns the running target's seed, for creating your own random stream
-(e.g. `StableRNG(tar_seed())`).
+(e.g. `StableRNG(tar_seed())`). The [replication example](../examples/replication.md) and
+[MCMC chains with progress](../examples/mcmc_chains.md) rely on these seeds.
 
 ## Progress of a target
 
@@ -178,6 +183,9 @@ iteration. Without a live footer (with `progress = :lines`, or outside a termina
 a line every tenth of the run instead, among the build's own lines: to its `io` and to
 `log/progress.log`. On worker processes, such as Slurm jobs, or outside a build, it logs
 them with `@info`.
+
+[MCMC chains with progress](../examples/mcmc_chains.md) runs four chains of a sampler that
+reports through `tar_reporter`, as the targets of a map.
 
 ## Progress of MCMC samplers
 
@@ -216,6 +224,8 @@ mcmc_reporter_footer = true    # false: always use `mcmc_reporter`
 ```
 
 `"term"` needs `using Term`, and `"logging"` needs `using ProgressLogging, TerminalLoggers`.
+[MCMC samplers with MCMCProgress.jl](../examples/mcmc_samplers.md) runs two such samplers
+alongside targets that log and print, with each of these backends.
 
 ## Showing progress rebuilds nothing
 

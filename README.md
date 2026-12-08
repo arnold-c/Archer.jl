@@ -453,4 +453,4 @@ scheduler's tests on that many threads, as CI does. The design is described in
 [`plan.md`](plan.md) and, for several pipelines, [`multiple-pipelines.md`](multiple-pipelines.md);
 the user guide lives in `docs/` (`just docs` serves it with live reload; see
 [Writing the docs](docs/src/developers/docs.md)), and runnable demos in
-[`examples/`](examples/README.md).
+[`examples/`](examples/README.md), which the docs' Examples section walks through.

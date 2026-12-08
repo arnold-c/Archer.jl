@@ -16,7 +16,8 @@ A target is rebuilt when, in order:
 `tar_outdated()` reports the first reason that applies to each target.
 
 A rebuilt target whose output is identical stops the change there: its consumers see an
-unchanged value and are not rebuilt (*early cutoff*).
+unchanged value and are not rebuilt (*early cutoff*). The [basics
+example](../examples/basics.md) lists changes to try, and what each rebuilds.
 
 ## How code is tracked
 
@@ -58,7 +59,8 @@ A target's `cue` changes which of these rules apply:
 | [`cue_force`](@ref)`(condition)` | also whenever `condition` is true when the pipeline is loaded |
 
 For example, `cue = Cue(code = false)` keeps an expensive simulation from rebuilding after
-a refactor of the code it calls. Missing or failed targets are always rebuilt.
+a refactor of the code it calls. Missing or failed targets are always rebuilt. The [storage
+example](../examples/storage.md) uses several cues.
 
 ## Forgetting results
 

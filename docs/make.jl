@@ -1,9 +1,43 @@
 using Archer
 using Documenter
 using DocumenterVitepress
+using Markdown
 
 # under docs/serve.jl, apply source edits (e.g. to docstrings) before each rebuild
 isdefined(Main, :Revise) && Main.Revise.revise()
+
+## The Examples pages show the files of examples/ as they are, from `@eval` blocks
+
+const EXAMPLES_DIR = joinpath(dirname(@__DIR__), "examples")
+
+"The file at `path` under `examples/`, as a code block with the info string `info`."
+example_code(path, info = "julia") = Markdown.Code(
+    info,
+    rstrip(read(joinpath(EXAMPLES_DIR, path), String)),
+)
+
+"""
+    example_source(path; title = nothing, language = "julia")
+
+The file at `path` under `examples/`, as a code block, titled `title` if given.
+"""
+function example_source(path; title = nothing, language = "julia")
+    info = title === nothing ? language : "$language [$title]"
+    return Markdown.MD([example_code(path, info)])
+end
+
+"""
+    example_forms(feature)
+
+The macro and function forms of the example pipeline `feature`, as a VitePress code
+group with a tab for each.
+"""
+example_forms(feature) = Markdown.MD([
+    Markdown.Paragraph(["::: code-group"]),
+    example_code("pipelines/$(feature)_macros/_targets.jl", "julia [Macros]"),
+    example_code("pipelines/$(feature)_functions/_targets.jl", "julia [Functions]"),
+    Markdown.Paragraph([":::"]),
+])
 
 makedocs(;
     modules = [Archer],
@@ -20,7 +54,7 @@ makedocs(;
     checkdocs = :exports,
     pages = [
         "Home" => "index.md",
-        "Example Workflow" => "tutorial.md",
+        "Quick start" => "tutorial.md",
         "Guide" => [
             "Declaring pipelines" => "guide/pipelines.md",
             "Several pipelines" => "guide/multiple_pipelines.md",
@@ -33,6 +67,19 @@ makedocs(;
             "Restoring earlier results" => "guide/cache.md",
             "Inspecting a pipeline" => "guide/inspecting.md",
             "Large pipelines" => "guide/large_pipelines.md",
+        ],
+        "Examples" => [
+            "Overview" => "examples/index.md",
+            "Basics" => "examples/basics.md",
+            "Dynamic branching" => "examples/branching.md",
+            "Static branching and fragments" => "examples/mapping.md",
+            "Replication and seeds" => "examples/replication.md",
+            "Errors" => "examples/errors.md",
+            "Parallel builds" => "examples/parallel.md",
+            "MCMC chains with progress" => "examples/mcmc_chains.md",
+            "MCMC samplers with MCMCProgress.jl" => "examples/mcmc_samplers.md",
+            "Storage and cues" => "examples/storage.md",
+            "Several pipelines" => "examples/imports.md",
         ],
         "API reference" => "api.md",
         "Developers" => ["Writing the docs" => "developers/docs.md"],

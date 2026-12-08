@@ -67,7 +67,7 @@ tar_pipeline(
 
 ## Where next
 
-- [Tutorial](tutorial.md): a whole workflow, step by step: a project, a first build, the
+- [Quick start](tutorial.md): the core features, step by step: a project, a first build, the
   graph, a code change, and debugging a failed target.
 - [Declaring pipelines](guide/pipelines.md): the macro and function forms, fragments, static
   branching and replication.
@@ -83,4 +83,6 @@ tar_pipeline(
 - [What triggers a rebuild](guide/rebuilds.md): how changes are detected, and cues.
 - [Inspecting a pipeline](guide/inspecting.md): reading results and viewing the graph.
 - [Large pipelines](guide/large_pipelines.md): keeping loads and reads fast.
+- [Examples](examples/index.md): a runnable pipeline for each feature, in both forms,
+  including [MCMC chains with progress](examples/mcmc_chains.md).
 - [API reference](api.md).

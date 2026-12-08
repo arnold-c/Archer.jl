@@ -1,8 +1,8 @@
-# An example workflow
+# Quick start
 
-This page walks through a small analysis from start to finish: a project with its own
-functions, a pipeline, a first build, a look at the graph, a code change, new data that
-breaks the build, and the tools for finding out why. Every output on this page was
+This page covers Archer's core features by walking through a small analysis from start to
+finish: a project with its own functions, a pipeline, a first build, a look at the graph, a
+code change, new data that breaks the build, and the tools for finding out why. Every output on this page was
 produced by running the code shown, in order, when the documentation was built.
 
 ```@setup tutorial
@@ -450,3 +450,4 @@ Base.set_active_project(DOCS_PROJECT)
 - [Running builds](guide/builds.md): building some targets, error modes, retries and seeds.
 - [What triggers a rebuild](guide/rebuilds.md): exactly what counts as a change.
 - [Inspecting a pipeline](guide/inspecting.md): the rest of the helpers.
+- [Examples](examples/index.md): a runnable pipeline for each feature.

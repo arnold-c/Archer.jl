@@ -11,7 +11,7 @@ let it do more at once:
 Both work with any pipeline: switching between them does not change any target, any
 result or what counts as outdated. Every target runs with its own
 [seed](builds.md#Random-seeds), so results also do not depend on how many targets ran at
-once or where.
+once or where. The [parallel builds example](../examples/parallel.md) tries both.
 
 ## Jobs, tasks, threads, slots and workers
 

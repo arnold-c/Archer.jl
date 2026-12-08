@@ -22,7 +22,8 @@ options:
 
 Reading an Arrow or Parquet target returns the package's table type; use
 `DataFrame(tar_read(:x))` for a data frame. A package can add a format by defining the
-methods listed under [`StorageFormat`](@ref).
+methods listed under [`StorageFormat`](@ref). The [storage example](../examples/storage.md)
+stores a value with `:jls` and writes a file.
 
 A rebuilt value is compared by the hash of its stored file. A type whose stored bytes are not
 deterministic can define `Archer.value_hash(x)`, returning a string to hash instead.
@@ -44,6 +45,8 @@ value is the path, which consumers receive, and its contents decide what rebuild
 - Paths are relative to the project root, which is the working directory during a build.
 - Files are re-checked on every run, cheaply: a file whose size and modification time are
   unchanged is not hashed again.
+
+The [basics example](../examples/basics.md) reads an input file and writes an output file.
 
 ## URLs
 

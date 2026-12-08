@@ -44,7 +44,8 @@ end
 
 Use static branching when the list is a fixed setting of your analysis and you want each
 result as a named target. Use dynamic branching when the list is itself a result, or is
-long.
+long. The examples show each: [dynamic branching](../examples/branching.md) and [static
+branching](../examples/mapping.md).
 
 ## Dynamic branching
 

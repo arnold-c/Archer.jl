@@ -2,7 +2,8 @@
 
 A project usually has one pipeline: `_targets.jl` at its root. When analyses are mostly
 separate, each can be its own pipeline, with its own script and its own store, so they are
-built, inspected and cleaned up independently.
+built, inspected and cleaned up independently. The [examples project](../examples/index.md)
+is laid out this way, with a pipeline per example.
 
 ## Layout
 
@@ -175,6 +176,9 @@ end
 - `tar_outdated()` reports an import whose source changed as `:import_changed`, and one
   whose source is missing or failed as `:import_missing`. Graphs show it as
   `clean ← prep`.
+
+The [several pipelines example](../examples/imports.md) imports a target, and reads two
+pipelines from a script with `tar_use_locally!`.
 
 ## Documents
 

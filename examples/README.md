@@ -4,7 +4,8 @@ A small project with one pipeline per feature of Archer, each written twice:
 once with functions (`target`, `tar_map`, ...) and once with macros
 (`@target`, `@map`, ...). The two forms of a pipeline declare the same targets
 and store the same values, so you can read them side by side and pick the
-style you prefer.
+style you prefer. The Examples section of the documentation
+([`docs/src/examples/`](../docs/src/examples/index.md)) walks through each one.
 
 ```
 examples/

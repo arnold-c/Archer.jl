@@ -24,5 +24,13 @@ using LiveServer
 
 cd(dirname(@__DIR__)) do
     # DocumenterVitepress writes a local build to docs/build/1
-    servedocs(; buildfoldername = "build/1", include_dirs = ["src"], port = PORT)
+    # src for docstrings; the examples, whose files the Examples pages show
+    include_dirs = [
+        "src",
+        "examples/src",
+        "examples/pipelines",
+        "examples/scripts",
+        "examples/.test-progress-bar",
+    ]
+    servedocs(; buildfoldername = "build/1", include_dirs, port = PORT)
 end
