@@ -102,6 +102,7 @@ mutable struct LiveDisplay <: BuildDisplay
     const reporters::Dict{String, Vector{Any}} # what a running job reports (tar_reporter)
     const expansions::Dict{String, Symbol} # the map expansion of a running job, if any
     const expansion_done::Dict{Symbol, Int} # jobs of an expansion finished so far
+    const expansion_started::Dict{Symbol, Float64} # when its first job started
     queued::Int
     done::Int
     drawn::Int # footer lines on screen
@@ -118,6 +119,7 @@ LiveDisplay(io::IO, total::Int; now::Float64 = time()) = LiveDisplay(
     Dict{String, Vector{Any}}(),
     Dict{String, Symbol}(),
     Dict{Symbol, Int}(),
+    Dict{Symbol, Float64}(),
     0,
     0,
     0,
@@ -133,7 +135,10 @@ function started!(d::LiveDisplay, job::Job)
         d.queued = max(d.queued - 1, 0)
         push!(d.running, (key = job.key, reason = job.reason, started = time()))
         expansion = job.target.expansion
-        expansion === nothing || (d.expansions[job.key] = expansion)
+        if expansion !== nothing
+            d.expansions[job.key] = expansion
+            get!(d.expansion_started, expansion, last(d.running).started)
+        end
         redraw!(d)
     end
 end
@@ -336,8 +341,11 @@ function footer_blocks(d::LiveDisplay, spinner::Char, now::Float64)
         elseif !(e in headed)
             push!(headed, e)
             done = get(d.expansion_done, e, 0)
+            # since the expansion's first job started in this build
+            started = get(d.expansion_started, e, minimum(m.started for m in members))
             head = "$spinner $e · $(length(members)) running" *
-                (done > 0 ? " · $done done" : "")
+                (done > 0 ? " · $done done" : "") *
+                " · $(format_seconds(now - started))"
             under = [l for m in members for l in job_block(d, m, "$(m.key) $(elapsed(m))")]
             push!(
                 blocks,
@@ -541,18 +549,19 @@ end
             d.expansions[k] = e
         end
         d.expansion_done[:chain_a] = 1
+        d.expansion_started[:chain_a] = -10.0 # an earlier job of the map started first
         set_nested!(d, "chain_2_a", ["model A"])
         return d
     end
     lines = footer_lines(display(20), 2.0)
-    @test endswith(lines[1], " chain_a · 2 running · 1 done")
+    @test endswith(lines[1], " chain_a · 2 running · 1 done · 12.0s") # the map's time
     @test lines[2:4] == ["    chain_1_a 2.0s", "    chain_2_a 2.0s", "        model A"]
     @test endswith(lines[5], " tuning_b (missing) 2.0s") # alone in its expansion
     @test startswith(lines[6], "0/6 targets done · 3 running")
     # without room for everything, a heading stands for its jobs
     lines = footer_lines(display(4), 2.0)
     @test length(lines) == 3
-    @test endswith(lines[1], " chain_a · 2 running · 1 done")
+    @test endswith(lines[1], " chain_a · 2 running · 1 done · 12.0s")
     @test endswith(lines[2], " tuning_b (missing) 2.0s")
 end
 
@@ -569,7 +578,7 @@ end
         build_source(code, dir; io, progress = :live, jobs = 2)
         out = String(take!(io))
         @test occursin(
-            r" chain · 2 running\n\e\[2K    chain_1 [0-9.]+s\n\e\[2K    chain_2 ",
+            r" chain · 2 running · [0-9.]+s\n\e\[2K    chain_1 [0-9.]+s\n\e\[2K    chain_2 ",
             out,
         )
     end

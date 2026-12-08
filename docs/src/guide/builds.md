@@ -24,8 +24,8 @@ historical cache (see [Restoring earlier results](cache.md)), skipped, errored o
 In a terminal, the targets still running stay pinned below the log with a spinner;
 `progress = :lines` prints a `▶ target (reason)` line at each start instead. Running
 targets made by one `@map` (or [`tar_map`](@ref)) are grouped under a heading such as
-`chain · 3 running · 1 done`; with nested maps, per branch of the outer map
-(`chain_bundle_a`).
+`chain · 3 running · 1 done · 1m 12s`, the time since the map's first target started in
+this build; with nested maps, per branch of the outer map (`chain_bundle_a`).
 
 !!! warning "Targets made in a loop or comprehension are not grouped"
     Only targets made by `@map` or [`tar_map`](@ref) record which expansion they belong to.
