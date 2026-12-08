@@ -6,7 +6,8 @@
 ## in atomic integers: no lock and no allocation, so it can be called on every
 ## iteration. The live footer reads them on its own clock and shows them on the
 ## target's line. Without a live footer, a line is logged every tenth of the
-## run instead.
+## run instead: as the build logs its own lines when there is one (`BUILD_LOG`),
+## else with `@info`.
 
 const NO_COUNT = -1
 
@@ -31,8 +32,9 @@ mutable struct TargetReporter{F}
     const map::F
     const label::Union{Nothing, String}
     const key::Union{Nothing, String} # the job it reports for, if any
-    const footer::Bool                # whether a live footer shows it (else it logs)
-    const lock::ReentrantLock         # held while a slot is added
+    const footer::Bool # whether a live footer shows it (else it logs)
+    const log::Union{Nothing, Function} # how the build logs a line, or `nothing`
+    const lock::ReentrantLock # held while a slot is added
     @atomic slots::Vector{ReportSlot} # replaced, never changed, when a chain first reports
     @atomic failed::Bool
 end
@@ -73,9 +75,11 @@ adding or removing it rebuilds nothing; only a target it makes depend on another
 target for the first time rebuilds.
 
 Recording an event takes no lock and allocates nothing unless it has extra
-fields, so the callback can be called on every iteration. Without a live footer
-(with `progress = :lines`, outside a terminal, on another process, or outside a
-build), a line is logged every tenth of a run with a `total` instead. If
+fields, so the callback can be called on every iteration. Without a live footer,
+a line is logged every tenth of a run with a `total` instead: in a build with
+`progress = :lines` or outside a terminal, among the build's own lines (to its
+`io` and its `log/progress.log`); on another process or outside a build, with
+`@info`. If
 reporting ever fails, the error is logged once and the callback does nothing
 from then on: it never throws into the code it is called from.
 """
@@ -88,6 +92,7 @@ function tar_reporter(f, total::Union{Nothing, Integer} = nothing; label = nothi
         label === nothing ? nothing : string(label),
         key,
         place !== nothing,
+        BUILD_LOG[],
         ReentrantLock(),
         ReportSlot[],
         false,
@@ -181,7 +186,10 @@ function slot_for(r::TargetReporter, chain::Union{Nothing, Int})
     end
 end
 
-"Log a line when a run with a `total` reaches another tenth of it."
+"""
+Log a line when a run with a `total` reaches another tenth of it: among the
+build's own lines if there is a build, else with `@info`.
+"""
 function log_progress!(r::TargetReporter, slot::ReportSlot, position::Int)
     r.total === nothing && return nothing
     tenths = r.total == 0 ? 10 : clamp(10 * position ÷ r.total, 0, 10)
@@ -189,7 +197,13 @@ function log_progress!(r::TargetReporter, slot::ReportSlot, position::Int)
     tenths > logged || return nothing
     (@atomicreplace slot.logged logged => tenths).success || return nothing
     who = join(filter(!isnothing, (r.key, r.label, chain_label(slot))), " ")
-    @info "$(isempty(who) ? "progress" : who): " * String(slot_text(r, slot, time_ns()))
+    line = "$(isempty(who) ? "progress" : who): " * String(slot_text(r, slot, time_ns()))
+    r.log === nothing && (@info line; return nothing)
+    try
+        r.log(line)
+    catch exception
+        fail!(r, exception, catch_backtrace())
+    end
     return nothing
 end
 
@@ -301,6 +315,51 @@ end
     @test startswith(messages[1], "chain_1 chain 1: ") &&
         occursin("100/1000   10%", messages[1])
     @test occursin("1000/1000  100%", messages[10])
+end
+
+@testitem "tar_reporter logs among the build's lines when there is a build" begin
+    using Archer: CURRENT_JOB, BUILD_LOG
+    lines = String[]
+    report_all(r) = foreach(i -> r((; iteration = i)), 1:100)
+    # with a build, its lines go where the build logs its own, never to @info
+    @test_logs Archer.with(CURRENT_JOB => "chain_1", BUILD_LOG => (l -> push!(lines, l))) do
+        report_all(tar_reporter(100))
+    end
+    @test length(lines) == 10 && startswith(lines[1], "chain_1: ")
+    # a build that cannot take the line does not stop the run
+    failing(l) = error("the log is closed")
+    @test_logs (:error, r"Reporting progress failed") Archer.with(BUILD_LOG => failing) do
+        report_all(tar_reporter(100))
+    end
+end
+
+@testitem "tar_make with plain lines logs a target's progress with them" setup = [
+    SourceFixtures,
+] begin
+    using Test: TestLogger
+    code = """
+    function sample(progress)
+        foreach(i -> progress((; iteration = i, accepted_count = i ÷ 2)), 1:20)
+        return 20
+    end
+    p = tar_pipeline(target(:draws, () -> sample(tar_reporter(20))))
+    """
+    mktempdir() do dir
+        io = IOBuffer()
+        logger = TestLogger()
+        Archer.ScopedValues.with_logger(logger) do
+            build_source(code, dir; io, progress = :lines)
+        end
+        out = String(take!(io))
+        @test occursin(r"▶ draws \(missing\)\ndraws: [━─]{20} +2/20 +10%", out)
+        @test occursin(r"draws: [━─]{20} +20/20  100%  acceptance=0.5\n✔ draws", out)
+        log = read(joinpath(dir, "_targets", "log", "progress.log"), String)
+        @test count("draws: ", log) == 10
+        @test !any(l -> startswith(string(l.message), "draws: "), logger.logs)
+        # with the build's output sent nowhere, so are they
+        build_source(code, dir; io = devnull, progress = :lines, force = true)
+        @test !any(l -> startswith(string(l.message), "draws: "), logger.logs)
+    end
 end
 
 @testitem "tar_reporter never throws into the code that calls it" begin

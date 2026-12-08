@@ -149,6 +149,13 @@ function log!(ctx::BuildContext, message::AbstractString)
     return nothing
 end
 
+"""
+How code running in the build's tasks logs a line, as the build logs its own
+(`log!`): to its display and its log file. `nothing` outside a build, or on a
+worker process.
+"""
+const BUILD_LOG = ScopedValue{Union{Nothing, Function}}(nothing)
+
 write_log(s::Store, message::AbstractString) = open(
     io -> println(io, message),
     log_path(s),
@@ -425,7 +432,11 @@ function build_pipeline(p::Pipeline;
         queue = ReadyQueue(p, selected; priority)
         event!(ctx, "", :run_started)
         try
-            with(CHECK_MUTATION => check_mutation, BUILD_JOBS => slots) do
+            with(
+                CHECK_MUTATION => check_mutation,
+                BUILD_JOBS => slots,
+                BUILD_LOG => (line -> log!(ctx, line)),
+            ) do
                 cd(rootdir) do
                     start!(exec, ctx)
                     try

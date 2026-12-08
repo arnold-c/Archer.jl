@@ -163,8 +163,10 @@ the target) and other fields (shown as `name=value`). `tar_reporter(f, total)` m
 of another shape with `f` first. Adding `progress = tar_reporter(...)` to a target rebuilds
 nothing (see [Showing progress rebuilds nothing](#Showing-progress-rebuilds-nothing)).
 Recording an event takes no lock and allocates nothing, so it can be called on every
-iteration. Without a live footer (with `progress = :lines`,
-outside a terminal, or on Slurm workers), it logs a line every tenth of the run instead.
+iteration. Without a live footer (with `progress = :lines`, or outside a terminal), it logs
+a line every tenth of the run instead, among the build's own lines: to its `io` and to
+`log/progress.log`. On worker processes, such as Slurm jobs, or outside a build, it logs
+them with `@info`.
 
 ## Progress of MCMC samplers
 

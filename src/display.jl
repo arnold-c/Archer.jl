@@ -50,13 +50,19 @@ error_line(key, message::AbstractString) = styled"{error:✖ $key: $(first(messa
 
 ## The display interface, and plain lines
 
-"Prints every log line as it comes, including a line when a job starts."
+"""
+Prints every log line as it comes, including a line when a job starts. Lines
+from several tasks (the scheduler, and targets reporting their progress) are
+printed whole, one at a time, under `lock`.
+"""
 struct PlainDisplay <: BuildDisplay
     io::IO
+    lock::ReentrantLock
 end
+PlainDisplay(io::IO) = PlainDisplay(io, ReentrantLock())
 
 "Show a log line."
-show_line(d::PlainDisplay, line::AbstractString) = println(d.io, line)
+show_line(d::PlainDisplay, line::AbstractString) = lock(() -> println(d.io, line), d.lock)
 
 "`n` jobs were queued."
 queued!(::BuildDisplay, n::Int) = nothing
