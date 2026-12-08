@@ -2,6 +2,9 @@ using Archer
 using Documenter
 using DocumenterVitepress
 
+# under docs/serve.jl, apply source edits (e.g. to docstrings) before each rebuild
+isdefined(Main, :Revise) && Main.Revise.revise()
+
 makedocs(;
     modules = [Archer],
     authors = "Callum Arnold",
@@ -32,6 +35,7 @@ makedocs(;
             "Large pipelines" => "guide/large_pipelines.md",
         ],
         "API reference" => "api.md",
+        "Developers" => ["Writing the docs" => "developers/docs.md"],
     ],
 )
 

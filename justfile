@@ -2,6 +2,10 @@
 properties *args:
     juliati --filter ':verification in tags' --timeout 900 {{ args }}
 
+# Serve the docs with live reload (see docs/src/developers/docs.md)
+docs port="8000":
+    julia docs/serve.jl {{ port }}
+
 # Run the scheduler's test items on `threads` threads (CI runs them on 1 and 4)
 concurrency threads="4" *args:
     juliati --filter ':concurrency in tags || :verification in tags' --threads {{ threads }} --timeout 900 {{ args }}

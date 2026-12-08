@@ -451,4 +451,6 @@ them with `juliati` (`juliati --filter ...` for one item or file); `just propert
 the property tests of the scheduler and store, and `just concurrency 1` (or `4`) the
 scheduler's tests on that many threads, as CI does. The design is described in
 [`plan.md`](plan.md) and, for several pipelines, [`multiple-pipelines.md`](multiple-pipelines.md);
-the user guide lives in `docs/`, and runnable demos in [`examples/`](examples/README.md).
+the user guide lives in `docs/` (`just docs` serves it with live reload; see
+[Writing the docs](docs/src/developers/docs.md)), and runnable demos in
+[`examples/`](examples/README.md).
