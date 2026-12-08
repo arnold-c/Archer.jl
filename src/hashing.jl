@@ -336,10 +336,14 @@ value_hash(::Any) = nothing
 hash_file(path::AbstractString) = open(io -> bytes2hex(SHA.sha256(io)), path)
 
 "Hash of a freshly written target value, using the user hook when present."
-function object_hash(value, path::AbstractString)
+function object_hash(
+    value,
+    path::AbstractString;
+    content_hash::Union{Nothing, AbstractString} = nothing,
+)
     custom = value_hash(value)
     custom === nothing || return bytes2hex(SHA.sha256(string(custom)))
-    return hash_file(path)
+    return content_hash === nothing ? hash_file(path) : String(content_hash)
 end
 
 @testitem "command_hash ignores formatting and tracks edits to the function" setup = [

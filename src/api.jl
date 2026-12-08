@@ -372,7 +372,7 @@ tar_manifest(;
 # Everything stored under a target's name: its object, its record, and any branches.
 function remove_target_files!(s::Store, name)
     delete_object(s, name)
-    rm(joinpath(s.root, "objects", string(name)); recursive = true, force = true)
+    rm(joinpath(s.root, "refs", string(name)); recursive = true, force = true)
     delete_meta(s, name)
     rm(joinpath(s.root, "meta", string(name)); recursive = true, force = true)
     return nothing
@@ -458,9 +458,9 @@ end
 "Names of every target that has something in the store (an object or a record)."
 function stored_names(s::Store)
     names = Set{String}(first(split(k, '/')) for k in meta_keys(s))
-    objects = joinpath(s.root, "objects")
-    if isdir(objects)
-        for entry in readdir(objects)
+    refs = joinpath(s.root, "refs")
+    if isdir(refs)
+        for entry in readdir(refs)
             occursin(".tmp-", entry) && continue
             push!(names, first(split(entry, '.')))
         end

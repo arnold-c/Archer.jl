@@ -480,7 +480,7 @@ end
         store = joinpath(dir, "_targets")
         build() = tar_make(p; store, root = dir, io = devnull)
         @test build().built == [:x, :y]
-        @test isfile(joinpath(store, "objects", "y.jls"))
+        @test endswith(something(Archer.find_object(open_store(store), :y)), ".jls")
         @test tar_read(:y; store) == 1
         s = open_store(store)
         write_meta(s, :y, update(read_meta(s, :y); julia_version = "1.0.0"))
@@ -526,7 +526,9 @@ end
             [(name = :y, reason = :format_changed)]
         @test build(:jls).built == [:y]
         @test tar_read(:y; store) == 3
-        @test readdir(joinpath(store, "objects")) == ["x.jld2", "y.jls"]
+        s = Archer.open_store(store)
+        @test endswith(something(Archer.find_object(s, :x)), ".jld2")
+        @test endswith(something(Archer.find_object(s, :y)), ".jls")
         @test build(Tagged(1)).built == [:y]
         @test build(Tagged(1)).built == []
         @test build(Tagged(2)).built == [:y] # options count

@@ -26,15 +26,34 @@ abstract type Cache end
 
 """
     LocalCache(root)
+    LocalCache(root, blobs::LocalBlobStore)
 
 A local content-addressed cache rooted at directory `root`, storing immutable
-blobs under `blobs/<prefix>/<value_hash>.<ext>` and action records under
-`actions/<key>/<action_hash>.toml`.
+blobs in `blobs` (by default `<root>/blobs`, or shared with a `Store`'s
+`LocalBlobStore` for zero-copy caching/restores) and action records under
+`<root>/actions/<key>/<action_hash>.toml`.
 """
 struct LocalCache <: Cache
     root::String
+    blobs::LocalBlobStore
+    actions_dir::String
 end
-LocalCache(root::AbstractString) = LocalCache(abspath(String(root)))
+function LocalCache(root::AbstractString)
+    r = abspath(String(root))
+    return LocalCache(r, LocalBlobStore(joinpath(r, "blobs")), joinpath(r, "actions"))
+end
+function LocalCache(root::AbstractString, blobs::LocalBlobStore)
+    r = abspath(String(root))
+    return LocalCache(r, blobs, joinpath(r, "actions"))
+end
+
+function local_cache_for(store::Store, cache_dir::Union{Nothing, AbstractString})
+    dir = resolve_cache_dir(store, cache_dir)
+    if store.blobs isa LocalBlobStore && normpath(dir) == normpath(joinpath(store.root, "cache"))
+        return LocalCache(dir, store.blobs)
+    end
+    return LocalCache(dir)
+end
 
 resolve_cache_dir(store::Store, cache_dir::Nothing) = cache_dir_preference(store)
 resolve_cache_dir(::Store, cache_dir::AbstractString) = expand_relative_dir(cache_dir)
@@ -55,7 +74,7 @@ function open_cache(
     cache === false && return nothing
     enabled = cache === true ? true : cache_preference()
     enabled || return nothing
-    return LocalCache(resolve_cache_dir(store, cache_dir))
+    return local_cache_for(store, cache_dir)
 end
 
 ## Cacheability and action hashes
@@ -127,14 +146,11 @@ end
 
 ## LocalCache implementation
 
-function blob_path(c::LocalCache, value_hash::AbstractString, ext::AbstractString)
-    prefix = isempty(value_hash) ? "00" : first(value_hash, min(2, length(value_hash)))
-    return joinpath(c.root, "blobs", prefix, "$(value_hash).$(ext)")
-end
+blob_path(c::LocalCache, value_hash::AbstractString, ext::AbstractString) =
+    blob_path(c.blobs, value_hash, ext)
 
 action_path(c::LocalCache, key, ahash::AbstractString) = joinpath(
-    c.root,
-    "actions",
+    c.actions_dir,
     split(string(key), '/')...,
     "$(ahash).toml",
 )
@@ -157,33 +173,22 @@ function link_or_copy_atomic(src::AbstractString, dest::AbstractString)
     end
 end
 
-cache_has_blob(c::LocalCache, value_hash::AbstractString, ext::AbstractString) = !isempty(
-    value_hash,
-) &&
-    isfile(blob_path(c, value_hash, ext))
+cache_has_blob(c::LocalCache, value_hash::AbstractString, ext::AbstractString) =
+    blob_exists(c.blobs, value_hash, ext)
 
-function cache_put_blob(
+cache_put_blob(
     c::LocalCache,
     value_hash::AbstractString,
     ext::AbstractString,
     src::AbstractString,
-)
-    dest = blob_path(c, value_hash, ext)
-    isfile(dest) && return dest
-    return link_or_copy_atomic(src, dest)
-end
+) = put_blob!(c.blobs, value_hash, ext, src)
 
-function cache_fetch_blob(
+cache_fetch_blob(
     c::LocalCache,
     value_hash::AbstractString,
     ext::AbstractString,
     dest::AbstractString,
-)
-    src = blob_path(c, value_hash, ext)
-    isfile(src) || return false
-    link_or_copy_atomic(src, dest)
-    return true
-end
+) = fetch_blob!(c.blobs, value_hash, ext, dest)
 
 function cache_put_action(
     c::LocalCache,
@@ -219,7 +224,7 @@ function cache_lookup(c::LocalCache, key, ahash::AbstractString)
         length(record.branches) == length(record.branch_hashes) || return nothing
         all(bh -> cache_has_blob(c, bh, ext), record.branch_hashes) || return nothing
     else
-        cache_has_blob(c, record.value_hash, ext) || return nothing
+        cache_has_blob(c, blob_id(record), ext) || return nothing
     end
     return record
 end
@@ -267,9 +272,12 @@ function cache_store_object!(
     isempty(record.error) || return nothing
     ext = format_extension(record)
     ext === nothing && return nothing
-    path = find_object(store, key)
-    path === nothing && return nothing
-    cache_put_blob(cache, record.value_hash, ext, path)
+    bh = blob_id(record)
+    if !(cache isa LocalCache && same_blob_store(store.blobs, cache.blobs))
+        path = find_object(store, key)
+        path === nothing && return nothing
+        cache_put_blob(cache, bh, ext, path)
+    end
     cache_put_action(cache, key, ahash, record; now)
     return nothing
 end
@@ -293,9 +301,10 @@ end
 """
     restore_object_from_cache!(store, cache, key, ahash, record) -> Bool
 
-Materialize `record`'s blob from `cache` into `store` under `key`, remove any
-stale objects of `key` in other formats, write `meta/<key>.toml` with the new
-`object_signature`, and touch `last_used`. Returns `false` if the blob is missing.
+Materialize `record`'s blob from `cache` into `store` under `key` (zero-copy
+pointer update when `store` and `cache` share the same blob store), write
+`meta/<key>.toml` with the new `object_signature`, and touch `last_used`.
+Returns `false` if the blob is missing.
 """
 function restore_object_from_cache!(
     store::Store,
@@ -307,19 +316,23 @@ function restore_object_from_cache!(
 )
     ext = format_extension(record)
     ext === nothing && return false
-    fmt = recorded_format(record)
-    dest = object_path(store, key, fmt)
-    cache_fetch_blob(cache, record.value_hash, ext, dest) || return false
-    remove_other_formats!(store, key, dest)
+    bh = blob_id(record)
+    dest = blob_path(store.blobs, bh, ext)
+    if cache isa LocalCache && same_blob_store(store.blobs, cache.blobs)
+        blob_exists(store.blobs, bh, ext) || return false
+    elseif !blob_exists(store.blobs, bh, ext)
+        cache_fetch_blob(cache, bh, ext, dest) || return false
+    end
+    write_ref!(store, key, bh, ext)
     sig = object_signature(dest)
-    write_meta(store, key, update(record; object_signature = sig))
+    write_meta(store, key, update(record; object_signature = sig, blob_hash = bh))
     cache_touch(cache, key, ahash; now)
     return true
 end
 
-"All `(value_hash, ext)` pairs referenced by active metadata in `store`."
+"All `(blob_hash, ext)` pairs referenced by active metadata or refs in `store`."
 function active_store_blobs(store::Store)
-    blobs = Set{Tuple{String, String}}()
+    blobs = active_ref_blobs(store)
     for key in meta_keys(store)
         record = read_meta(store, key)
         record === nothing || union!(blobs, record_blobs(record))
@@ -335,17 +348,11 @@ function record_blobs(record::Record)
         for bh in record.branch_hashes
             isempty(bh) || push!(blobs, (bh, ext))
         end
-    elseif !isempty(record.value_hash)
-        push!(blobs, (record.value_hash, ext))
+    else
+        bh = blob_id(record)
+        isempty(bh) || push!(blobs, (bh, ext))
     end
     return blobs
-end
-
-function parse_blob_filename(filename::AbstractString)
-    occursin(".tmp-", filename) && return nothing
-    dot = findlast('.', filename)
-    (dot === nothing || dot == 1 || dot == lastindex(filename)) && return nothing
-    return filename[1:prevind(filename, dot)], filename[nextind(filename, dot):end]
 end
 
 function remove_empty_dirs!(root::AbstractString)
@@ -371,8 +378,7 @@ function cache_prune(
 )
     keep_last >= 0 ||
         throw(ArgumentError("keep_last must be a non-negative integer, got $keep_last"))
-    actions_dir = joinpath(c.root, "actions")
-    blobs_dir = joinpath(c.root, "blobs")
+    actions_dir = c.actions_dir
 
     # Group action files by target key (e.g. "model", "fits/1a2b3c4d").
     by_key = Dict{
@@ -430,37 +436,25 @@ function cache_prune(
         end
     end
 
-    remove_blobs = String[]
-    if isdir(blobs_dir)
-        for (dir, _, files) in walkdir(blobs_dir), f in files
-            parsed = parse_blob_filename(f)
-            parsed === nothing && continue
-            parsed in live_blobs || push!(remove_blobs, joinpath(dir, f))
-        end
-    end
-
-    bytes_freed = sum(filesize, remove_actions; init = 0) +
-        sum(filesize, remove_blobs; init = 0)
+    blobs_removed, blob_bytes = sweep_blobs!(c.blobs, live_blobs; dry_run)
+    action_bytes = sum(filesize, remove_actions; init = 0)
     if !dry_run
         foreach(p -> rm(p; force = true), remove_actions)
-        foreach(p -> rm(p; force = true), remove_blobs)
         remove_empty_dirs!(actions_dir)
-        remove_empty_dirs!(blobs_dir)
     end
     return (
         actions_removed = length(remove_actions),
-        blobs_removed = length(remove_blobs),
-        bytes_freed = Int(bytes_freed),
+        blobs_removed = blobs_removed,
+        bytes_freed = Int(action_bytes + blob_bytes),
         dry_run = dry_run,
     )
 end
 
 function cache_info(c::LocalCache)
-    actions_dir = joinpath(c.root, "actions")
-    blobs_dir = joinpath(c.root, "blobs")
+    actions_dir = c.actions_dir
     targets = Set{String}()
+    referenced_blobs = Set{Tuple{String, String}}()
     actions = 0
-    blobs = 0
     bytes = 0
     if isdir(actions_dir)
         for (dir, _, files) in walkdir(actions_dir), f in files
@@ -470,14 +464,16 @@ function cache_info(c::LocalCache)
             push!(targets, replace(dirname(rel), '\\' => '/'))
             actions += 1
             bytes += filesize(path)
+            d = read_action_dict(path)
+            d === nothing || union!(referenced_blobs, record_blobs(Record(d)))
         end
     end
-    if isdir(blobs_dir)
-        for (dir, _, files) in walkdir(blobs_dir), f in files
-            parse_blob_filename(f) === nothing && continue
-            blobs += 1
-            bytes += filesize(joinpath(dir, f))
-        end
+    shared = normpath(c.blobs.root) != normpath(joinpath(c.root, "blobs"))
+    blobs = 0
+    for (h, ext, sz) in list_blobs(c.blobs)
+        shared && !((h, ext) in referenced_blobs) && continue
+        blobs += 1
+        bytes += sz
     end
     return (
         path = c.root,
@@ -489,8 +485,10 @@ function cache_info(c::LocalCache)
 end
 
 function cache_clear(c::LocalCache)
-    rm(joinpath(c.root, "actions"); recursive = true, force = true)
-    rm(joinpath(c.root, "blobs"); recursive = true, force = true)
+    rm(c.actions_dir; recursive = true, force = true)
+    if normpath(c.blobs.root) == normpath(joinpath(c.root, "blobs"))
+        rm(c.blobs.root; recursive = true, force = true)
+    end
     return nothing
 end
 
@@ -501,7 +499,7 @@ function maintenance_cache(
     cache_dir::Union{Nothing, AbstractString} = nothing,
 )
     cache isa Cache && return cache
-    return LocalCache(resolve_cache_dir(store, cache_dir))
+    return local_cache_for(store, cache_dir)
 end
 
 "Human-readable location/name of cache `c` (for prompts and messages)."
@@ -594,6 +592,9 @@ function tar_cache_clear(;
         with_cache_lock(c, "tar_cache_clear") do
             (!ask || confirm("Clear the cache at $(cache_description(c))?"; input, io)) || return false
             cache_clear(c)
+            if c isa LocalCache && same_blob_store(s.blobs, c.blobs) && isdir(s.root)
+                sweep_blobs!(s.blobs, active_store_blobs(s))
+            end
             return true
         end
     end
@@ -794,7 +795,7 @@ tar_restore(; kwargs...) = on_chosen(tar_restore; kwargs...)
         @test cache_keep_last_preference() === nothing
         @test cache_dir_preference(s) == joinpath(s.root, "cache")
         @test open_cache(s) === nothing
-        @test open_cache(s; cache = true) == LocalCache(joinpath(s.root, "cache"))
+        @test open_cache(s; cache = true) == LocalCache(joinpath(s.root, "cache"), s.blobs)
         @test open_cache(s; cache = false) === nothing
 
         pref_dir = mktempdir()
@@ -1107,7 +1108,7 @@ end
         build_source(c2, dir; cache = true)
         fits_rec_c2 = Archer.read_meta(Archer.open_store(store), :fits)
         c2_blob = Archer.blob_path(
-            LocalCache(joinpath(store, "cache")),
+            Archer.open_cache(Archer.open_store(store); cache = true),
             fits_rec_c2.branch_hashes[1],
             "jld2",
         )

@@ -197,9 +197,9 @@ function load_branches(store::Store, name::Symbol)
     return Any[read_object(store, "$name/$id") for id in record.branches]
 end
 
-"Remove the objects and records of branches that are no longer in the pattern."
+"Remove the refs and records of branches that are no longer in the pattern."
 function prune_branches!(store::Store, name::Symbol, keep::Vector{String})
-    for dir in ("objects", "meta")
+    for dir in ("refs", "meta")
         path = joinpath(store.root, dir, string(name))
         isdir(path) || continue
         for entry in readdir(path)
@@ -529,7 +529,7 @@ end
         s = build_source(grid_code(; elements = "[1, 3]"), dir) # shrunk
         @test !haskey(s.branches, :fits)
         @test length(filter(startswith("fits/"), meta_keys(store))) == 2 # pruned
-        @test length(readdir(joinpath(dir, "_targets", "objects", "fits"))) == 2
+        @test length(readdir(joinpath(dir, "_targets", "refs", "fits"))) == 2
         @test read_values(dir, :summary) == (50,)
     end
 end
@@ -572,11 +572,11 @@ end
 ] begin
     mktempdir() do dir
         build_source(grid_code(), dir)
-        objects = joinpath(dir, "_targets", "objects", "fits")
-        victim = first(sort(readdir(objects)))
-        rm(joinpath(objects, victim))
+        refs = joinpath(dir, "_targets", "refs", "fits")
+        victim = first(sort(readdir(refs)))
+        rm(joinpath(refs, victim))
         s = build_source(grid_code(), dir)
-        @test s.branches[:fits] == [chopsuffix(victim, ".jld2")]
+        @test s.branches[:fits] == [chopsuffix(victim, ".ref")]
         @test s.built == [:fits] # same value: aggregate cut off
     end
 end

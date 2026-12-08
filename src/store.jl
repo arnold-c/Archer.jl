@@ -1,4 +1,4 @@
-const STORE_FORMAT_VERSION = 1
+const STORE_FORMAT_VERSION = 2
 
 """
     project_root()
@@ -14,12 +14,20 @@ end
 
 """
     Store(root)
+    Store(root, blobs, meta)
 
-A `_targets/`-style directory holding one object and one metadata record per
-target. Open one with [`open_store`](@ref).
+A `_targets/`-style store holding content-addressed blobs (`blobs`), per-key
+object pointers (`refs/`), and metadata records (`meta`). Open one with
+[`open_store`](@ref).
 """
-struct Store
+struct Store{B <: AbstractBlobStore, M <: AbstractMetaStore}
     root::String
+    blobs::B
+    meta::M
+end
+Store(root::AbstractString) = begin
+    r = abspath(String(root))
+    Store(r, LocalBlobStore(joinpath(r, "blobs")), TomlMetaStore(joinpath(r, "meta")))
 end
 
 "A `Store` for a store or a path to one (without creating anything)."
@@ -63,7 +71,7 @@ function open_store(root::AbstractString = default_store_path())
                     "supports $STORE_FORMAT_VERSION; destroy and rebuild it, or use a matching Archer version",
             )
     else
-        mkpath.(joinpath.(root, ("objects", "meta", "log")))
+        mkpath.(joinpath.(root, ("blobs", "refs", "meta", "log")))
         atomic_open(info_path) do io
             TOML.print(
                 io,
@@ -161,38 +169,63 @@ key_path(s::Store, dir::AbstractString, key, suffix = "") = joinpath(
     split(string(key, suffix), '/')...,
 )
 
-"Where the object of `key` is stored in `format`."
-object_path(s::Store, key, format::StorageFormat = DEFAULT_FORMAT) = key_path(
-    s,
-    "objects",
-    key,
-    "." * extension(format),
-)
+"Path to the 1-line pointer file mapping `key` to its content-addressed blob."
+ref_path(s::Store, key) = key_path(s, "refs", key, ".ref")
 
-"Object files stored for `key`, in any format (normally at most one)."
-function object_files(s::Store, key)
-    base = key_path(s, "objects", key)
-    dir = dirname(base)
-    isdir(dir) || return String[]
-    prefix = basename(base) * "."
-    return [
-        joinpath(dir, f)
-        for f in readdir(dir)
-        if startswith(f, prefix) && !occursin(".tmp-", f) && isfile(joinpath(dir, f))
-    ]
+"Read `(blob_hash, ext)` pointed to by `key`'s ref file, or `nothing`."
+function read_ref(s::Store, key)
+    path = ref_path(s, key)
+    isfile(path) || return nothing
+    parts = split(strip(read(path, String)), '\t')
+    length(parts) == 2 || return nothing
+    return String(parts[1]), String(parts[2])
+end
+
+"Atomically point `key` to content-addressed blob `(blob_hash, ext)`."
+function write_ref!(s::Store, key, blob_hash::AbstractString, ext::AbstractString)
+    atomic_open(io -> print(io, blob_hash, '\t', ext), ref_path(s, key))
+    return nothing
+end
+
+delete_ref!(s::Store, key) = rm(ref_path(s, key); force = true)
+
+"All `(blob_hash, ext)` pairs referenced by active ref files in `store`."
+function active_ref_blobs(s::Store)
+    blobs = Set{Tuple{String, String}}()
+    dir = joinpath(s.root, "refs")
+    isdir(dir) || return blobs
+    for (root, _, files) in walkdir(dir), f in files
+        (endswith(f, ".ref") && !occursin(".tmp-", f)) || continue
+        parts = split(strip(read(joinpath(root, f), String)), '\t')
+        length(parts) == 2 && push!(blobs, (String(parts[1]), String(parts[2])))
+    end
+    return blobs
+end
+
+"Where the object of `key` currently lives in `s` (its CAS blob path if stored, else its ref path)."
+function object_path(s::Store, key, format::StorageFormat = DEFAULT_FORMAT)
+    found = find_object(s, key)
+    found === nothing || return found
+    return ref_path(s, key)
 end
 
 """
-The object file of `key`, or `nothing`. If a write in a new format was
-interrupted before the old file was removed, two files exist: the one in the
-format `key`'s record names is the object.
+The content-addressed blob file of `key`, or `nothing`. O(1) lookup via `key`'s
+ref pointer (never scans directories).
 """
 function find_object(s::Store, key)
-    files = object_files(s, key)
-    length(files) > 1 || return isempty(files) ? nothing : only(files)
-    ext = recorded_extension(s, key)
-    recorded = findfirst(f -> ext !== nothing && endswith(f, "." * ext), files)
-    return files[something(recorded, 1)]
+    ref = read_ref(s, key)
+    ref === nothing && return nothing
+    h, ext = ref
+    s.blobs isa LocalBlobStore || return nothing
+    path = blob_path(s.blobs, h, ext)
+    return isfile(path) ? path : nothing
+end
+
+"Object files stored for `key` (at most one under CAS)."
+function object_files(s::Store, key)
+    p = find_object(s, key)
+    return p === nothing ? String[] : String[p]
 end
 
 "The file extension of the format `key`'s record names, or `nothing` if unknown."
@@ -257,25 +290,39 @@ fault_point(point::Symbol, key) = (f = FAULT[]; f === nothing || f(point, key); 
 
 ## Objects
 
-"Remove any stored object files of `key` other than `keep_path`."
-function remove_other_formats!(s::Store, key, keep_path::AbstractString; fault::Bool = false)
-    others = filter(!=(keep_path), object_files(s, key))
-    fault && !isempty(others) && fault_point(:formats_pending, key)
-    foreach(f -> rm(f; force = true), others)
-    return nothing
-end
-
 """
     write_object(s, key, value; format = JLD2Format())
 
-Write `value` as the object for `key` in `format`. Atomic. Objects of `key`
-in other formats are removed afterwards.
+Write `value` into the store's content-addressed blob store in `format` and
+atomically point `key` to that blob. Returns the blob's path.
 """
 function write_object(s::Store, key, value; format::StorageFormat = DEFAULT_FORMAT)
-    path = object_path(s, key, format)
-    atomic_write(tmp -> write_value(format, tmp, value), path)
-    remove_other_formats!(s, key, path; fault = true)
-    return path
+    ext = extension(format)
+    blobs_dir = s.blobs isa LocalBlobStore ? s.blobs.root : joinpath(s.root, "blobs")
+    mkpath(blobs_dir)
+    tmp = joinpath(blobs_dir, ".tmp-" * string(rand(UInt64); base = 16) * "." * ext)
+    blob_hash = ""
+    dest = ""
+    try
+        write_value(format, tmp, value)
+        blob_hash = hash_file(tmp)
+        if s.blobs isa LocalBlobStore
+            dest = blob_path(s.blobs, blob_hash, ext)
+            if !isfile(dest)
+                mkpath(dirname(dest))
+                mv(tmp, dest; force = true)
+            else
+                rm(tmp; force = true)
+            end
+        else
+            put_blob!(s.blobs, blob_hash, ext, tmp)
+            dest = tmp
+        end
+    finally
+        rm(tmp; force = true)
+    end
+    write_ref!(s, key, blob_hash, ext)
+    return dest
 end
 
 has_object(s::Store, key) = find_object(s, key) !== nothing
@@ -335,7 +382,7 @@ function object_format(s::Store, key, path::AbstractString)
     error("no storage format is available for the object $path")
 end
 
-delete_object(s::Store, key) = foreach(f -> rm(f; force = true), object_files(s, key))
+delete_object(s::Store, key) = delete_ref!(s, key)
 
 ## Metadata
 
@@ -371,6 +418,9 @@ Base.@kwdef struct Record
     # The object file's signature when this record was written (see
     # `object_signature`); empty in records from before it was kept.
     object_signature::String = ""
+    # Content hash of the stored blob file (equals `value_hash` unless a custom
+    # `Archer.value_hash` hook is defined).
+    blob_hash::String = ""
     # An imported target (`format = "import"`): where its value lives, a
     # pipeline name or an absolute store path (see imports.jl).
     import_from::String = ""
@@ -413,35 +463,21 @@ function Record(d::AbstractDict)
     return Record(; kwargs...)
 end
 
-write_meta(s::Store, key, r::Record) = atomic_open(
-    io -> TOML.print(io, record_dict(r)),
-    meta_path(s, key),
-)
+"Content-addressed blob hash of `r` (falls back to `value_hash` when unset)."
+blob_id(r::Record) = isempty(r.blob_hash) ? r.value_hash : r.blob_hash
 
-function read_meta(s::Store, key)
-    path = meta_path(s, key)
-    isfile(path) || return nothing
-    return Record(TOML.parsefile(path))
-end
+write_meta(s::Store, key, r::Record) = meta_write!(s.meta, key, r)
 
-delete_meta(s::Store, key) = rm(meta_path(s, key); force = true)
+read_meta(s::Store, key) = meta_read(s.meta, key)
+
+delete_meta(s::Store, key) = meta_delete!(s.meta, key)
 
 """
     meta_keys(store)
 
 Keys of all stored records (`"model"`, or `"fits/1a2b3c4d"` for branches), sorted.
 """
-function meta_keys(s::Store)
-    dir = joinpath(s.root, "meta")
-    isdir(dir) || return String[]
-    keys = String[]
-    for (root, _, files) in walkdir(dir), f in files
-        endswith(f, ".toml") || continue
-        rel = relpath(joinpath(root, f), dir)
-        push!(keys, replace(chopsuffix(rel, ".toml"), '\\' => '/'))
-    end
-    return sort!(keys)
-end
+meta_keys(s::Store) = meta_list(s.meta)
 
 """
     tar_meta(; pipeline = nothing, store = nothing)
@@ -468,7 +504,8 @@ end
     mktempdir() do dir
         root = joinpath(dir, "_targets")
         s = open_store(root)
-        @test isdir(joinpath(root, "objects")) &&
+        @test isdir(joinpath(root, "blobs")) &&
+            isdir(joinpath(root, "refs")) &&
             isdir(joinpath(root, "meta")) &&
             isdir(joinpath(root, "log"))
         @test read(joinpath(root, ".gitignore"), String) == "*\n"
@@ -617,5 +654,30 @@ end
         @test_call tar_meta(; store = s)
         delete_meta(s, :model)
         @test meta_keys(s) == ["fits/1a2b3c4d"]
+    end
+end
+
+
+@testitem "Store and default LocalCache share one CAS blob store with zero-copy restore" begin
+    using Archer: open_store, open_cache, same_blob_store, find_object
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        s = open_store(store)
+        c = open_cache(s; cache = true)
+        @test same_blob_store(s.blobs, c.blobs)
+
+        p1 = tar_pipeline(target(:a, () -> [1, 2, 3]))
+        p2 = tar_pipeline(target(:a, () -> [4, 5, 6]))
+        tar_make(p1; store = s, root = dir, cache = true, io = devnull)
+        blob1 = find_object(s, :a)
+        @test blob1 !== nothing && startswith(blob1, s.blobs.root)
+        tar_make(p2; store = s, root = dir, cache = true, io = devnull)
+        blob2 = find_object(s, :a)
+        @test blob2 != blob1
+        # Restoring p1 points straight back to the exact same immutable blob file!
+        res = tar_restore(p1; store = s, root = dir, cache = true, io = devnull)
+        @test res.restored == [:a]
+        @test find_object(s, :a) == blob1
+        @test tar_read(:a; store = s) == [1, 2, 3]
     end
 end

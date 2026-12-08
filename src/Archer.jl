@@ -66,6 +66,9 @@ include("hashing.jl")
 include("seeds.jl")
 export tar_seed
 
+include("storage.jl")
+export AbstractBlobStore, LocalBlobStore, AbstractMetaStore, TomlMetaStore
+
 include("store.jl")
 export tar_meta
 

@@ -438,10 +438,10 @@ end
             (r === nothing || path === nothing) && continue
             r.value_hash == hash_file(path) || return false
         end
-        objects = joinpath(store, "objects")
+        blobs = joinpath(store, "blobs")
         return !any(
             contains(".tmp-"),
-            (f for (_, _, files) in walkdir(objects) for f in files)
+            (f for (_, _, files) in walkdir(blobs) for f in files)
         )
     end
 
@@ -466,7 +466,7 @@ end
         end
     end
 
-    points = [:object_written, :before_record, :formats_pending, :before_parent_record]
+    points = [:object_written, :before_record, :before_parent_record]
     fired = Dict(p => 0 for p in points)
 
     report = @check config = check_config(;

@@ -213,15 +213,17 @@ function persist_value(job::Job, value)
     t = job.target
     if job.branch > 0
         path = write_job_object(job, value)
+        bh = first(split(basename(path), '.'))
         return value,
-            object_hash(value, path),
-            (; object_signature = object_signature(path))
+            object_hash(value, path; content_hash = bh),
+            (; object_signature = object_signature(path), blob_hash = String(bh))
     end
     if is_external(t)
         return external_persist(resolve_external(t.format), job, value)
     end
     path = write_job_object(job, value)
-    stored = (; object_signature = object_signature(path))
+    bh = String(first(split(basename(path), '.')))
+    stored = (; object_signature = object_signature(path), blob_hash = bh)
     if job.pattern_use !== nothing && t.pattern === nothing
         has_branch_elements(value) ||
             error(
@@ -234,7 +236,7 @@ function persist_value(job::Job, value)
             elements_recorded = true,
         )
     end
-    return value, object_hash(value, path), stored
+    return value, object_hash(value, path; content_hash = bh), stored
 end
 
 function write_job_object(job::Job, value)
