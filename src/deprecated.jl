@@ -141,3 +141,96 @@ Base.@deprecate_binding LocalCache LocalTargetCache
         @test isempty(@test_deprecated tar_pipelines(; root = dir, warn = false))
     end
 end
+
+@testitem "migrating declarations rebuilds nothing; migrating target body calls rebuilds once" setup = [
+    SourceFixtures,
+] begin
+    # 1. Function-form declarations: tar_pipeline/tar_map/tar_combine/tar_rep -> new names
+    mktempdir() do dir
+        old_fn = """
+        m = tar_map((a = 1, b = 2)) do v
+            target(:x, () -> v + 10)
+        end
+        p = tar_pipeline(
+            target(:base, () -> 5),
+            m,
+            tar_combine(:total, (xs...) -> sum(xs), m.x),
+            tar_rep(:draws, base -> base + rand(); batches = 1, reps = 2),
+        )
+        """
+        new_fn = """
+        m = map_targets((a = 1, b = 2)) do v
+            target(:x, () -> v + 10)
+        end
+        p = assemble_pipeline(
+            target(:base, () -> 5),
+            m,
+            combine_targets(:total, (xs...) -> sum(xs), m.x),
+            replicate_targets(:draws, base -> base + rand(); batches = 1, reps = 2),
+        )
+        """
+        @test !isempty(build_source(old_fn, dir).built)
+        @test isempty(outdated_source(new_fn, dir))
+        @test isempty(build_source(new_fn, dir).built)
+    end
+
+    # 2. Macro-form declarations: @map/@rep -> @map_targets/@replicate_targets
+    mktempdir() do dir
+        old_macro = """
+        p = @pipeline begin
+            @target base = 5
+            @map((a = 1, b = 2)) do v
+                @target x = base + v
+            end
+            @rep draws = base + rand() batches = 1 reps = 2
+        end
+        """
+        new_macro = """
+        p = @pipeline begin
+            @target base = 5
+            @map_targets((a = 1, b = 2)) do v
+                @target x = base + v
+            end
+            @replicate_targets draws = base + rand() batches = 1 reps = 2
+        end
+        """
+        @test !isempty(build_source(old_macro, dir).built)
+        @test isempty(outdated_source(new_macro, dir))
+        @test isempty(build_source(new_macro, dir).built)
+    end
+
+    # 3. Target-body calls: tar_reporter rebuilds nothing; tar_seed/tar_slots rebuild once
+    mktempdir() do dir
+        old_body = """
+        work(x; progress = nothing) = x + 1
+        p = @pipeline begin
+            @target untouched = 42
+            @target with_prog = work(untouched; progress = tar_reporter(2))
+            @target with_seed = tar_seed()
+            @target with_slots = tar_slots()
+            @target after_seed = with_seed + 1
+        end
+        """
+        new_body = """
+        work(x; progress = nothing) = x + 1
+        p = @pipeline begin
+            @target untouched = 42
+            @target with_prog = work(untouched; progress = progress_reporter(2))
+            @target with_seed = target_seed()
+            @target with_slots = target_slots()
+            @target after_seed = with_seed + 1
+        end
+        """
+        @test !isempty(build_source(old_body, dir).built)
+        outdated = outdated_source(new_body, dir)
+        outdated_names = [o.name for o in outdated]
+        @test !(:untouched in outdated_names)
+        @test !(:with_prog in outdated_names)
+        @test :with_seed in outdated_names
+        @test :with_slots in outdated_names
+        # Rebuilding once updates the command hash; early cutoff skips after_seed since seed value matches
+        rebuilt = build_source(new_body, dir).built
+        @test Set(rebuilt) == Set([:with_seed, :with_slots])
+        @test isempty(build_source(new_body, dir).built)
+    end
+end
