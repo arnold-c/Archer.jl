@@ -6,10 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Archer is in beta: until 1.0, a release that breaks existing code or
 stores bumps the minor version.
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-08
 
 Drops the R-style `tar_` prefix in favour of descriptive names that avoid
-clashes with `Base` and common Julia packages.
+clashes with `Base` and common Julia packages. See
+[Upgrading from v0.2.0](#upgrading-from-v020).
 
 ### Breaking
 
@@ -29,8 +30,10 @@ clashes with `Base` and common Julia packages.
 - **Renamed API functions, macros and cache types.** The old names remain
   available as deprecated aliases through 0.3.x (and are still recognised by
   the Quarto dependency scanner, the progress-call hash filter, and
-  `@pipeline`/`@targets` blocks) and will be removed in 0.4.0. Warnings are
-  shown under `--depwarn=yes` (enabled by `Pkg.test`).
+  `@pipeline`/`@targets` blocks) and will be removed in 0.4.0. Function, macro
+  and block-keyword aliases emit a deprecation warning by default (deduplicated
+  per call site, even without `--depwarn=yes`); the `Cache`/`LocalCache` type
+  binding aliases warn under `--depwarn=yes`.
 
 | 0.2 | 0.3 |
 | --- | --- |
@@ -90,6 +93,19 @@ clashes with `Base` and common Julia packages.
   `target_slots()`, or `tar_read`/`@tar_load` inside a Quarto document)
   changes those targets' hashes and rebuilds them once; early cutoff still
   skips downstream targets whose inputs are unchanged.
+
+### Upgrading from v0.2.0
+
+1. If any code references the `Pipeline` type by name, change `Pipeline` to
+   `Archer.Pipeline`.
+2. If any `@pipeline`/`@targets` block writes `Archer.@target` (or
+   `Archer.@map`, `Archer.@rep`, `Archer.@quarto`), drop the `Archer.` prefix.
+3. Rename `tar_*` functions, macros, block keywords and `Cache`/`LocalCache`
+   types using the table above (existing code continues to run with warnings
+   until v0.4.0).
+4. Expect only targets whose own code or Quarto document was edited (such as
+   `tar_seed()` → `target_seed()`, `tar_slots()` → `target_slots()`, or
+   `tar_read`/`@tar_load` in `.qmd` files) to rebuild once.
 
 ## [0.2.0] - 2026-12-08
 
