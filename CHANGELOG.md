@@ -6,6 +6,91 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Archer is in beta: until 1.0, a release that breaks existing code or
 stores bumps the minor version.
 
+## [0.3.0] - Unreleased
+
+Drops the R-style `tar_` prefix in favour of descriptive names that avoid
+clashes with `Base` and common Julia packages.
+
+### Breaking
+
+- **`Pipeline` is no longer exported.** It remains the type `Archer.Pipeline`
+  (marked `public` on Julia 1.11+) so `using Archer, MLJ` does not clash with
+  `MLJ.Pipeline`. Because the type's name did not change, it cannot carry a
+  deprecation alias; code that names the type must write `Archer.Pipeline`
+  from 0.3.
+- **Qualified block keywords inside `@pipeline`/`@targets` now error
+  explicitly.** Writing `Archer.@target`, `Archer.@map_targets`,
+  `Archer.@replicate_targets` or `Archer.@quarto_target` (or their deprecated
+  short forms) inside a block tells you to use the unqualified keyword instead
+  of falling through to the outside-of-block stub error.
+
+### Changed
+
+- **Renamed API functions, macros and cache types.** The old names remain
+  available as deprecated aliases through 0.3.x (and are still recognised by
+  the Quarto dependency scanner, the progress-call hash filter, and
+  `@pipeline`/`@targets` blocks) and will be removed in 0.4.0. Warnings are
+  shown under `--depwarn=yes` (enabled by `Pkg.test`).
+
+| 0.2 | 0.3 |
+| --- | --- |
+| `tar_pipeline` | `assemble_pipeline` |
+| `Pipeline` (exported) | `Archer.Pipeline` (`public`, not exported) |
+| `tar_map` | `map_targets` |
+| `@map` | `@map_targets` |
+| `tar_combine` | `combine_targets` |
+| `tar_read` | `read_target` |
+| `@tar_load` | `@load_targets` |
+| `tar_dot` | `dot_graph` |
+| `tar_visnetwork` | `plot_graph` |
+| `tar_meta` | `target_metadata` |
+| `tar_status` | `target_status` |
+| `tar_list` | `target_list` |
+| `tar_rep` | `replicate_targets` |
+| `@rep` | `@replicate_targets` |
+| `tar_map_rep` | `map_replicate_targets` |
+| `tar_quarto` | `quarto_target` |
+| `@quarto` | `@quarto_target` |
+| `tar_seed` | `target_seed` |
+| `tar_destroy` | `destroy_target_store` |
+| `tar_make` | `make_targets` |
+| `tar_outdated` | `outdated_targets` |
+| `tar_invalidate` | `invalidate_targets` |
+| `tar_delete` | `delete_targets` |
+| `tar_prune` | `prune_targets` |
+| `tar_restore` | `restore_targets` |
+| `tar_rerun` | `rerun_target` |
+| `tar_errored` | `errored_targets` |
+| `tar_traceback` | `target_traceback` |
+| `tar_workspace` | `target_workspace` |
+| `@tar_workspace` | `@target_workspace` |
+| `tar_progress` | `target_progress` |
+| `tar_poll` | `poll_targets` |
+| `tar_slots` | `target_slots` |
+| `tar_picker` | `pick_targets` |
+| `tar_manifest` | `target_manifest` |
+| `tar_pipelines` | `pipeline_list` |
+| `tar_use_globally!` | `use_pipeline_globally!` |
+| `tar_use_locally!` | `use_pipeline_locally!` |
+| `tar_cache_info` | `target_cache_info` |
+| `tar_cache_prune` | `prune_target_cache` |
+| `tar_cache_clear` | `clear_target_cache` |
+| `tar_reporter` | `progress_reporter` |
+| `tar_mcmc_reporter` | `mcmc_progress_reporter` |
+| `Cache` | `TargetCache` |
+| `LocalCache` | `LocalTargetCache` |
+
+- **Migration rebuilds.** Updating declaration calls (`tar_pipeline` →
+  `assemble_pipeline`, `tar_map` → `map_targets`, `tar_combine` →
+  `combine_targets`, `tar_rep` → `replicate_targets`, `@map` → `@map_targets`,
+  `@rep` → `@replicate_targets`, `@quarto` → `@quarto_target`) and progress
+  reporters (`tar_reporter` → `progress_reporter`, `tar_mcmc_reporter` →
+  `mcmc_progress_reporter`) does not rebuild any targets. Updating calls
+  inside target code (`tar_seed()` → `target_seed()`, `tar_slots()` →
+  `target_slots()`, or `tar_read`/`@tar_load` inside a Quarto document)
+  changes those targets' hashes and rebuilds them once; early cutoff still
+  skips downstream targets whose inputs are unchanged.
+
 ## [0.2.0] - 2026-12-08
 
 The first release as Archer.jl, and the first since v0.1.4. It contains
