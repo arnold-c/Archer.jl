@@ -2,7 +2,7 @@
 # another target (a branch each), and consumers receive the vector of branch
 # values. The function form is in ../branching_functions/_targets.jl.
 #
-#     tar_make(pipeline = :branching_macros)
+#     make_targets(pipeline = :branching_macros)
 
 using Archer
 using ArcherExamples

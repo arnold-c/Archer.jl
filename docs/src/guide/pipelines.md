@@ -1,12 +1,12 @@
 # Declaring pipelines
 
 A pipeline is a set of targets and the dependencies between them. It lives in
-`_targets.jl` at the project root, whose last expression returns it. `tar_make()`,
-`tar_read` and the other functions load that file into a fresh module each time, so nothing
+`_targets.jl` at the project root, whose last expression returns it. `make_targets()`,
+`read_target` and the other functions load that file into a fresh module each time, so nothing
 leaks in from your session.
 
 Each target name can be declared only once in a pipeline. Declaring a name twice, in the
-same block, in two fragments, or through names that `@map`, `tar_map` or `@rep` generate,
+same block, in two fragments, or through names that `@map_targets`, `map_targets` or `@replicate_targets` generate,
 is an error that gives the line of each declaration.
 
 !!! tip "Where to keep code"
@@ -40,6 +40,9 @@ A target's dependencies are the targets its expression refers to:
 - A target's own name means what it means outside the pipeline, so
   `@target summary = summary(fits)` calls the function `summary`. Calling a function that
   has the same name as *another* target is an error, since that name means the target.
+- Block keywords (`@target`, `@map_targets`, `@replicate_targets`, `@quarto_target`) are
+  matched by name inside `@pipeline` and `@targets`, so write them unqualified (not
+  `Archer.@target`).
 
 Options follow the expression: `@target model = fit_model(cleaned)  cue = :always`. They are
 the keyword arguments of [`target`](@ref): `format`, `pattern`, `cue`, `seed`, `slots`,
@@ -59,10 +62,10 @@ end
 
 ## The function form
 
-[`target`](@ref) declares one target and [`tar_pipeline`](@ref) collects them:
+[`target`](@ref) declares one target and [`assemble_pipeline`](@ref) collects them:
 
 ```julia
-tar_pipeline(
+assemble_pipeline(
     target(:raw, () -> load_raw("data.csv")),
     target(:cleaned, raw -> clean(raw)),
     target(:model, cleaned -> fit_model(cleaned)),
@@ -73,7 +76,7 @@ tar_pipeline(
 A target's dependencies are the argument names of its function, which must therefore have
 exactly one method, with positional arguments. Otherwise pass them explicitly with
 `deps = [...]`; the values are then passed positionally in that order. Argument names
-starting with `_` are reserved. `tar_pipeline` accepts targets and (nested) collections of
+starting with `_` are reserved. `assemble_pipeline` accepts targets and (nested) collections of
 them, so the targets can be built in separate statements or vectors:
 
 ```julia
@@ -85,14 +88,14 @@ modelling = [
     target(:model, cleaned -> fit_model(cleaned)),
     target(:summary, model -> summarize(model)),
 ]
-tar_pipeline(loading, modelling; seed = 2026)
+assemble_pipeline(loading, modelling; seed = 2026)
 ```
 
 ## Fragments
 
 [`@targets`](@ref) declares part of a pipeline as a [`Fragment`](@ref), so each analysis
 can live in its own file or be returned by a function. Names are resolved when
-`tar_pipeline` (or `@pipeline`) puts the fragments together, so fragments can refer to each
+`assemble_pipeline` (or `@pipeline`) puts the fragments together, so fragments can refer to each
 other's targets:
 
 ```julia
@@ -107,7 +110,7 @@ include("loading.jl")
 modelling = @targets begin
     @target model = fit_model(cleaned)      # `cleaned` comes from the other fragment
 end
-tar_pipeline(loading, modelling)
+assemble_pipeline(loading, modelling)
 ```
 
 Variables assigned in a block (`directory = "output"`) are visible only in that block.
@@ -117,12 +120,12 @@ from its pipeline.
 ## Static branching
 
 Static branching declares the same targets once per value of a list written in the script.
-Inside a block, [`@map`](@ref) does this:
+Inside a block, [`@map_targets`](@ref) does this:
 
 ```julia
 @pipeline begin
     @target data = load_data()
-    @map((ols = OLS(), lasso = Lasso(0.1))) do model
+    @map_targets((ols = OLS(), lasso = Lasso(0.1))) do model
         @target fit     = fit_model(model, data)   # fit_ols, fit_lasso
         @target summary = summarize(fit)           # summary_ols uses fit_ols, ...
     end
@@ -130,32 +133,32 @@ Inside a block, [`@map`](@ref) does this:
 end
 ```
 
-Within a branch, a name means that branch's target. Outside the `@map`, a template's name
-means all of its targets, as a `NamedTuple` keyed by suffix. `@map`s nest, and with
+Within a branch, a name means that branch's target. Outside the `@map_targets`, a template's name
+means all of its targets, as a `NamedTuple` keyed by suffix. `@map_targets` blocks nest, and with
 `prefix = true` the suffix goes first (`real_fit` rather than `fit_real`).
 
-In the function form, [`tar_map`](@ref) calls a template once per value and suffixes the
+In the function form, [`map_targets`](@ref) calls a template once per value and suffixes the
 names of the targets it returns. Dependencies between targets of the same template get the
-same suffix, so they can still be written as argument names. [`tar_combine`](@ref) collects
+same suffix, so they can still be written as argument names. [`combine_targets`](@ref) collects
 a group:
 
 ```julia
-m = tar_map((ols = OLS(), lasso = Lasso(0.1))) do model
+m = map_targets((ols = OLS(), lasso = Lasso(0.1))) do model
     (
         target(:fit, data -> fit_model(model, data)),    # fit_ols, fit_lasso
         target(:summary, fit -> summarize(fit)),         # summary_ols, summary_lasso
     )
 end
-tar_pipeline(
+assemble_pipeline(
     target(:data, () -> load_data()),
     m,
-    tar_combine(:all_summaries, (xs...) -> collect(xs), m.summary),
+    combine_targets(:all_summaries, (xs...) -> collect(xs), m.summary),
 )
 ```
 
-Prefer `tar_map` to a comprehension of `target(...)` calls that builds the names itself:
-only targets made by `@map` or `tar_map` can be selected by their template name
-(`names = [:fit]`) and are grouped while they run in `tar_make`'s footer (see
+Prefer `map_targets` to a comprehension of `target(...)` calls that builds the names itself:
+only targets made by `@map_targets` or `map_targets` can be selected by their template name
+(`names = [:fit]`) and are grouped while they run in `make_targets`'s footer (see
 [Running builds](builds.md)).
 
 Suffixes are the keys of a `NamedTuple` or `Dict`; otherwise the values themselves when
@@ -163,27 +166,27 @@ they are symbols, strings, integers or tuples of those (`Iterators.product` cros
 `fit_ols_1`); otherwise positions. Override them with `names = [...]` or
 `names = v -> ...`.
 
-A template name also works in every `names` keyword: `tar_make(names = [:fit])`,
-`tar_invalidate(names = :fit)` and `tar_delete(names = :fit)` act on all of its targets,
+A template name also works in every `names` keyword: `make_targets(names = [:fit])`,
+`invalidate_targets(names = :fit)` and `delete_targets(names = :fit)` act on all of its targets,
 while a generated name such as `:fit_ols` acts on that one alone.
 
 See the [static branching example](../examples/mapping.md), and [MCMC chains with
-progress](../examples/mcmc_chains.md), which declares one target per chain with `@map`.
+progress](../examples/mcmc_chains.md), which declares one target per chain with `@map_targets`.
 
 ## Replication
 
-[`@rep`](@ref) (or [`tar_rep`](@ref)) evaluates an expression many times, in batches, each
+[`@replicate_targets`](@ref) (or [`replicate_targets`](@ref)) evaluates an expression many times, in batches, each
 replication with its own seed:
 
 ```julia
 @pipeline begin
     @target priors = default_priors()
-    @rep null = simulate_null(priors)  batches = 10  reps = 100
+    @replicate_targets null = simulate_null(priors)  batches = 10  reps = 100
 end
 ```
 
 This declares `null_batch` (the batch numbers), `null_batches` (one branch per batch) and
 `null`, the vector of all 1,000 replications in order, which is what consumers should use.
-Results do not depend on how the work is batched. Inside a `@map`, `@rep` replicates per
-value, as [`tar_map_rep`](@ref) does. See the [replication
+Results do not depend on how the work is batched. Inside a `@map_targets`, `@replicate_targets` replicates per
+value, as [`map_replicate_targets`](@ref) does. See the [replication
 example](../examples/replication.md).

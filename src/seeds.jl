@@ -8,17 +8,19 @@
 ## interfere.
 
 const CURRENT_SEED = ScopedValue{Union{Nothing, UInt64}}(nothing)
+"The parent target's seed (for branching targets, independent of branch id)."
+const CURRENT_TARGET_SEED = ScopedValue{Union{Nothing, UInt64}}(nothing)
 
 """
-    target_seed(pipeline_seed, key)
+    derive_target_seed(pipeline_seed, key)
 
 The seed of the target or branch stored under `key` (`name` or `"name/id"`).
 Branch ids come from element hashes, so a branch keeps its seed when the
 pattern is reordered or extended.
 """
-target_seed(pipeline_seed::Integer, key) = parse(
+derive_target_seed(pipeline_seed::Integer, key) = parse(
     UInt64,
-    canonical_hash((:seed, Int(pipeline_seed), string(key)))[1:16];
+    canonical_hash((:seed, Int(pipeline_seed % Int), string(key)))[1:16];
     base = 16,
 )
 
@@ -27,25 +29,25 @@ function resolve_seed(p::Pipeline, t::Target, key = t.name)
     seed = t.seed
     seed === nothing && return nothing
     seed isa Int && return seed % UInt64
-    return target_seed(p.seed, key) # :auto
+    return derive_target_seed(p.seed, key) # :auto
 end
 
 "How a seed is recorded in metadata."
 seed_string(seed::Union{Nothing, UInt64}) = seed === nothing ? "" : string(seed)
 
 """
-    tar_seed()
+    target_seed()
 
 The seed of the target that is currently running, as a `UInt64`, for creating
-your own random stream, e.g. `StableRNG(tar_seed())` when results must be
+your own random stream, e.g. `StableRNG(target_seed())` when results must be
 identical across Julia versions (the default RNG stream may change between
 releases). Tasks the target spawns see the same value. Errors outside a seeded
 target.
 """
-function tar_seed()
+function target_seed()
     seed = CURRENT_SEED[]
     seed === nothing &&
-        error("tar_seed() is only available while a target with a seed is running")
+        error("target_seed() is only available while a target with a seed is running")
     return seed
 end
 
@@ -68,22 +70,22 @@ function call_target(f, args, seed::Union{Nothing, UInt64})
 end
 
 @testitem "target seeds are stable, distinct and pinnable" begin
-    using Archer: target_seed, resolve_seed, call_target
-    @test target_seed(0, :a) == target_seed(0, :a)
-    @test target_seed(0, :a) != target_seed(0, :b)
-    @test target_seed(0, :a) != target_seed(1, :a)
-    p = tar_pipeline(
+    using Archer: derive_target_seed, resolve_seed, call_target
+    @test derive_target_seed(0, :a) == derive_target_seed(0, :a)
+    @test derive_target_seed(0, :a) != derive_target_seed(0, :b)
+    @test derive_target_seed(0, :a) != derive_target_seed(1, :a)
+    p = assemble_pipeline(
         target(:a, () -> 1),
         target(:b, () -> 1; seed = 7),
         target(:c, () -> 1; seed = nothing),
     )
-    @test resolve_seed(p, p.targets[1]) == target_seed(0, :a)
-    @test resolve_seed(p, p.targets[1], "a/1234") == target_seed(0, "a/1234")
+    @test resolve_seed(p, p.targets[1]) == derive_target_seed(0, :a)
+    @test resolve_seed(p, p.targets[1], "a/1234") == derive_target_seed(0, "a/1234")
     @test resolve_seed(p, p.targets[2]) == UInt64(7)
     @test resolve_seed(p, p.targets[3]) === nothing
     @test call_target(rand, (), UInt64(1)) == call_target(rand, (), UInt64(1))
-    @test call_target(tar_seed, (), UInt64(5)) == 5
-    @test_throws "only available" tar_seed()
+    @test call_target(target_seed, (), UInt64(5)) == 5
+    @test_throws "only available" target_seed()
     @test_throws DomainError call_target(sqrt, (-1.0,), UInt64(1))
 end
 
@@ -101,7 +103,7 @@ end
     using Archer: call_target
     f() = fetch.([Threads.@spawn(rand()) for _ in 1:4])
     @test call_target(f, (), UInt64(3)) == call_target(f, (), UInt64(3))
-    @test call_target(() -> fetch(Threads.@spawn tar_seed()), (), UInt64(9)) == 9
+    @test call_target(() -> fetch(Threads.@spawn target_seed()), (), UInt64(9)) == 9
 end
 
 @testitem "random targets give the same values however they are built" setup = [
@@ -113,7 +115,7 @@ end
         :b => target(:b, () -> rand(3)),
         :c => target(:c, (a, b) -> a + sum(b) + rand()),
     )
-    p = tar_pipeline([ts[n] for n in $order]...; seed = $seed)
+    p = assemble_pipeline([ts[n] for n in $order]...; seed = $seed)
     """
     full = mktempdir()
     build_source(code("[:a, :b, :c]"), full)
@@ -152,7 +154,7 @@ end
             )
             for (i, b) in enumerate(backs)
         ]
-        return tar_pipeline(
+        return assemble_pipeline(
             targets[order]...,
             target(:grid, () -> grid),
             target(:draws, grid -> grid + rand(); pattern = :grid);
@@ -161,10 +163,10 @@ end
     end
     function build(p; kwargs...)
         store = joinpath(mktempdir(), "_targets")
-        tar_make(p; store, root = dirname(store), io = devnull, kwargs...)
+        make_targets(p; store, root = dirname(store), io = devnull, kwargs...)
         return store
     end
-    branch_values(grid, store) = Dict(zip(grid, tar_read(:draws; store)))
+    branch_values(grid, store) = Dict(zip(grid, read_target(:draws; store)))
 
     report = @check config = check_config(;
         max_examples = 20,
@@ -189,7 +191,7 @@ end
             jobs,
         )
         all(
-            r -> tar_read(r; store = other) == tar_read(r; store = reference),
+            r -> read_target(r; store = other) == read_target(r; store = reference),
             names,
         ) || return false
         before, after = branch_values(grid, reference), branch_values(moved, other)
@@ -202,7 +204,7 @@ end
     SourceFixtures,
 ] begin
     code(elements) = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:grid, () -> $elements),
         target(:draws, grid -> grid + rand(); pattern = :grid),
     )

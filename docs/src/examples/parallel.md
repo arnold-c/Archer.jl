@@ -27,31 +27,31 @@ threads](../guide/parallel.md#Jobs-and-threads)).
 Start Julia with threads (`julia --project=. -t 4`), then:
 
 ```julia
-tar_use_globally!(:parallel_macros)
-tar_make(jobs = 4)
+use_pipeline_globally!(:parallel_macros)
+make_targets(jobs = 4)
 ```
 
 | Call | Gives |
 | --- | --- |
-| `tar_make(jobs = 1, force = true)` | `squares` one branch at a time: about 4 s |
-| `tar_make(jobs = 4, force = true)` | 4 branches at a time: about 1 s |
-| `tar_read(:exclusive)` | `4` after `jobs = 4`: `slots = :all` gave it every slot, so nothing ran alongside it |
-| `tar_read(:on_main)` | `"ran in the task that called tar_make"` |
-| `tar_read(:noise)` | the same 3 numbers whatever `jobs` |
-| `tar_make(jobs = 4, force = true, check_mutation = true)` | also checks that no target modifies its arguments |
+| `make_targets(jobs = 1, force = true)` | `squares` one branch at a time: about 4 s |
+| `make_targets(jobs = 4, force = true)` | 4 branches at a time: about 1 s |
+| `read_target(:exclusive)` | `4` after `jobs = 4`: `slots = :all` gave it every slot, so nothing ran alongside it |
+| `read_target(:on_main)` | `"ran in the task that called make_targets"` |
+| `read_target(:noise)` | the same 3 numbers whatever `jobs` |
+| `make_targets(jobs = 4, force = true, check_mutation = true)` | also checks that no target modifies its arguments |
 
 ## On worker processes
 
 ```julia
 using Distributed
 addprocs(2; exeflags = "--project=$(Base.active_project())")
-tar_use_globally!(:parallel_macros)
-tar_make(executor = DistributedExecutor(workers()), force = true)
+use_pipeline_globally!(:parallel_macros)
+make_targets(executor = DistributedExecutor(workers()), force = true)
 ```
 
 - Each worker loads the current pipeline's script itself, so make the pipeline current
-  with `tar_use_globally!` before the build.
-- `tar_read(:exclusive)` is now `1`: a target runs on one worker, which has one slot by
+  with `use_pipeline_globally!` before the build.
+- `read_target(:exclusive)` is now `1`: a target runs on one worker, which has one slot by
   default. `slots = :all` still keeps the other worker idle while it runs.
 - `on_main` still runs in your session, not on a worker.
 - `noise` is the same again: seeds do not depend on where a target runs.

@@ -1,7 +1,7 @@
 ## Macro sugar
 ##
 ## `@targets` turns a block of `@target name = expression options...` lines into
-## a `Fragment` of declarations, and `@pipeline` passes one to `tar_pipeline`.
+## a `Fragment` of declarations, and `@pipeline` passes one to `assemble_pipeline`.
 ## Each expression's free names are found with ExpressionExplorer (after
 ## expanding its macros), so names it binds itself (comprehension variables,
 ## lambda arguments, `let` and `do` bindings) are never dependencies. Names the
@@ -29,65 +29,65 @@ macro target(args...)
 end
 
 """
-    @quarto name = "path.qmd" [option = value ...]
-    @quarto "path.qmd" [option = value ...]
+    @quarto_target name = "path.qmd" [option = value ...]
+    @quarto_target "path.qmd" [option = value ...]
 
-Declare a [`tar_quarto`](@ref) report inside [`@targets`](@ref) or
+Declare a [`quarto_target`](@ref) report inside [`@targets`](@ref) or
 [`@pipeline`](@ref); the second form names it after the file
 (`reports/summary.qmd` is `summary`). Options are the keyword arguments of
-`tar_quarto`. Elsewhere, call `tar_quarto`.
+`quarto_target`. Elsewhere, call `quarto_target`.
 """
-macro quarto(args...)
+macro quarto_target(args...)
     error(
-        "@quarto can only be used inside @targets or @pipeline; use `tar_quarto(name, path)` " *
+        "@quarto_target can only be used inside @targets or @pipeline; use `quarto_target(name, path)` " *
             "to declare a report on its own",
     )
 end
 
 """
-    @map(values; names = nothing, prefix = false) do value
+    @map_targets(values; names = nothing, prefix = false) do value
         @target ...
         ...
     end
 
 Inside [`@targets`](@ref) or [`@pipeline`](@ref), declare the block's targets
-once for each element of `values`, as [`tar_map`](@ref) does: each name gets
+once for each element of `values`, as [`map_targets`](@ref) does: each name gets
 the element's suffix (`fit_ols`), or, with `prefix = true`, starts with it
-(`ols_fit`). `names` chooses the suffixes, as in `tar_map`. The block may use
+(`ols_fit`). `names` chooses the suffixes, as in `map_targets`. The block may use
 `value`, assign variables and splice in fragments, like any `@targets` block,
-and `@map`s nest.
+and `@map_targets` blocks nest.
 
-Within a branch, a name refers to that branch's target. Outside the `@map`, a
+Within a branch, a name refers to that branch's target. Outside the `@map_targets`, a
 template's name refers to all of its targets: its value is a `NamedTuple`
-keyed by suffix (nested for nested `@map`s), so `collect(chain)` gives the
+keyed by suffix (nested for nested `@map_targets` blocks), so `collect(chain)` gives the
 values in order.
 """
-macro map(args...)
+macro map_targets(args...)
     error(
-        "@map can only be used inside @targets or @pipeline, as `@map(values) do value ... end`; " *
-            "use `tar_map` to map targets on their own",
+        "@map_targets can only be used inside @targets or @pipeline, as `@map_targets(values) do value ... end`; " *
+            "use `map_targets` to map targets on their own",
     )
 end
 
 """
-    @rep name = expression batches = ... reps = ... [options...]
+    @replicate_targets name = expression batches = ... reps = ... [options...]
 
-Inside [`@targets`](@ref) or [`@pipeline`](@ref), [`tar_rep`](@ref) of
+Inside [`@targets`](@ref) or [`@pipeline`](@ref), [`replicate_targets`](@ref) of
 `expression`: it is evaluated `batches * reps` times, as `batches` branches of
 `reps` replications, each with its own seed. Declares `name_batch`,
-`name_batches` and `name`, the vector of all replications, as `tar_rep` does;
+`name_batches` and `name`, the vector of all replications, as `replicate_targets` does;
 the other options are [`target`](@ref)'s, for the branching target.
 """
-macro rep(args...)
+macro replicate_targets(args...)
     error(
-        "@rep can only be used inside @targets or @pipeline; use `tar_rep(name, f; batches, reps)` " *
+        "@replicate_targets can only be used inside @targets or @pipeline; use `replicate_targets(name, f; batches, reps)` " *
             "to declare replications on their own",
     )
 end
 
 ## Parsing a block
 
-"`@target` (`kind` is `:target`) or `@rep` (`:rep`)."
+"`@target` (`kind` is `:target`) or `@replicate_targets` (`:rep`)."
 struct TargetLine
     kind::Symbol
     name::Symbol
@@ -122,7 +122,7 @@ struct SpliceLine
     line::LineNumberNode
 end
 
-"`@map(values; options...) do arguments ... end`, with its parsed block."
+"`@map_targets(values; options...) do arguments ... end`, with its parsed block."
 struct MapLine
     values::Any
     options::Vector{Pair{Symbol, Any}}
@@ -141,7 +141,21 @@ struct Block
     targets::Set{Symbol}
 end
 
-location_prefix(line::LineNumberNode) = "$(something(line.file, :none)):$(line.line): "
+location_prefix(line::LineNumberNode) = location(line) * ": "
+
+function parse_macro_options(opts, allowed, line::LineNumberNode, describe_bad)
+    options = Pair{Symbol, Any}[]
+    seen = Set{Symbol}()
+    for opt in opts
+        (Meta.isexpr(opt, :(=)) && opt.args[1] isa Symbol && (allowed === nothing || is_option(opt.args[1], allowed))) ||
+            error(location_prefix(line) * describe_bad(opt))
+        k = opt.args[1]::Symbol
+        k in seen && error(location_prefix(line) * "duplicate option `$k`")
+        push!(seen, k)
+        push!(options, k => opt.args[2])
+    end
+    return options
+end
 
 function parse_quarto_line(ex, line::LineNumberNode)
     args = Any[a for a in ex.args[3:end] if !(a isa LineNumberNode)]
@@ -153,20 +167,16 @@ function parse_quarto_line(ex, line::LineNumberNode)
     else
         error(
             location_prefix(line) *
-                "expected `@quarto name = \"path.qmd\"` or " *
-                "`@quarto \"path.qmd\"`, got `$(ex)`",
+                "expected `@quarto_target name = \"path.qmd\"` or " *
+                "`@quarto_target \"path.qmd\"`, got `$(ex)`",
         )
     end
-    options = Pair{Symbol, Any}[]
-    for opt in args[2:end]
-        (Meta.isexpr(opt, :(=)) && opt.args[1] isa Symbol) ||
-            error(
-                location_prefix(line) *
-                    "in `@quarto $name`, expected an option like " *
-                    "`quarto_args = [\"--to\", \"pdf\"]`, got `$opt`",
-            )
-        push!(options, opt.args[1] => opt.args[2])
-    end
+    options = parse_macro_options(
+        args[2:end],
+        nothing,
+        line,
+        opt -> "in `@quarto_target $name`, expected an option like `quarto_args = [\"--to\", \"pdf\"]`, got `$opt`",
+    )
     return QuartoLine(name, path, options, line)
 end
 
@@ -182,7 +192,7 @@ const TARGET_OPTIONS = (
     :retry_delay,
 )
 const REP_OPTIONS = (:batches, :reps, filter(!=(:pattern), TARGET_OPTIONS)...)
-const PIPELINE_OPTIONS = (:track, :seed)
+const PIPELINE_OPTIONS = (:track, :seed, :ignore)
 
 # Dispatch: `in` compares with `==`, which inference allows to be `missing` for
 # the untyped left side of an option
@@ -194,9 +204,10 @@ const IMPORT_OPTIONS = (:from, :check)
 
 function parse_target_line(ex, line::LineNumberNode; kind::Symbol = :target)
     args = Any[a for a in ex.args[3:end] if !(a isa LineNumberNode)]
+    macro_label = kind === :target ? "@target" : "@replicate_targets"
     usage = kind === :target ?
         "expected `@target name = expression` or `@target name from = ...`" :
-        "expected `@$kind name = expression`"
+        "expected `$macro_label name = expression`"
     kind === :target &&
         !isempty(args) &&
         args[1] isa Symbol && return parse_import_line(args, line, usage, ex)
@@ -204,47 +215,82 @@ function parse_target_line(ex, line::LineNumberNode; kind::Symbol = :target)
         error(location_prefix(line) * "$usage, got `$(ex)`")
     name, body = args[1].args
     allowed = kind === :rep ? REP_OPTIONS : TARGET_OPTIONS
-    options = Pair{Symbol, Any}[]
-    for opt in args[2:end]
-        (Meta.isexpr(opt, :(=)) && is_option(opt.args[1], allowed)) ||
-            error(
-                location_prefix(line) *
-                    "in `@$kind $name`, expected an option like " *
-                    "`format = :file`, `pattern = other` or `cue = :always`, got `$opt`",
-            )
-        push!(options, opt.args[1] => opt.args[2])
-    end
+    options = parse_macro_options(
+        args[2:end],
+        allowed,
+        line,
+        opt -> "in `$macro_label $name`, expected an option like `format = :file`, `pattern = other` or `cue = :always`, got `$opt`",
+    )
     kind === :rep &&
         !issubset((:batches, :reps), first.(options)) &&
-        error(location_prefix(line) * "`@rep $name` needs `batches = ...` and `reps = ...`")
+        error(location_prefix(line) * "`$macro_label $name` needs `batches = ...` and `reps = ...`")
     return TargetLine(kind, name, body, options, line)
 end
 
 function parse_import_line(args, line::LineNumberNode, usage, ex)
     name = args[1]
-    options = Pair{Symbol, Any}[]
-    for opt in args[2:end]
-        (Meta.isexpr(opt, :(=)) && is_option(opt.args[1], IMPORT_OPTIONS)) ||
-            error(
-                location_prefix(line) *
-                    "in `@target $name`, an import takes only `from = ...` and " *
-                    "`check = ...`, got `$opt`",
-            )
-        push!(options, opt.args[1] => opt.args[2])
-    end
+    options = parse_macro_options(
+        args[2:end],
+        IMPORT_OPTIONS,
+        line,
+        opt -> "in `@target $name`, an import takes only `from = ...` and `check = ...`, got `$opt`",
+    )
     :from in first.(options) || error(location_prefix(line) * "$usage, got `$(ex)`")
     return ImportLine(name, options, line)
 end
 
 is_macro_line(ex, name) = Meta.isexpr(ex, :macrocall) && ex.args[1] === Symbol(name)
 
+const BLOCK_MACROS = (
+    Symbol("@target") => Symbol("@target"),
+    Symbol("@replicate_targets") => Symbol("@replicate_targets"),
+    Symbol("@quarto_target") => Symbol("@quarto_target"),
+    Symbol("@map_targets") => Symbol("@map_targets"),
+    Symbol("@rep") => Symbol("@replicate_targets"),
+    Symbol("@quarto") => Symbol("@quarto_target"),
+    Symbol("@map") => Symbol("@map_targets"),
+)
+
+function qualified_block_macro(ex)
+    call = Meta.isexpr(ex, :do) ? ex.args[1] : ex
+    Meta.isexpr(call, :macrocall) || return nothing
+    head = call.args[1]
+    if Meta.isexpr(head, :.) &&
+            length(head.args) == 2 &&
+            head.args[1] === :Archer &&
+            head.args[2] isa QuoteNode
+        name = head.args[2].value
+        if name isa Symbol
+            for (written, canonical) in BLOCK_MACROS
+                name === written && return (written, canonical)
+            end
+        end
+    end
+    return nothing
+end
+
+function warn_deprecated_block_macros(deprecations::Vector{Tuple{Symbol, Symbol}})
+    for (old, new) in deprecations
+        Base.depwarn(
+            "`$old` inside @pipeline/@targets is deprecated, use `$new` instead.",
+            old;
+            force = true,
+        )
+    end
+    return nothing
+end
+
 # `f(x) = ...` defines a function, which belongs outside the block.
 is_assignment(ex) = Meta.isexpr(ex, :(=)) && !Meta.isexpr(ex.args[1], (:call, :where))
 
 const MAP_OPTIONS = (:names, :prefix)
 
-function parse_map_line(ex, line::LineNumberNode)
-    usage = "expected `@map(values; names = ..., prefix = ...) do value ... end`"
+function parse_map_line(
+    ex,
+    line::LineNumberNode,
+    deprecations::Vector{Tuple{Symbol, Symbol}},
+)
+    usage = "expected `@map_targets(values; names = ..., prefix = ...) do value ... end`"
     Meta.isexpr(ex, :do) || error(location_prefix(line) * usage * ", got `$ex`")
     call, lambda = ex.args
     args = Any[a for a in call.args[3:end] if !(a isa LineNumberNode)]
@@ -252,8 +298,16 @@ function parse_map_line(ex, line::LineNumberNode)
     positional = Any[]
     for a in args
         if Meta.isexpr(a, :parameters)
-            append!(options, (kw.args[1] => kw.args[2] for kw in a.args))
-        elseif Meta.isexpr(a, (:(=), :kw))
+            for kw in a.args
+                if kw isa Symbol
+                    push!(options, kw => kw)
+                elseif Meta.isexpr(kw, (:kw, :(=))) && kw.args[1] isa Symbol
+                    push!(options, kw.args[1] => kw.args[2])
+                else
+                    error(location_prefix(line) * "@map_targets accepts `names` and `prefix`, got `$kw`")
+                end
+            end
+        elseif Meta.isexpr(a, (:(=), :kw)) && a.args[1] isa Symbol
             push!(options, a.args[1] => a.args[2])
         else
             push!(positional, a)
@@ -261,10 +315,10 @@ function parse_map_line(ex, line::LineNumberNode)
     end
     length(positional) == 1 || error(location_prefix(line) * usage * ", got `$call`")
     for (k, _) in options
-        k in MAP_OPTIONS ||
+        is_option(k, MAP_OPTIONS) ||
             error(
                 location_prefix(line) *
-                    "@map accepts the options `names` and `prefix`, got `$k`",
+                    "@map_targets accepts the options `names` and `prefix`, got `$k`",
             )
     end
     arguments, body = lambda.args
@@ -272,26 +326,55 @@ function parse_map_line(ex, line::LineNumberNode)
         only(positional),
         options,
         arguments,
-        parse_map_body(body, arguments),
+        parse_map_body(body, arguments, deprecations),
         line,
     )
 end
 
-function parse_map_body(body, arguments::Expr)
+function parse_map_body(
+    body,
+    arguments::Expr,
+    deprecations::Vector{Tuple{Symbol, Symbol}},
+)
     names = collect(
         ExpressionExplorer.compute_reactive_node(Expr(:(=), arguments, 0)).definitions,
     )
-    return parse_block(body; arguments = names)
+    return parse_block(body; arguments = names, deprecations)
 end
 
-function parse_line(ex, line::LineNumberNode)
+function parse_line(
+    ex,
+    line::LineNumberNode,
+    deprecations::Vector{Tuple{Symbol, Symbol}},
+)
+    q = qualified_block_macro(ex)
+    if q !== nothing
+        written, canonical = q
+        error(
+            location_prefix(line) *
+                "write `$canonical`, not `Archer.$written`, inside @pipeline/@targets",
+        )
+    end
     is_macro_line(ex, "@target") && return parse_target_line(ex, line)
-    is_macro_line(ex, "@rep") && return parse_target_line(ex, line; kind = :rep)
-    is_macro_line(ex, "@quarto") && return parse_quarto_line(ex, line)
+    is_macro_line(ex, "@replicate_targets") && return parse_target_line(ex, line; kind = :rep)
+    if is_macro_line(ex, "@rep")
+        push!(deprecations, (Symbol("@rep"), Symbol("@replicate_targets")))
+        return parse_target_line(ex, line; kind = :rep)
+    end
+    is_macro_line(ex, "@quarto_target") && return parse_quarto_line(ex, line)
+    if is_macro_line(ex, "@quarto")
+        push!(deprecations, (Symbol("@quarto"), Symbol("@quarto_target")))
+        return parse_quarto_line(ex, line)
+    end
     (
-        is_macro_line(ex, "@map") ||
+        is_macro_line(ex, "@map_targets") ||
+            (Meta.isexpr(ex, :do) && is_macro_line(ex.args[1], "@map_targets"))
+    ) && return parse_map_line(ex, line, deprecations)
+    if is_macro_line(ex, "@map") ||
             (Meta.isexpr(ex, :do) && is_macro_line(ex.args[1], "@map"))
-    ) && return parse_map_line(ex, line)
+        push!(deprecations, (Symbol("@map"), Symbol("@map_targets")))
+        return parse_map_line(ex, line, deprecations)
+    end
     is_assignment(ex) && return AssignLine(ex, line)
     Meta.isexpr(ex, :(=)) &&
         error(
@@ -306,7 +389,7 @@ declared_names(t::TargetLine) = t.kind === :rep ?
     [t.name]
 declared_names(q::QuartoLine) = [q.name]
 declared_names(i::ImportLine) = [i.name]
-# A @map's templates are names of the enclosing block too (each its group).
+# A @map_targets's templates are names of the enclosing block too (each its group).
 declared_names(m::MapLine) = collect(m.body.targets)
 declared_names(_) = Symbol[]
 
@@ -321,14 +404,18 @@ function assigned_names(a::AssignLine)
 end
 assigned_names(_) = Symbol[]
 
-function parse_block(block::Expr; arguments = Symbol[])
+function parse_block(
+    block::Expr;
+    arguments = Symbol[],
+    deprecations::Vector{Tuple{Symbol, Symbol}} = Tuple{Symbol, Symbol}[],
+)
     items = Any[]
     line = LineNumberNode(0, :none)
     for ex in block.args
         if ex isa LineNumberNode
             line = ex
         else
-            push!(items, parse_line(ex, line))
+            push!(items, parse_line(ex, line, deprecations))
         end
     end
     locals = Set{Symbol}(arguments)
@@ -512,7 +599,7 @@ end
 function quarto_code(q::QuartoLine)
     report = Expr(
         :call,
-        GlobalRef(@__MODULE__, :tar_quarto),
+        GlobalRef(@__MODULE__, :quarto_target),
         keywords(q.options),
         QuoteNode(q.name),
         q.path,
@@ -572,20 +659,23 @@ end
 function fragment_code(block, mod::Module, caller::AbstractString)
     Meta.isexpr(block, :block) ||
         error("$caller expects a `begin ... end` block of @target lines, got `$block`")
-    code = Expr(:let, Expr(:block), block_code(parse_block(block), Block[], mod))
+    deprecations = Tuple{Symbol, Symbol}[]
+    parsed = parse_block(block; deprecations)
+    warn_deprecated_block_macros(deprecations)
+    code = Expr(:let, Expr(:block), block_code(parsed, Block[], mod))
     return Expr(:call, GlobalRef(@__MODULE__, :Fragment), code)
 end
 
 """
     @targets begin
         @target name = expression [options...]
-        @quarto name = "report.qmd" [options...]
+        @quarto_target name = "report.qmd" [options...]
         variable = value
         other_fragment
         ...
     end
 
-A [`Fragment`](@ref) of targets, to pass to [`tar_pipeline`](@ref) (or to
+A [`Fragment`](@ref) of targets, to pass to [`assemble_pipeline`](@ref) (or to
 splice into another block). Each `@target`'s dependencies are the targets its
 expression refers to: names its expression binds itself (comprehension
 variables, lambda arguments, `let` bindings, ...) and variables of the block
@@ -593,7 +683,7 @@ are not targets. A name that is neither a target nor defined where the block
 is written is an error when the pipeline is assembled, so fragments in
 different files can refer to each other's targets.
 
-Besides `@target` and [`@quarto`](@ref) lines, a block may assign variables
+Besides `@target` and [`@quarto_target`](@ref) lines, a block may assign variables
 that its targets share (`directory = "output"`), and contain expressions whose
 value is a fragment, a target or a collection of them, such as a fragment
 returned by a function. Each `@target`'s expression is what gets hashed, so
@@ -612,14 +702,14 @@ end
 """
     @pipeline [track = [...]] [seed = ...] begin
         @target name = expression [format = ...] [pattern = ...] [cue = ...] [seed = ...]
-        @quarto name = "report.qmd" [options...]
+        @quarto_target name = "report.qmd" [options...]
         ...
     end
 
-[`tar_pipeline`](@ref) of the [`@targets`](@ref) fragment the block declares,
+[`assemble_pipeline`](@ref) of the [`@targets`](@ref) fragment the block declares,
 with the given options.
 
-When `tar_make` and the other functions load a pipeline script, a `@pipeline`
+When `make_targets` and the other functions load a pipeline script, a `@pipeline`
 or `@targets` block written at its top level runs one line at a time, which is
 much faster for large blocks and declares the same targets with the same
 hashes.
@@ -631,13 +721,13 @@ macro pipeline(args...)
     return esc(pipeline_call(keywords, fragment))
 end
 
-"The keyword arguments of `tar_pipeline` that `@pipeline`'s `options` give."
+"The keyword arguments of `assemble_pipeline` that `@pipeline`'s `options` give."
 pipeline_keywords(options) = Expr(
     :parameters,
     map(options) do opt
         (Meta.isexpr(opt, :(=)) && is_option(opt.args[1], PIPELINE_OPTIONS)) ||
             error(
-                "@pipeline accepts only `track = [...]` and `seed = ...` options before its block, got `$opt`",
+                "@pipeline accepts only `track = [...]`, `seed = ...` and `ignore = [...]` options before its block, got `$opt`",
             )
         return Expr(:kw, opt.args[1], opt.args[2])
     end...,
@@ -645,7 +735,7 @@ pipeline_keywords(options) = Expr(
 
 pipeline_call(keywords::Expr, fragment) = Expr(
     :call,
-    GlobalRef(@__MODULE__, :tar_pipeline),
+    GlobalRef(@__MODULE__, :assemble_pipeline),
     keywords,
     fragment,
 )
@@ -736,7 +826,8 @@ statements assign.)
 """
 function split_block(block, mod::Module)
     Meta.isexpr(block, :block) || return nothing
-    b = parse_block(block)
+    deprecations = Tuple{Symbol, Symbol}[]
+    b = parse_block(block; deprecations)
     lines = [ex for ex in block.args if !(ex isa LineNumberNode)]
     assigned = map(assigned_names, b.items)
     all_assigned = reduce(vcat, assigned; init = Symbol[])
@@ -758,7 +849,10 @@ function split_block(block, mod::Module)
         push!(code, item.line, line_code(item, names, bindings, context))
         append!(defined, names)
     end
+    # Release block-local references from the top-level dict once all closures captured them.
+    push!(code, Expr(:call, GlobalRef(Base, :empty!), variables))
     fragment = Expr(:call, GlobalRef(@__MODULE__, :Fragment), declarations)
+    warn_deprecated_block_macros(deprecations)
     return code, fragment
 end
 
@@ -810,7 +904,7 @@ end
         @target other = 5
         @target model = fit(clean, other) cue = :always
     end
-    q = tar_pipeline(
+    q = assemble_pipeline(
         target(:raw, () -> 10),
         target(:clean, raw -> raw + 1),
         target(:other, () -> 5),
@@ -828,7 +922,7 @@ end
     end
     @test_call Archer.fragment_code(block, @__MODULE__, "@pipeline")
     @test_call Archer.split_toplevel(@__MODULE__, :(p = @pipeline seed = 1 $block))
-    @test_call tar_pipeline(
+    @test_call assemble_pipeline(
         @targets begin
             @target raw = 10
             @target model = fit(raw, 2)
@@ -938,7 +1032,7 @@ end
         @test occursin(r":\d+ and .*:\d+\)", msg)
         @test occursin("declared only once", msg)
     end
-    # in another fragment, as a target(), from a @map or from a @rep
+    # in another fragment, as a target(), from a @map_targets or from a @replicate_targets
     Core.eval(
         m,
         :(
@@ -985,7 +1079,7 @@ end
         duplicated(
             :(
                 @pipeline begin
-                    @map((p = 1, q = 2)) do v
+                    @map_targets((p = 1, q = 2)) do v
                         @target a = v
                     end
                     @target a_p = 3
@@ -998,14 +1092,14 @@ end
         duplicated(
             :(
                 @pipeline begin
-                    @rep a = rand() batches = 2 reps = 2
+                    @replicate_targets a = rand() batches = 2 reps = 2
                     @target a_batch = 1
                 end
             ),
         ),
         "duplicate target name `a_batch`",
     )
-    @test_throws "duplicate target name `a`" tar_pipeline(
+    @test_throws "duplicate target name `a`" assemble_pipeline(
         target(:a, () -> 1),
         [target(:a, () -> 2)],
     )
@@ -1034,7 +1128,7 @@ end
     models = @targets begin
         @target model = raw * 2
     end
-    p = tar_pipeline(models, inputs)
+    p = assemble_pipeline(models, inputs)
     @test Archer.get_target(p, :model).deps == [:raw]
     @test p.order == [:raw, :model]
     scale(k) = @targets begin
@@ -1052,8 +1146,8 @@ end
     @test Archer.get_target(q, :summary).deps == [:scaled, :plain]
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        tar_make(q; store, root = dir, io = devnull)
-        @test tar_read(:summary; store) == (60, 61)
+        make_targets(q; store, root = dir, io = devnull)
+        @test read_target(:summary; store) == (60, 61)
     end
 end
 
@@ -1063,7 +1157,7 @@ end
         offset = 1
         @target x = k + offset
     end
-    command(k) = only(tar_pipeline(scaled(k)).targets)
+    command(k) = only(assemble_pipeline(scaled(k)).targets)
     @test command(2).deps == Symbol[]
     @test command(2).f() == 3
     @test command_hash(command(2)) == command_hash(command(2))
@@ -1119,6 +1213,22 @@ end
     )
     @test_throws "begin ... end" Core.eval(m, :(@pipeline 5))
     @test_throws "begin ... end" Core.eval(m, :(@targets 5))
+    @test_throws "write `@target`, not `Archer.@target`, inside @pipeline/@targets" Core.eval(
+        m,
+        Meta.parse("@pipeline begin\n    Archer.@target a = 1\nend"),
+    )
+    @test_throws "write `@replicate_targets`, not `Archer.@replicate_targets`, inside @pipeline/@targets" Core.eval(
+        m,
+        Meta.parse("@pipeline begin\n    Archer.@replicate_targets a = 1 batches = 1 reps = 1\nend"),
+    )
+    @test_throws "write `@quarto_target`, not `Archer.@quarto_target`, inside @pipeline/@targets" Core.eval(
+        m,
+        Meta.parse("@pipeline begin\n    Archer.@quarto_target \"report.qmd\"\nend"),
+    )
+    @test_throws "write `@map_targets`, not `Archer.@map_targets`, inside @pipeline/@targets" Core.eval(
+        m,
+        Meta.parse("@targets begin\n    Archer.@map_targets([1, 2]) do x\n        @target a = x\n    end\nend"),
+    )
 end
 
 @testitem "macro pipelines build, and editing one line rebuilds only its descendants" setup = [
@@ -1208,12 +1318,12 @@ end
     end
 end
 
-@testitem "@quarto declares reports inside @pipeline" setup = [MacroFixtures] begin
+@testitem "@quarto_target declares reports inside @pipeline" setup = [MacroFixtures] begin
     mktempdir() do dir
         report = joinpath(dir, "report.qmd")
         summary = joinpath(dir, "summary.qmd")
-        write(report, "```{julia}\ntar_read(:n)\n```\n")
-        write(summary, "`{julia} tar_read(:report)`\n")
+        write(report, "```{julia}\nread_target(:n)\n```\n")
+        write(summary, "`{julia} read_target(:report)`\n")
         m = Module(:QuartoMacro)
         Core.eval(m, :(using Archer))
         p = Core.eval(
@@ -1221,30 +1331,30 @@ end
             :(
                 @pipeline begin
                     @target n = 1
-                    @quarto report = $report cue = :always
-                    @quarto $summary quiet = false
+                    @quarto_target report = $report cue = :always
+                    @quarto_target $summary quiet = false
                     @target size = length(report)
                 end
             ),
         )
         @test !Archer.get_target(p, :summary).f.quiet
         @test Archer.get_target(p, :report).f.quiet
-        q = tar_pipeline(
+        q = assemble_pipeline(
             target(:n, () -> 1),
-            tar_quarto(:report, report; cue = :always),
-            tar_quarto(:summary, summary),
+            quarto_target(:report, report; cue = :always),
+            quarto_target(:summary, summary),
             target(:size, report -> length(report)),
         )
         @test same_graph(p, q)
         @test Archer.get_target(p, :report).cue == :always
         @test Archer.get_target(p, :summary).deps == [:report]
         @test Archer.get_target(p, :size).deps == [:report]
-        @test_throws "inside @targets or @pipeline" Core.eval(m, :(@quarto r = $report))
-        @test_throws "expected `@quarto name" Core.eval(
+        @test_throws "inside @targets or @pipeline" Core.eval(m, :(@quarto_target r = $report))
+        @test_throws "expected `@quarto_target name" Core.eval(
             m,
             :(
                 @pipeline begin
-                    @quarto 1 + 2
+                    @quarto_target 1 + 2
                 end
             ),
         )
@@ -1252,7 +1362,7 @@ end
             m,
             :(
                 @pipeline begin
-                    @quarto r = $report 5
+                    @quarto_target r = $report 5
                 end
             ),
         )
@@ -1275,7 +1385,7 @@ end
             end
         ),
     )
-    q = tar_pipeline(
+    q = assemble_pipeline(
         target(:clean; from = :prep),
         target(:raw; from = "/data/shared/prep", check = :recorded),
         target(:checked; from = :prep, check = :current),
@@ -1319,20 +1429,20 @@ end
     )
 end
 
-@testitem "@map matches tar_map: names, dependencies, order and groups" setup = [
+@testitem "@map_targets matches map_targets: names, dependencies, order and groups" setup = [
     MacroFixtures,
 ] begin
-    m = tar_map((:a, :b)) do k
+    m = map_targets((:a, :b)) do k
         (
             target(:grid, () -> [1, 2]),
             target(:fit, (raw, grid) -> (k, raw, grid); pattern = :grid),
             target(:summary, fit -> fit),
         )
     end
-    q = tar_pipeline(target(:raw, () -> 1), m, tar_combine(:all, (xs...) -> xs, m.summary))
+    q = assemble_pipeline(target(:raw, () -> 1), m, combine_targets(:all, (xs...) -> xs, m.summary))
     p = @pipeline begin
         @target raw = 1
-        @map((:a, :b)) do k
+        @map_targets((:a, :b)) do k
             @target grid = [1, 2]
             @target fit = (k, raw, grid) pattern = grid
             @target summary = fit
@@ -1344,19 +1454,19 @@ end
     @test Archer.get_target(p, :fit_b).pattern == :grid_b
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        tar_make(p; store, root = dir, io = devnull)
-        @test tar_read(:all; store) == ([(:a, 1, 1), (:a, 1, 2)], [(:b, 1, 1), (:b, 1, 2)])
+        make_targets(p; store, root = dir, io = devnull)
+        @test read_target(:all; store) == ([(:a, 1, 1), (:a, 1, 2)], [(:b, 1, 1), (:b, 1, 2)])
     end
 end
 
-@testitem "nested @maps with prefixes, and groups as nested NamedTuples" begin
+@testitem "nested @map_targets with prefixes, and groups as nested NamedTuples" begin
     p = @pipeline begin
         @target mcmc = (; iterations = 10)
-        @map((seir = 1, staged = 2)) do model
-            @map((real = :real, synthetic = :synthetic); prefix = true) do source
+        @map_targets((seir = 1, staged = 2)) do model
+            @map_targets((real = :real, synthetic = :synthetic); prefix = true) do source
                 @target data = (model, source)
                 @target tuning = data
-                @map(1:2) do k
+                @map_targets(1:2) do k
                     @target chain = (tuning, k, mcmc.iterations)
                 end
                 @target fit = collect(chain)
@@ -1376,23 +1486,23 @@ end
     @test p.groups[:real_chain_1] == [:real_chain_1_seir, :real_chain_1_staged]
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        tar_make(p; store, root = dir, io = devnull)
-        fits = tar_read(:fits; store)
+        make_targets(p; store, root = dir, io = devnull)
+        fits = read_target(:fits; store)
         @test keys(fits) == (:seir, :staged)
         @test keys(fits.seir) == (:real, :synthetic)
         @test fits.staged.synthetic == [((2, :synthetic), 1, 10), ((2, :synthetic), 2, 10)]
     end
 end
 
-@testitem "a fragment spliced into a @map refers to that branch's targets" begin
+@testitem "a fragment spliced into a @map_targets refers to that branch's targets" begin
     mcmc_fit(; chains) = @targets begin
-        @map(1:chains) do k
+        @map_targets(1:chains) do k
             @target chain = data + k
         end
         @target fit = sum(chain)
     end
     p = @pipeline begin
-        @map((a = 10, b = 20)) do v
+        @map_targets((a = 10, b = 20)) do v
             (; scale) = (; scale = v)
             @target data = scale
             mcmc_fit(; chains = 2)
@@ -1404,18 +1514,18 @@ end
     @test Archer.get_target(p, :fit_b).deps == [:chain_1_b, :chain_2_b]
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        tar_make(p; store, root = dir, io = devnull)
-        @test tar_read(:fit_a; store) == 23
-        @test tar_read(:fit_b; store) == 43
+        make_targets(p; store, root = dir, io = devnull)
+        @test read_target(:fit_a; store) == 23
+        @test read_target(:fit_b; store) == 43
     end
 end
 
-@testitem "@map: changing one value rebuilds only its branch" setup = [SourceFixtures] begin
+@testitem "@map_targets: changing one value rebuilds only its branch" setup = [SourceFixtures] begin
     mktempdir() do dir
         code(lasso) = """
         p = @pipeline begin
             @target raw = 10
-            @map((ols = 1, lasso = $lasso)) do w
+            @map_targets((ols = 1, lasso = $lasso)) do w
                 @target fit = raw * w
                 @target summary = fit + 1
             end
@@ -1431,22 +1541,22 @@ end
     end
 end
 
-@testitem "@map reports bad usage" begin
+@testitem "@map_targets reports bad usage" begin
     m = Module(:MapErrors)
     Core.eval(m, :(using Archer))
     @test_throws "inside @targets or @pipeline" Core.eval(
         m,
         :(
-            @map(1:2) do k
+            @map_targets(1:2) do k
                 k
             end
         ),
     )
-    @test_throws "expected `@map(values" Core.eval(
+    @test_throws "expected `@map_targets(values" Core.eval(
         m,
         :(
             @targets begin
-                @map(1:2)
+                @map_targets(1:2)
             end
         ),
     )
@@ -1454,7 +1564,7 @@ end
         m,
         :(
             @targets begin
-                @map(1:2; suffix = true) do k
+                @map_targets(1:2; suffix = true) do k
                     @target x = k
                 end
             end
@@ -1464,7 +1574,7 @@ end
         m,
         :(
             @targets begin
-                @map(1:2; prefix = true) do k
+                @map_targets(1:2; prefix = true) do k
                     @target x = k
                 end
             end
@@ -1474,10 +1584,10 @@ end
         m,
         :(
             @pipeline begin
-                @map((:a, :b)) do k
+                @map_targets((:a, :b)) do k
                     @target x = k
                 end
-                @map((:c, :d)) do k
+                @map_targets((:c, :d)) do k
                     @target x = k
                 end
                 @target y = x
@@ -1486,22 +1596,22 @@ end
     )
 end
 
-@testitem "@rep matches tar_rep and tar_map_rep, with the same draws" setup = [
+@testitem "@replicate_targets matches replicate_targets and map_replicate_targets, with the same draws" setup = [
     MacroFixtures,
 ] begin
     p = @pipeline begin
         @target scale = 10
-        @rep draws = scale * rand() batches = 2 reps = 3
+        @replicate_targets draws = scale * rand() batches = 2 reps = 3
         @target n = length(draws)
-        @map((a = 1, b = 100)) do mu
-            @rep sim = mu + scale batches = 2 reps = 2
+        @map_targets((a = 1, b = 100)) do mu
+            @replicate_targets sim = mu + scale batches = 2 reps = 2
         end
     end
-    q = tar_pipeline(
+    q = assemble_pipeline(
         target(:scale, () -> 10),
-        tar_rep(:draws, scale -> scale * rand(); batches = 2, reps = 3),
+        replicate_targets(:draws, scale -> scale * rand(); batches = 2, reps = 3),
         target(:n, draws -> length(draws)),
-        tar_map_rep(
+        map_replicate_targets(
             :sim,
             (mu, scale) -> mu + scale,
             (a = 1, b = 100);
@@ -1514,8 +1624,8 @@ end
     mktempdir() do dir
         function value_of(pipeline, name)
             store = joinpath(dir, string(objectid(pipeline)))
-            tar_make(pipeline; store, root = dir, io = devnull)
-            return tar_read(name; store)
+            make_targets(pipeline; store, root = dir, io = devnull)
+            return read_target(name; store)
         end
         draws = value_of(p, :draws)
         @test length(draws) == 6 && allunique(draws)
@@ -1528,17 +1638,17 @@ end
         m,
         :(
             @targets begin
-                @rep x = rand() batches = 2
+                @replicate_targets x = rand() batches = 2
             end
         ),
     )
-    @test_throws "inside @targets or @pipeline" Core.eval(m, :(@rep x = 1))
+    @test_throws "inside @targets or @pipeline" Core.eval(m, :(@replicate_targets x = 1))
 end
 
-@testitem "names a nested @map gives resolve before enclosing suffixes are added" begin
+@testitem "names a nested @map_targets gives resolve before enclosing suffixes are added" begin
     p = @pipeline begin
-        @map((seir = 1, staged = 2)) do model
-            @map((real = :real, synthetic = :synthetic); prefix = true) do source
+        @map_targets((seir = 1, staged = 2)) do model
+            @map_targets((real = :real, synthetic = :synthetic); prefix = true) do source
                 @target fit = (model, source)
             end
             @target campaign = real_fit
@@ -1552,9 +1662,9 @@ end
     @test get(:one).deps == [:synthetic_fit_staged]
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        tar_make(p; store, root = dir, io = devnull)
-        @test tar_read(:real_fits; store) == (seir = (1, :real), staged = (2, :real))
-        @test tar_read(:campaign_staged; store) == (2, :real)
+        make_targets(p; store, root = dir, io = devnull)
+        @test read_target(:real_fits; store) == (seir = (1, :real), staged = (2, :real))
+        @test read_target(:campaign_staged; store) == (2, :real)
     end
 end
 
@@ -1583,11 +1693,11 @@ end
         @target shifted = step(base, offset)
         @target grid = [1, 2, 3]
         @target per_grid = step(grid, base)  pattern = grid
-        @map((low = 1, high = 2)) do k
+        @map_targets((low = 1, high = 2)) do k
             @target arm = double(step(shifted, k + offset))
         end
         @target arms_total = sum(arm)
-        @rep sims = rand() + base  batches = 2  reps = 3
+        @replicate_targets sims = rand() + base  batches = 2  reps = 3
         scaled(5)
         part
     end
@@ -1629,7 +1739,7 @@ end
         user_roots
 
     # A line of a `@pipeline` block: a target, a variable, a variable assigned
-    # again (which keeps the block from being split) or a `@map`. Lines refer to
+    # again (which keeps the block from being split) or a `@map_targets`. Lines refer to
     # targets and variables of earlier lines, picked by `refs`.
     line = @composed (
         kind = Data.SampledFrom([
@@ -1666,7 +1776,7 @@ end
                 over = first(pick(targets, l.refs), 1)
                 push!(
                     code,
-                    "    @map((low = $(l.literal), high = $(l.literal + 1))) do k",
+                    "    @map_targets((low = $(l.literal), high = $(l.literal + 1))) do k",
                     "        @target t$i = step($(join([over; "0"], " + ")), k)",
                     "    end",
                 )
@@ -1730,13 +1840,109 @@ end
     @test unsplit("@pipeline begin\n@target x = d\nd = 1\nend")  # assigned after use
     @test unsplit("@pipeline bad = 1 begin\n@target x = 1\nend") # the macro reports it
     @test unsplit("@pipeline 5")
-    @test unsplit("tar_pipeline(target(:x, () -> 1))")
+    @test unsplit("assemble_pipeline(target(:x, () -> 1))")
     mktempdir() do dir
         path = joinpath(dir, "_targets.jl")
         write(path, reassigned)
         store = joinpath(dir, "_targets")
-        tar_make(load_pipeline(path); store, root = dir, io = devnull)
+        make_targets(load_pipeline(path); store, root = dir, io = devnull)
         # closures in a block see a variable's last value
-        @test tar_read(:x; store) == tar_read(:y; store) == "b"
+        @test read_target(:x; store) == read_target(:y; store) == "b"
+    end
+end
+
+@testitem "deprecated block keywords (@map, @rep, @quarto) still work with a deprecation warning" setup = [
+    MacroFixtures,
+] begin
+    mktempdir() do dir
+        report = joinpath(dir, "report.qmd")
+        write(report, "```{julia}\nread_target(:a)\n```\n")
+        m = Module(:DeprecatedBlockKeywords)
+        Core.eval(m, :(using Archer))
+        p_new = Core.eval(
+            m,
+            :(
+                @pipeline begin
+                    @target a = 1
+                    @map_targets((x = 1, y = 2)) do v
+                        @target doubled = a + v
+                    end
+                    @replicate_targets draws = rand() batches = 1 reps = 2
+                    @quarto_target report = $report
+                end
+            ),
+        )
+        p_old = @test_deprecated Core.eval(
+            m,
+            :(
+                @pipeline begin
+                    @target a = 1
+                    @map((x = 1, y = 2)) do v
+                        @target doubled = a + v
+                    end
+                    @rep draws = rand() batches = 1 reps = 2
+                    @quarto report = $report
+                end
+            ),
+        )
+        @test same_graph(p_old, p_new)
+        @test_throws "write `@map_targets`, not `Archer.@map`, inside @pipeline/@targets" Core.eval(
+            m,
+            Meta.parse("@targets begin\n    Archer.@map([1, 2]) do x\n        @target a = x\n    end\nend"),
+        )
+        @test_throws "write `@replicate_targets`, not `Archer.@rep`, inside @pipeline/@targets" Core.eval(
+            m,
+            Meta.parse("@pipeline begin\n    Archer.@rep a = 1 batches = 1 reps = 1\nend"),
+        )
+        @test_throws "write `@quarto_target`, not `Archer.@quarto`, inside @pipeline/@targets" Core.eval(
+            m,
+            Meta.parse("@pipeline begin\n    Archer.@quarto \"report.qmd\"\nend"),
+        )
+
+        # Top-level split block in a script warns once per deprecated keyword
+        split_script = joinpath(dir, "_split.jl")
+        write(
+            split_script,
+            """
+            @pipeline begin
+                @target a = 1
+                @map((x = 1, y = 2)) do v
+                    @target doubled = a + v
+                end
+                @rep draws = rand() batches = 1 reps = 2
+                @quarto report = $(repr(report))
+            end
+            """,
+        )
+        p_split = @test_logs(
+            (:warn, r"@map.*@map_targets"),
+            (:warn, r"@rep.*@replicate_targets"),
+            (:warn, r"@quarto.*@quarto_target"),
+            min_level = Base.CoreLogging.Warn,
+            Archer.load_pipeline(split_script),
+        )
+        @test same_graph(p_split, p_new)
+
+        # Unsplit top-level block (reassigned variable) still warns only once (not twice)
+        unsplit_script = joinpath(dir, "_unsplit.jl")
+        write(
+            unsplit_script,
+            """
+            @pipeline begin
+                d = 1
+                @target a = d
+                d = 2
+                @map((x = 1, y = 2)) do v
+                    @target doubled = a + v + d
+                end
+            end
+            """,
+        )
+        p_unsplit = @test_logs(
+            (:warn, r"@map.*@map_targets"),
+            min_level = Base.CoreLogging.Warn,
+            Archer.load_pipeline(unsplit_script),
+        )
+        @test length(p_unsplit.targets) == 3
     end
 end

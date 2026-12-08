@@ -1,4 +1,4 @@
-## A fuzzy finder for the terminal (used by `tar_picker`)
+## A fuzzy finder for the terminal (used by `pick_targets`)
 
 """
     word_start(chars, i)
@@ -244,10 +244,21 @@ function read_escape(io::IO)
     return get(ESCAPE_KEYS, String(sequence), :none)
 end
 
-"`chars` cut to `room` characters, ending in `…` if cut."
-clip(chars::Vector{Char}, room::Int) = length(chars) <= room ?
-    chars :
-    [chars[1:max(room - 1, 0)]; '…']
+"`chars` cut to `room` terminal columns, ending in `…` if cut."
+function clip(chars::Vector{Char}, room::Int)
+    room <= 0 && return Char[]
+    sum(textwidth, chars; init = 0) <= room && return chars
+    out = Char[]
+    width = 0
+    for c in chars
+        cw = textwidth(c)
+        width + cw > room - 1 && break
+        push!(out, c)
+        width += cw
+    end
+    push!(out, '…')
+    return out
+end
 
 function finder_hint(f::Finder)
     count = "$(length(f.matches))/$(length(f.items))"

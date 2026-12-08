@@ -6,7 +6,7 @@
 # or `julia docs/casts.jl [name ...]`. Each one runs a build of an example in a real
 # terminal, recorded with asciinema 3 (https://docs.asciinema.org/manual/cli/installation/),
 # into docs/src/public/casts/<name>.cast. Run it in a terminal, and record again whenever
-# the footer or the log of `tar_make` changes.
+# the footer or the log of `make_targets` changes.
 
 const REPO = dirname(@__DIR__)
 const CASTS_DIR = joinpath(@__DIR__, "src", "public", "casts")
@@ -54,11 +54,11 @@ samplers_cast(mode; size = "100x24") = julia_cast(
 const CASTS = [
     examples_cast(
         "chains-footer",
-        "tar_make(pipeline = :progress_macros, jobs = 3, force = true)",
+        "make_targets(pipeline = :progress_macros, jobs = 3, force = true)",
     ),
     examples_cast(
         "chains-lines",
-        "tar_make(pipeline = :progress_macros, jobs = 3, force = true, progress = :lines)";
+        "make_targets(pipeline = :progress_macros, jobs = 3, force = true, progress = :lines)";
         size = "100x30",
     ),
     samplers_cast("footer"),

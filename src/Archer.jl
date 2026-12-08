@@ -35,9 +35,10 @@ using TOML: TOML
 using TestItems: @testitem, @testmodule
 
 include("testing.jl")
+include("preferences.jl")
 
 include("formats.jl")
-export StorageFormat, ArrowFormat, ParquetFormat, CSVFormat
+export StorageFormat, ArrowFormat, ParquetFormat, CSVFormat, ExternalFormat, FileFormat, URLFormat
 
 include("cues.jl")
 export CueRule, Cue, cue_age, cue_force
@@ -49,12 +50,15 @@ include("target.jl")
 export Target, target
 
 include("pipeline.jl")
-export Pipeline, tar_pipeline
+export assemble_pipeline
+# `Pipeline` is public (not exported) to avoid clashing with MLJ.Pipeline.
+# `Expr(:public, ...)` avoids a parse error on Julia 1.10.
+VERSION >= v"1.11.0-DEV.469" && eval(Expr(:public, :Pipeline))
 
 include("declarations.jl")
 
 include("static.jl")
-export tar_map, tar_combine
+export map_targets, combine_targets
 
 include("canonical.jl")
 
@@ -63,15 +67,18 @@ include("source.jl")
 include("hashing.jl")
 
 include("seeds.jl")
-export tar_seed
+export target_seed
+
+include("storage.jl")
+export AbstractBlobStore, LocalBlobStore, AbstractMetaStore, TomlMetaStore
 
 include("store.jl")
-export tar_meta
+export target_metadata
 
 include("lock.jl")
 
 include("pipelines.jl")
-export tar_pipelines, include_pipeline, tar_use_globally!, tar_use_locally!
+export pipeline_list, include_pipeline, use_pipeline_globally!, use_pipeline_locally!
 
 include("codedeps.jl")
 
@@ -82,13 +89,13 @@ include("files.jl")
 include("urls.jl")
 
 include("cache.jl")
-export Cache,
-    LocalCache,
+export TargetCache,
+    LocalTargetCache,
     RestoreSummary,
-    tar_restore,
-    tar_cache_prune,
-    tar_cache_info,
-    tar_cache_clear
+    restore_targets,
+    prune_target_cache,
+    target_cache_info,
+    clear_target_cache
 
 include("outdated.jl")
 
@@ -99,56 +106,77 @@ include("jobs.jl")
 include("slots.jl")
 
 include("executors.jl")
-export Executor, TaskExecutor, DistributedExecutor
+export Executor,
+    TaskExecutor,
+    DistributedExecutor,
+    BuildInfo,
+    SlotPool,
+    SharedSlots,
+    WorkerSlots,
+    Job,
+    JobResult,
+    WorkerLost,
+    Unloaded
 
 include("display.jl")
+export BuildDisplay, PlainDisplay, LiveDisplay, ProgressReporter, BuildEvent
 
 include("reporter.jl")
-export tar_reporter
+export progress_reporter
 
 include("mcmc.jl")
-export tar_mcmc_reporter
+export mcmc_progress_reporter
 
 include("make.jl")
-export tar_make, tar_outdated, BuildSummary
+export make_targets, outdated_targets, BuildSummary
 
 include("branching.jl")
 
 include("imports.jl")
 
 include("errors.jl")
-export tar_workspace, @tar_workspace, tar_rerun, tar_errored, tar_traceback
+export target_workspace, @target_workspace, rerun_target, errored_targets, target_traceback
 
 include("replicate.jl")
-export tar_rep, tar_map_rep
+export replicate_targets, map_replicate_targets
 
 include("quarto.jl")
-export tar_quarto
+export quarto_target
 
 include("dispatch.jl")
-export tar_slots
+export target_slots
 
 include("progress.jl")
-export tar_progress, tar_poll
+export target_progress, poll_targets
 
 include("graph.jl")
-export tar_dot, tar_visnetwork
+export dot_graph, plot_graph
 
 include("list.jl")
-export tar_list, TargetList
+export target_list, TargetList
 
 include("status.jl")
-export tar_status, TargetStatus
+export target_status, TargetStatus
 
 include("api.jl")
 
 include("fuzzy.jl")
 
 include("picker.jl")
-export tar_picker
+export pick_targets
 
 include("macros.jl")
-export @pipeline, @targets, @target, @quarto, @map, @rep, Fragment
-export tar_read, @tar_load, tar_manifest, tar_invalidate, tar_delete, tar_prune, tar_destroy
+export @pipeline, @targets, @target, @quarto_target, @map_targets, @replicate_targets, Fragment
+export read_target, @load_targets, target_manifest, invalidate_targets, delete_targets, prune_targets, destroy_target_store
+
+include("deprecated.jl")
+
+function __init__()
+    # (`forget_file_pipeline`: each run of a file starts without its use_pipeline_locally!)
+    for callback in (record_include, forget_file_pipeline)
+        filter!(!=(callback), Base.include_callbacks)
+        push!(Base.include_callbacks, callback)
+    end
+end
 
 end

@@ -46,11 +46,11 @@ function check_pipeline(pipeline, store)
         pipeline,
         first_run ? "  (first run: building the reference store)" : "",
     )
-    summary = tar_make(; pipeline, root = @__DIR__, store, io = devnull)
+    summary = make_targets(; pipeline, root = @__DIR__, store, io = devnull)
     println("  built:   ", summary.built)
     println("  skipped: ", summary.skipped)
 
-    meta = tar_meta(; store)
+    meta = target_metadata(; store)
     println("  hash source per target:")
     for row in meta
         println(

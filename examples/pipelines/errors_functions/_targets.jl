@@ -2,7 +2,7 @@
 # and `retries` tries again within the build. The macro form is in
 # ../errors_macros/_targets.jl.
 #
-#     tar_make(pipeline = :errors_functions)
+#     make_targets(pipeline = :errors_functions)
 #
 # Some targets here fail on purpose. With the default, `error = :stop`, a
 # failure stops the build; these modes let it finish, and every failed target
@@ -11,7 +11,7 @@
 using Archer
 using ArcherExamples
 
-tar_pipeline(
+assemble_pipeline(
     target(:inputs, () -> [4.0, -1.0, 9.0]),
     # :trim: the branch for -1.0 fails and is left out, so `roots` is [2.0, 3.0]
     target(:roots, inputs -> checked_sqrt(inputs); pattern = :inputs, error = :trim),

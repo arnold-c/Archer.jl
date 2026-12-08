@@ -1,7 +1,7 @@
 # Parallel builds, with macros. The function form is in
 # ../parallel_functions/_targets.jl. Start Julia with threads (`julia -t 4`), then
 #
-#     tar_make(pipeline = :parallel_macros, jobs = 4)
+#     make_targets(pipeline = :parallel_macros, jobs = 4)
 #
 # runs up to 4 targets and branches at once. Per-target options decide how a
 # target shares those jobs.
@@ -15,9 +15,9 @@ using ArcherExamples
     @target squares = slow_square(inputs) pattern = inputs
     @target total = sum(squares)
     # occupies every job while it runs, so nothing runs alongside it;
-    # `tar_slots()` says how many it got
-    @target exclusive = tar_slots() slots = :all
-    # runs in the task that called `tar_make`, never alongside another :main target
+    # `target_slots()` says how many it got
+    @target exclusive = target_slots() slots = :all
+    # runs in the task that called `make_targets`, never alongside another :main target
     @target on_main = not_thread_safe() deployment = :main
     # seeded, so the same whatever the jobs, the order or the worker
     @target noise = randn(3)

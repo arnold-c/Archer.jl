@@ -2,7 +2,7 @@
 # dependencies are the targets the expression refers to. The function form is
 # in ../basics_functions/_targets.jl.
 #
-#     tar_make(pipeline = :basics_macros)
+#     make_targets(pipeline = :basics_macros)
 #
 # See examples/README.md for what to try.
 

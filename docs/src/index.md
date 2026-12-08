@@ -41,22 +41,22 @@ Run it from the project root:
 
 ```julia
 using Archer
-tar_make()                    # builds everything
-tar_make()                    # builds nothing: everything is up to date
-tar_read(:summary)            # the stored value
-@tar_load clean_data fits     # clean_data = tar_read(:clean_data), ...
-tar_outdated()                # what would rebuild, and why
-tar_status()                  # each target and its status, in colour
+make_targets()                    # builds everything
+make_targets()                    # builds nothing: everything is up to date
+read_target(:summary)            # the stored value
+@load_targets clean_data fits     # clean_data = read_target(:clean_data), ...
+outdated_targets()                # what would rebuild, and why
+target_status()                  # each target and its status, in colour
 ```
 
-Edit `clean`, and the next `tar_make()` rebuilds `clean_data` and whatever depends on it. If
+Edit `clean`, and the next `make_targets()` rebuilds `clean_data` and whatever depends on it. If
 `clean_data` comes out the same as before, nothing downstream rebuilds.
 
 The same pipeline can be written with plain functions instead of macros. A target's
 dependencies are then the argument names of its function:
 
 ```julia
-tar_pipeline(
+assemble_pipeline(
     target(:raw_file, () -> "data/raw.csv"; format = :file),
     target(:clean_data, raw_file -> clean(CSV.read(raw_file, DataFrame))),
     target(:grid, () -> vec([(alpha = a, depth = d) for a in (0.1, 0.5), d in 2:4])),

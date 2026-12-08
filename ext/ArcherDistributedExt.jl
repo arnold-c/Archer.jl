@@ -9,12 +9,12 @@ using Distributed:
     procs,
     remotecall_eval,
     remotecall_fetch
-using Archer: Archer, DistributedExecutor, Job, JobResult
+using Archer: Archer, BuildInfo, DistributedExecutor, Job, JobResult
 
-function Archer.distributed_start!(e::DistributedExecutor, ctx)
+function Archer.distributed_start!(e::DistributedExecutor, info::BuildInfo)
     remotecall_eval(Main, e.pids, :(using Archer))
-    check_shared_store(e, ctx.store.root)
-    check_same_code(e, ctx)
+    check_shared_store(e, info.store.root)
+    check_same_code(e, info)
     return nothing
 end
 
@@ -37,17 +37,18 @@ function check_shared_store(e::DistributedExecutor, store_root::String)
 end
 
 # A worker running other code would record wrong hashes.
-function check_same_code(e::DistributedExecutor, ctx)
-    p = ctx.pipeline
+function check_same_code(e::DistributedExecutor, info::BuildInfo)
+    p = info.pipeline
     main = Dict(
         t.name => (
-            something(Archer.command_for!(ctx, t).hash, ""),
-            Archer.code_for!(ctx, t),
+            something(info.command_hashes[t.name].hash, ""),
+            info.code_hashes[t.name],
         )
         for t in p.targets
+        if haskey(info.command_hashes, t.name)
     )
     for pid in e.pids
-        theirs = remotecall_fetch(Archer.worker_hashes, pid, e.script, ctx.root)
+        theirs = remotecall_fetch(Archer.worker_hashes, pid, e.script, info.root)
         differing = sort!([n for (n, h) in main if get(theirs, n, nothing) != h])
         isempty(differing) ||
             error(
@@ -87,6 +88,8 @@ function Archer.distributed_submit!(e::DistributedExecutor, job::Job, slots::Int
                 job.dep_hashes,
                 job.pattern_use,
                 slots,
+                job.target_seed,
+                job.remote_args,
             )
             Archer.from_remote(job, rr)
         catch err

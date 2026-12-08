@@ -1,15 +1,78 @@
-"""
-Julia-version-independent encoding of expressions and plain data.
+## Julia-version-independent encoding of expressions and plain data
+##
+## `Expr` printing and the `Serialization` format may change between Julia
+## releases, so everything that is persisted as a hash goes through this single
+## tagged, length-prefixed byte encoding instead. `LineNumberNode`s are ignored
+## so that moving code does not change its hash.
 
-`Expr` printing and the `Serialization` format may change between Julia
-releases, so everything that is persisted as a hash goes through this single
-tagged, length-prefixed byte encoding instead. `LineNumberNode`s are ignored so
-that moving code does not change its hash.
 """
+    Archer.canonical_key(x)
+
+Extension point for canonical hashing of custom (especially mutable) types used
+as globals, closure captures, `@map_targets` values, or dynamic branch elements. Return
+plain Julia data (e.g. a `Tuple` or `NamedTuple`) representing `x`'s semantic
+identity, or `nothing` (the default) to use Archer's built-in rules.
+
+Archer automatically prefixes the returned representation with `typeof(x)` so
+distinct types never collide.
+"""
+canonical_key(::Any) = nothing
+canonical_key(r::Regex) = (r.pattern, r.compile_options, r.match_options)
+canonical_key(d::Dates.TimeType) = Dates.value(d)
+
+# Streaming SHA-256 sink so `canonical_hash` does not allocate a full byte buffer
+# for large arrays or nested data structures.
+mutable struct SHA256Sink <: IO
+    const ctx::SHA.SHA256_CTX
+    const buf::Vector{UInt8}
+    len::Int
+end
+SHA256Sink() = SHA256Sink(SHA.SHA256_CTX(), Vector{UInt8}(undef, 4096), 0)
+
+function flush_sink!(s::SHA256Sink)
+    s.len == 0 && return nothing
+    SHA.update!(s.ctx, @view s.buf[1:s.len])
+    s.len = 0
+    return nothing
+end
+
+function Base.write(s::SHA256Sink, b::UInt8)
+    s.len == length(s.buf) && flush_sink!(s)
+    s.len += 1
+    @inbounds s.buf[s.len] = b
+    return 1
+end
+
+function Base.unsafe_write(s::SHA256Sink, p::Ptr{UInt8}, n::UInt)
+    n == 0 && return UInt(0)
+    if s.len + n <= length(s.buf)
+        GC.@preserve s unsafe_copyto!(pointer(s.buf, s.len + 1), p, n)
+        s.len += Int(n)
+    else
+        flush_sink!(s)
+        if n >= length(s.buf)
+            SHA.update!(s.ctx, unsafe_wrap(Array, p, n))
+        else
+            GC.@preserve s unsafe_copyto!(pointer(s.buf, 1), p, n)
+            s.len = Int(n)
+        end
+    end
+    return n
+end
+
+function finish_sink!(s::SHA256Sink)
+    flush_sink!(s)
+    return bytes2hex(SHA.digest!(s.ctx))
+end
+
 canonical_bytes(x) = (io = IOBuffer(); write_canonical(io, x); take!(io))
 
 "Hex SHA-256 of the canonical encoding of `x`."
-canonical_hash(x) = bytes2hex(SHA.sha256(canonical_bytes(x)))
+function canonical_hash(x)
+    s = SHA256Sink()
+    write_canonical(s, x)
+    return finish_sink!(s)
+end
 
 # Hex SHA-256 of a collection of already-computed hashes or strings, order-independent.
 combine_hashes(hashes) = bytes2hex(SHA.sha256(
@@ -56,16 +119,13 @@ write_count(io::IO, tag::Char, n::Integer) = (write(io, UInt8(tag), string(n), U
 write_canonical(io::IO, ::Nothing) = write(io, UInt8('N'))
 write_canonical(io::IO, ::Missing) = write(io, UInt8('m'))
 write_canonical(io::IO, x::Bool) = write(io, UInt8('B'), x ? UInt8('1') : UInt8('0'))
-write_canonical(io::IO, x::Integer) = write_tagged(
-    io,
-    'I',
-    string(type_string(typeof(x)), ":", x),
-)
-write_canonical(io::IO, x::AbstractFloat) = write_tagged(
-    io,
-    'F',
-    string(type_string(typeof(x)), ":", bitstring(x)),
-)
+function write_canonical(io::IO, x::Integer)
+    write_tagged(io, 'I', string(type_string(typeof(x)), ":", x))
+end
+function write_canonical(io::IO, x::AbstractFloat)
+    payload = isprimitivetype(typeof(x)) ? bitstring(x) : string(x)
+    write_tagged(io, 'F', string(type_string(typeof(x)), ":", payload))
+end
 write_canonical(io::IO, x::AbstractString) = write_tagged(io, 'S', String(x))
 write_canonical(io::IO, x::Symbol) = write_tagged(io, 'Y', String(x))
 write_canonical(io::IO, x::Char) = write_tagged(io, 'C', string(UInt32(x)))
@@ -90,10 +150,37 @@ write_canonical(io::IO, x::NamedTuple) = (
     write_each(io, 'v', values(x))
 )
 write_canonical(io::IO, x::Pair) = write_each(io, 'P', (x.first, x.second))
-write_canonical(io::IO, x::AbstractArray) = (
-    write_tagged(io, 'A', string(type_string(eltype(x)), size(x)));
-    write_each(io, 'a', x)
-)
+function write_canonical(io::IO, x::AbstractArray{T}) where {T}
+    if x isa Array
+        write_tagged(io, 'A', string(type_string(T), size(x)))
+    else
+        # Distinguish non-Array AbstractArrays (e.g. UnitRange, OffsetArray, SVector)
+        # by their concrete type and axes while preserving golden hashes for `Array`.
+        write_tagged(io, 'A', string(type_string(typeof(x)), ":", axes(x)))
+    end
+    write_count(io, 'a', length(x))
+    # Fast path for homogeneous primitive numeric arrays: hoist `type_string(T)`
+    # outside the loop instead of running `sprint` + regex on every element.
+    if isconcretetype(T) && T <: Integer && T !== Bool
+        prefix = type_string(T) * ":"
+        for v in x
+            write_tagged(io, 'I', string(prefix, v))
+        end
+    elseif isconcretetype(T) && T <: AbstractFloat && isprimitivetype(T)
+        prefix = type_string(T) * ":"
+        for v in x
+            write_tagged(io, 'F', string(prefix, bitstring(v)))
+        end
+    else
+        for i in eachindex(x)
+            if isassigned(x, i)
+                write_canonical(io, x[i])
+            else
+                write(io, UInt8('_'))
+            end
+        end
+    end
+end
 
 # Unordered collections are encoded in a canonical order of their element encodings.
 function write_unordered(io::IO, tag::Char, encoded::Vector{Vector{UInt8}})
@@ -126,19 +213,39 @@ write_canonical(io::IO, ::LineNumberNode) = nothing
 function write_closure(io::IO, f)
     write_tagged(io, 'L', type_string(typeof(f)))
     write_each(io, 'l', sort!([something(method_hash(m).hash, "") for m in methods(f)]))
-    write_each(io, 'r', (getfield(f, i) for i in 1:nfields(f)), nfields(f))
+    names = sort!(collect(fieldnames(typeof(f))))
+    write_count(io, 'r', length(names))
+    for n in names
+        if isdefined(f, n)
+            write_canonical(io, getfield(f, n))
+        else
+            write(io, UInt8('_'))
+        end
+    end
 end
 
-# Plain immutable structs by type name and fields; anything else falls back to
-# Serialization, which is not guaranteed stable across Julia versions.
+# Custom `canonical_key` hooks, then plain immutable structs by type name and
+# fields; anything else falls back to Serialization, which is not guaranteed
+# stable across Julia versions.
 function write_canonical(io::IO, x::T) where {T}
-    if is_generated_function_type(T)
+    key = canonical_key(x)
+    if key !== nothing
+        write_tagged(io, 'X', type_string(T))
+        write_canonical(io, key)
+    elseif is_generated_function_type(T)
         write_closure(io, x)
     elseif x isa Function && Base.issingletontype(T)
         write_tagged(io, 'U', type_string(T))
     elseif isstructtype(T) && !ismutabletype(T)
         write_tagged(io, 'R', type_string(T))
-        write_each(io, 'r', (getfield(x, i) for i in 1:nfields(x)), nfields(x))
+        write_count(io, 'r', nfields(x))
+        for i in 1:nfields(x)
+            if isdefined(x, i)
+                write_canonical(io, getfield(x, i))
+            else
+                write(io, UInt8('_'))
+            end
+        end
     else
         @warn "hashing a value of type $T with Serialization, which is not stable across Julia versions" _id = Symbol(
             string(T),
@@ -301,4 +408,25 @@ end
     project = dirname(Base.active_project())
     cmd = `$(Base.julia_cmd()) --startup-file=no --project=$project -e "using Archer; print($(string("Archer.", expr)))"`
     @test read(cmd, String) == here
+end
+
+
+@testitem "canonical_key handles custom mutable structs, Regex, BigFloat, and non-Array ranges" begin
+    using Archer: canonical_hash
+    using Dates
+    mutable struct CustomModel
+        param::Int
+        _cache::Vector{Int}
+    end
+    Archer.canonical_key(m::CustomModel) = (m.param,)
+    @test (@test_logs canonical_hash(CustomModel(1, [1, 2]))) ==
+        (@test_logs canonical_hash(CustomModel(1, Int[])))
+    @test canonical_hash(CustomModel(1, Int[])) != canonical_hash(CustomModel(2, Int[]))
+    @test (@test_logs canonical_hash(r"abc")) != (@test_logs canonical_hash(r"def"))
+    @test (@test_logs canonical_hash(Date(2026, 1, 1))) != canonical_hash(Date(2026, 1, 2))
+    @test canonical_hash(BigFloat("1.5")) != canonical_hash(BigFloat("2.5"))
+    @test canonical_hash(1:3) != canonical_hash([1, 2, 3])
+    undef_vec = Vector{Any}(undef, 2)
+    undef_vec[1] = 1
+    @test canonical_hash(undef_vec) == canonical_hash(undef_vec)
 end

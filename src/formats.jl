@@ -25,6 +25,71 @@ format with options that reading needs also defines
 abstract type StorageFormat end
 
 """
+    ExternalFormat
+
+Supertype of external resource formats (targets that track external data rather
+than storing an object in the store, such as [`FileFormat`](@ref) and
+[`URLFormat`](@ref)). A custom format `E <: ExternalFormat` implements:
+
+- `Archer.format_name(::E)::Symbol`
+- `Archer.external_persist(::E, job, value)` -> `(consumer_value, value_hash, stored_namedtuple)`
+- `Archer.external_exists(::E, root, record)::Bool`
+- `Archer.external_changed(::E, root, record)::Bool`
+- `Archer.external_reason(::E)::Symbol` (default `:external_changed`)
+- `Archer.external_value(::E, record)` (default `file_value(record)`)
+- `Archer.external_element_hashes(::E, record)` (default `file_element_hashes(record)`)
+
+and optionally `Archer.external_format(::Val{name}) = E()` so it can be selected
+by symbol (`format = :name`).
+"""
+abstract type ExternalFormat end
+
+"External format for local files and directories (`format = :file`)."
+struct FileFormat <: ExternalFormat end
+format_name(::FileFormat) = :file
+
+"External format for HTTP(S) URLs checked via `HEAD` (`format = :url`)."
+struct URLFormat <: ExternalFormat end
+format_name(::URLFormat) = :url
+
+"The external format named `name`, e.g. `external_format(Val(:file))`."
+function external_format end
+external_format(::Val{:file}) = FileFormat()
+external_format(::Val{:url}) = URLFormat()
+
+has_external_format(name::Symbol) = hasmethod(external_format, Tuple{Val{name}})
+is_external_format(::ExternalFormat) = true
+is_external_format(name::Symbol) = has_external_format(name)
+is_external_format(_) = false
+
+resolve_external(f::ExternalFormat) = f
+resolve_external(name::Symbol) = external_format(Val(name))
+
+"Whether `t` tracks external data (such as `:file`, `:url`, or a custom `ExternalFormat`) instead of storing an object."
+is_external(t) = is_external_format(t.format)
+
+external_reason(::ExternalFormat) = :external_changed
+external_reason(::FileFormat) = :file_changed
+external_reason(::URLFormat) = :url_changed
+external_value(::ExternalFormat, record) = file_value(record)
+external_element_hashes(::ExternalFormat, record) = file_element_hashes(record)
+format_options(::ExternalFormat) = Dict{String, Any}()
+with_options(f::ExternalFormat, options) = f
+
+function available_external_formats()
+    names = Symbol[]
+    for m in methods(external_format)
+        sig = Base.unwrap_unionall(m.sig)
+        sig isa DataType && length(sig.parameters) >= 2 || continue
+        arg = Base.unwrap_unionall(sig.parameters[2])
+        if arg isa DataType && arg <: Val && !isempty(arg.parameters) && arg.parameters[1] isa Symbol
+            push!(names, arg.parameters[1])
+        end
+    end
+    return sort!(unique!(names))
+end
+
+"""
     format_options(format)::Dict{String, Any}
 
 The options of `format` that differ from those of the format its name gives,
@@ -83,7 +148,7 @@ load_hint(
 load_hint(
     ::JLSFormat,
 ) = "Serialization files can only be read by the Julia version that wrote them; " *
-    "rebuild the target with tar_make()."
+    "rebuild the target with make_targets()."
 
 const DEFAULT_FORMAT = JLD2Format()
 
@@ -97,7 +162,7 @@ const DEFAULT_FORMAT = JLD2Format()
 Arrow IPC files, for any Tables.jl table; `compress` may be `:lz4` or `:zstd`.
 Needs `using Arrow`. Reading returns an `Arrow.Table` read into memory (not
 memory-mapped, so the file can be replaced on Windows); use
-`DataFrame(tar_read(:x))` or `copy` for a mutable table.
+`DataFrame(read_target(:x))` or `copy` for a mutable table.
 """
 Base.@kwdef struct ArrowFormat <: StorageFormat
     compress::Union{Nothing, Symbol} = nothing
@@ -115,7 +180,7 @@ with_options(::ArrowFormat, options) = haskey(options, "compress") ?
     ParquetFormat()
 
 Parquet files, for any Tables.jl table. Needs `using Parquet2`. Reading returns
-a `Parquet2.Dataset`; use `DataFrame(tar_read(:x))` for a table.
+a `Parquet2.Dataset`; use `DataFrame(read_target(:x))` for a table.
 """
 struct ParquetFormat <: StorageFormat end
 format_name(::ParquetFormat) = :parquet
@@ -146,11 +211,18 @@ const FORMAT_PACKAGES = Dict(:arrow => "Arrow", :parquet => "Parquet2", :csv => 
 has_storage_format(name::Symbol) = hasmethod(storage_format, Tuple{Val{name}})
 
 "Names of the storage formats currently available."
-available_formats() = sort!([
-    m.sig.parameters[2].parameters[1]
+function available_formats()
+    names = Symbol[]
     for m in methods(storage_format)
-    if m.sig.parameters[2] isa DataType && m.sig.parameters[2] <: Val
-])
+        sig = Base.unwrap_unionall(m.sig)
+        sig isa DataType && length(sig.parameters) >= 2 || continue
+        arg = Base.unwrap_unionall(sig.parameters[2])
+        if arg isa DataType && arg <: Val && !isempty(arg.parameters) && arg.parameters[1] isa Symbol
+            push!(names, arg.parameters[1])
+        end
+    end
+    return sort!(unique!(names))
+end
 
 """
     resolve_format(format)
@@ -159,7 +231,7 @@ The `StorageFormat` for a target's `format` option (a name or a format value),
 with an error naming the formats available, or the package to load.
 """
 function resolve_format(format::StorageFormat)
-    hasmethod(write_value, Tuple{typeof(format), String, Any}) && return format
+    !isempty(methods(write_value, Tuple{typeof(format), AbstractString, Any})) && return format
     name = format_name(format)
     throw(ArgumentError(
         "storage format `:$name` needs `using $(get(FORMAT_PACKAGES, name, "the package that defines it"))`",
@@ -167,16 +239,24 @@ function resolve_format(format::StorageFormat)
 end
 function resolve_format(name::Symbol)
     has_storage_format(name) && return storage_format(Val(name))
-    hint = haskey(FORMAT_PACKAGES, name) ?
-        "`format = :$name` needs `using $(FORMAT_PACKAGES[name])`" :
-        "available formats: :file, " * join((":$f" for f in available_formats()), ", ")
+    hint = if haskey(FORMAT_PACKAGES, name)
+        "`format = :$name` needs `using $(FORMAT_PACKAGES[name])`"
+    else
+        all_fmts = vcat(available_external_formats(), available_formats())
+        "available formats: " * join((":$f" for f in all_fmts), ", ")
+    end
     throw(ArgumentError("unknown storage format `:$name`; $hint"))
 end
 
+"Resolve a target's `format` (symbol, `StorageFormat`, or `ExternalFormat`) to its concrete format struct."
+resolve_target_format(f::StorageFormat) = resolve_format(f)
+resolve_target_format(f::ExternalFormat) = f
+resolve_target_format(name::Symbol) = has_external_format(name) ?
+    external_format(Val(name)) :
+    resolve_format(name)
+
 "How target `t`'s format is recorded in its metadata."
-record_format(t) = is_external(t) ?
-    string(t.format) :
-    string(format_name(resolve_format(t.format)))
+record_format(t) = string(format_name(resolve_target_format(t.format)))
 
 "Record fields describing format `f`: its name, a hash of it, and its options."
 format_fields(f::StorageFormat) = (
@@ -184,10 +264,13 @@ format_fields(f::StorageFormat) = (
     format_hash = canonical_hash(f),
     format_options = format_options(f),
 )
+format_fields(f::ExternalFormat) = (
+    format = string(format_name(f)),
+    format_hash = f isa Union{FileFormat, URLFormat} ? "" : canonical_hash(f),
+    format_options = format_options(f),
+)
 "Record fields describing target `t`'s format."
-format_fields(t) = is_external(t) ?
-    (format = string(t.format), format_hash = "", format_options = Dict{String, Any}()) :
-    format_fields(resolve_format(t.format))
+format_fields(t) = format_fields(resolve_target_format(t.format))
 
 """
     same_format(record, t)
@@ -342,16 +425,16 @@ end
     using CSV, DataFrames
     using Archer: open_store, read_meta, write_meta, update
     # one column, so the header has no delimiter to detect
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:semi, () -> DataFrame(c1 = ["x", "x,"]); format = CSVFormat(delim = ';')),
         target(:plain, () -> DataFrame(c1 = ["x", "x;"]); format = :csv),
     )
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        build() = tar_make(p; store, root = dir, io = devnull)
+        build() = make_targets(p; store, root = dir, io = devnull)
         @test build().built == [:semi, :plain]
-        @test DataFrame(tar_read(:semi; store)).c1 == ["x", "x,"]
-        @test DataFrame(tar_read(:plain; store)).c1 == ["x", "x;"]
+        @test DataFrame(read_target(:semi; store)).c1 == ["x", "x,"]
+        @test DataFrame(read_target(:plain; store)).c1 == ["x", "x;"]
         s = open_store(store)
         # only options that differ from the format's defaults are recorded
         @test read_meta(s, :semi).format_options == Dict("delim" => ";")
@@ -364,7 +447,7 @@ end
                 update(read_meta(s, name); format_options = Dict{String, Any}()),
             )
         end
-        @test tar_outdated(p; store, root = dir) ==
+        @test outdated_targets(p; store, root = dir) ==
             [(name = :semi, reason = :format_changed)]
         @test build().built == [:semi]
     end
@@ -373,17 +456,17 @@ end
 @testitem "a target stored as a table format builds, reads and stays up to date" begin
     using Arrow, CSV, Parquet2, DataFrames
     for format in (:arrow, :parquet, :csv)
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:tbl, () -> DataFrame(a = 1:3, b = [0.5, 1.5, 2.5]); format),
             target(:total, tbl -> sum(DataFrame(tbl).a)),
         )
         mktempdir() do dir
             store = joinpath(dir, "_targets")
-            build() = tar_make(p; store, root = dir, io = devnull)
+            build() = make_targets(p; store, root = dir, io = devnull)
             @test build().built == [:tbl, :total]
-            @test DataFrame(tar_read(:tbl; store)) ==
+            @test DataFrame(read_target(:tbl; store)) ==
                 DataFrame(a = 1:3, b = [0.5, 1.5, 2.5])
-            @test tar_read(:total; store) == 6
+            @test read_target(:total; store) == 6
             @test isempty(build().built)
         end
     end
@@ -391,34 +474,34 @@ end
 
 @testitem "the jls format round-trips, and is rebuilt on another Julia version" begin
     using Archer: open_store, read_meta, write_meta, update
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:x, () -> Dict(:a => [1, 2])),
         target(:y, x -> length(x); format = :jls),
     )
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        build() = tar_make(p; store, root = dir, io = devnull)
+        build() = make_targets(p; store, root = dir, io = devnull)
         @test build().built == [:x, :y]
-        @test isfile(joinpath(store, "objects", "y.jls"))
-        @test tar_read(:y; store) == 1
+        @test endswith(something(Archer.find_object(open_store(store), :y)), ".jls")
+        @test read_target(:y; store) == 1
         s = open_store(store)
         write_meta(s, :y, update(read_meta(s, :y); julia_version = "1.0.0"))
-        @test tar_outdated(p; store, root = dir) == [(name = :y, reason = :missing)]
+        @test outdated_targets(p; store, root = dir) == [(name = :y, reason = :missing)]
         @test build().built == [:y]
     end
 end
 
 @testitem "an invalidated jls target is rebuilt" begin
-    # arnold-c/Archer.jl#7: tar_invalidate keeps the object but drops the record
-    p = tar_pipeline(target(:fit, () -> 1; format = :jls))
+    # arnold-c/Archer.jl#7: invalidate_targets keeps the object but drops the record
+    p = assemble_pipeline(target(:fit, () -> 1; format = :jls))
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        build() = tar_make(p; store, root = dir, io = devnull)
+        build() = make_targets(p; store, root = dir, io = devnull)
         @test build().built == [:fit]
-        tar_invalidate(; names = :fit, store)
-        @test tar_outdated(p; store, root = dir) == [(name = :fit, reason = :missing)]
+        invalidate_targets(; names = :fit, store)
+        @test outdated_targets(p; store, root = dir) == [(name = :fit, reason = :missing)]
         @test build().built == [:fit]
-        @test tar_read(:fit; store) == 1
+        @test read_target(:fit; store) == 1
     end
 end
 
@@ -438,17 +521,58 @@ end
     Archer.storage_format(::Val{:tagged}) = Tagged(0)
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        p(format) = tar_pipeline(target(:x, () -> [1, 2]), target(:y, x -> sum(x); format))
-        build(format) = tar_make(p(format); store, root = dir, io = devnull)
+        p(format) = assemble_pipeline(target(:x, () -> [1, 2]), target(:y, x -> sum(x); format))
+        build(format) = make_targets(p(format); store, root = dir, io = devnull)
         @test build(:jld2).built == [:x, :y]
-        @test tar_outdated(p(:jls); store, root = dir) ==
+        @test outdated_targets(p(:jls); store, root = dir) ==
             [(name = :y, reason = :format_changed)]
         @test build(:jls).built == [:y]
-        @test tar_read(:y; store) == 3
-        @test readdir(joinpath(store, "objects")) == ["x.jld2", "y.jls"]
+        @test read_target(:y; store) == 3
+        s = Archer.open_store(store)
+        @test endswith(something(Archer.find_object(s, :x)), ".jld2")
+        @test endswith(something(Archer.find_object(s, :y)), ".jls")
         @test build(Tagged(1)).built == [:y]
         @test build(Tagged(1)).built == []
         @test build(Tagged(2)).built == [:y] # options count
-        @test tar_read(:y; store) == 3
+        @test read_target(:y; store) == 3
+    end
+end
+
+
+@testitem "custom ExternalFormat integrates into make_targets, outdated_targets, and read_target" begin
+    struct MockResourceFormat <: ExternalFormat
+        versions::Dict{String, String}
+    end
+    Archer.format_name(::MockResourceFormat) = :mock_res
+    Archer.canonical_key(::MockResourceFormat) = ()
+    Archer.external_reason(::MockResourceFormat) = :mock_changed
+    Archer.external_exists(f::MockResourceFormat, root, rec) = all(k -> haskey(f.versions, k), rec.files)
+    Archer.external_changed(f::MockResourceFormat, root, rec) =
+        Archer.files_value_hash(rec.files, [f.versions[k] for k in rec.files]) != rec.value_hash
+    function Archer.external_persist(f::MockResourceFormat, job, value)
+        k = String(value)
+        h = f.versions[k]
+        vh = Archer.files_value_hash([k], [h])
+        return k, vh, (; files = [k], file_scalar = true, file_hashes = [h])
+    end
+
+    versions = Dict("table_a" => "v1")
+    fmt = MockResourceFormat(versions)
+    p = assemble_pipeline(
+        target(:src, () -> "table_a"; format = fmt),
+        target(:downstream, src -> src * ":" * versions[src]),
+    )
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        @test make_targets(p; store, root = dir, io = devnull).built == [:src, :downstream]
+        @test read_target(:src; store) == "table_a"
+        @test read_target(:downstream; store) == "table_a:v1"
+        @test isempty(make_targets(p; store, root = dir, io = devnull).built)
+
+        versions["table_a"] = "v2"
+        out = outdated_targets(p; store, root = dir)
+        @test out == [(name = :src, reason = :mock_changed), (name = :downstream, reason = :upstream_outdated)]
+        @test make_targets(p; store, root = dir, io = devnull).built == [:src, :downstream]
+        @test read_target(:downstream; store) == "table_a:v2"
     end
 end

@@ -1,7 +1,7 @@
 # Storage formats and cues, with macros. The function form is in
 # ../storage_functions/_targets.jl.
 #
-#     tar_make(pipeline = :storage_macros)
+#     make_targets(pipeline = :storage_macros)
 #
 # `format` is how a value is stored: JLD2 by default, `:jls` (Serialization),
 # `:file` for paths, or, with their packages loaded, `:arrow`, `:parquet` and

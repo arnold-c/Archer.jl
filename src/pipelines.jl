@@ -29,13 +29,6 @@ stores_dir(root::AbstractString = project_root()) = normpath(joinpath(
     dir_preference("stores_dir", "_targets"),
 ))
 
-function dir_preference(name::AbstractString, default::AbstractString)
-    path = Preferences.load_preference(@__MODULE__, name, default)
-    path isa AbstractString ||
-        error("the `$name` preference of Archer must be a path, got `$(repr(path))`")
-    return expanduser(path)
-end
-
 "The store of pipeline `name`."
 pipeline_store(name::Symbol, root::AbstractString = project_root()) = joinpath(
     stores_dir(root),
@@ -54,7 +47,7 @@ function pipeline_script(name::Symbol, root::AbstractString = project_root())
         isfile(in_dir) ||
         error(
             "no pipeline `$name`: there is no $in_dir. Pipelines of this project: " *
-                join(tar_pipelines(; root, warn = false), ", "),
+                join(pipeline_list(; root, warn = false), ", "),
         )
     name === DEFAULT_PIPELINE || return in_dir
     at_root = joinpath(root, PIPELINE_SCRIPT)
@@ -90,7 +83,7 @@ function running_file()
     return (path === nothing || isempty(path)) ? nothing : normpath(path)
 end
 
-"The pipeline `tar_use_locally!` chose for the file being run, if any."
+"The pipeline `use_pipeline_locally!` chose for the file being run, if any."
 function file_pipeline()
     file = running_file()
     file === nothing && return nothing
@@ -115,7 +108,7 @@ function env_pipeline()
     return isempty(value) ? nothing : Symbol(value)
 end
 
-"The pipeline chosen with `tar_use_*`, strongest first (a block, the file, the session), or `nothing`."
+"The pipeline chosen with `use_pipeline_*`, strongest first (a block, the file, the session), or `nothing`."
 chosen_pipeline() = something(
     BLOCK_PIPELINE[],
     file_pipeline(),
@@ -128,7 +121,7 @@ chosen_pipeline() = something(
 
 The pipeline every function uses without `pipeline`, `script` or `store` (see
 multiple-pipelines.md): in a document a build is rendering, that build's;
-else the choice of [`tar_use_locally!`](@ref) or [`tar_use_globally!`](@ref);
+else the choice of [`use_pipeline_locally!`](@ref) or [`use_pipeline_globally!`](@ref);
 else a notebook's `targets-pipeline:`; else the `TARGETS_PIPELINE`
 environment variable; else `default`.
 """
@@ -147,53 +140,53 @@ function current_pipeline()
 end
 
 """
-    tar_use_globally!(name)
+    use_pipeline_globally!(name)
 
 Make pipeline `name` the current one for the session (the REPL, a notebook, a
 script run with `julia script.jl`), until the next call: every function
 without `pipeline`, `script` or `store` then builds, reads or inspects it.
 Returns `name`. To switch for one file or block only, see
-[`tar_use_locally!`](@ref).
+[`use_pipeline_locally!`](@ref).
 
 ```julia
-tar_use_globally!(:prep)
-tar_make()           # pipelines/prep/_targets.jl, into _targets/prep/
-tar_read(:clean)     # from _targets/prep/
-tar_use_globally!(:default)
+use_pipeline_globally!(:prep)
+make_targets()           # pipelines/prep/_targets.jl, into _targets/prep/
+read_target(:clean)     # from _targets/prep/
+use_pipeline_globally!(:default)
 ```
 """
-function tar_use_globally!(name::Symbol)
-    check_use(name, "tar_use_globally!")
+function use_pipeline_globally!(name::Symbol)
+    check_use(name, "use_pipeline_globally!")
     GLOBAL_PIPELINE[] = name
     return name
 end
 
 """
-    tar_use_locally!(name)
-    tar_use_locally!(f, name)
+    use_pipeline_locally!(name)
+    use_pipeline_locally!(f, name)
 
 Make pipeline `name` the current one for the file being run only: in a file
 run with `include` (or `julia file.jl`), until that run ends, when the earlier
 choice is back; in a Quarto document, for the document. At the REPL or in an
 editor cell, where no file is being run, it is an error (use
-[`tar_use_globally!`](@ref)). Files it includes, and functions it defines that
+[`use_pipeline_globally!`](@ref)). Files it includes, and functions it defines that
 run later, use the session's choice. With a function (a `do` block), the
 choice holds while `f()` runs, anywhere.
 
 In a document a build is rendering, naming the pipeline of that build changes
 nothing, and naming another is an error: read another pipeline's targets with
-`tar_read(name; pipeline = ...)` instead. While a pipeline script is loading,
+`read_target(name; pipeline = ...)` instead. While a pipeline script is loading,
 both functions are errors: a pipeline does not choose its own store.
 
 ```julia
 # scripts/figures.jl
 using Archer
-tar_use_locally!(:analysis)
-@tar_load fits summary          # from _targets/analysis/
+use_pipeline_locally!(:analysis)
+@load_targets fits summary          # from _targets/analysis/
 ```
 """
-function tar_use_locally!(name::Symbol)
-    check_use(name, "tar_use_locally!")
+function use_pipeline_locally!(name::Symbol)
+    check_use(name, "use_pipeline_locally!")
     options = notebook_options()
     rendered_by_make(options) && return name # the build's own pipeline (checked)
     if options !== nothing
@@ -203,15 +196,15 @@ function tar_use_locally!(name::Symbol)
     file = running_file()
     file === nothing &&
         error(
-            "tar_use_locally! switches the pipeline for the file being run, but no file is " *
-                "being run here; at the REPL, use tar_use_globally!($(repr(name)))",
+            "use_pipeline_locally! switches the pipeline for the file being run, but no file is " *
+                "being run here; at the REPL, use use_pipeline_globally!($(repr(name)))",
         )
     lock(() -> FILE_PIPELINES[file] = name, FILE_PIPELINES_LOCK)
     return name
 end
 
-function tar_use_locally!(f::Function, name::Symbol)
-    check_use(name, "tar_use_locally!")
+function use_pipeline_locally!(f::Function, name::Symbol)
+    check_use(name, "use_pipeline_locally!")
     return with(f, BLOCK_PIPELINE => name)
 end
 
@@ -227,7 +220,7 @@ function check_use(name::Symbol, fn::AbstractString, options = notebook_options(
             error(
                 "$fn($(repr(name))): this document is rendered by the build of the pipeline " *
                     "whose store is $own, and reads that store; read another pipeline's " *
-                    "targets with `tar_read(name; pipeline = $(repr(name)))` instead",
+                    "targets with `read_target(name; pipeline = $(repr(name)))` instead",
             )
         return nothing
     end
@@ -318,14 +311,14 @@ function on_chosen(
 end
 
 """
-    tar_pipelines(; root = project_root(), warn = true)
+    pipeline_list(; root = project_root(), warn = true)
 
 The names of the project's pipelines: `default` (the project's `_targets.jl`,
 or `pipelines/default/`), and one per directory of `pipelines/` with a
 `_targets.jl`. With `warn`, anything else in `pipelines/` is reported, since
 only pipeline code belongs there.
 """
-function tar_pipelines(; root::AbstractString = project_root(), warn::Bool = true)
+function pipeline_list(; root::AbstractString = project_root(), warn::Bool = true)
     dir = pipelines_dir(root)
     names = Symbol[]
     isfile(joinpath(root, PIPELINE_SCRIPT)) && push!(names, DEFAULT_PIPELINE)
@@ -451,7 +444,7 @@ load never `included`.
 function check_pipeline_dir(script::AbstractString, included, root::AbstractString)
     dir = dirname(normpath(abspath(script)))
     same_path(dirname(dir), pipelines_dir(root)) || return nothing
-    tar_pipelines(; root) # warns about anything else in the pipelines directory
+    pipeline_list(; root) # warns about anything else in the pipelines directory
     for (d, subdirs, files) in walkdir(dir)
         filter!(s -> !startswith(s, '.'), subdirs)
         for f in files
@@ -506,7 +499,7 @@ end
         return dir
     end
 
-    build(root; kwargs...) = tar_make(; root, io = devnull, kwargs...)
+    build(root; kwargs...) = make_targets(; root, io = devnull, kwargs...)
 end
 
 @testitem "each pipeline is found by name and builds into its own store" setup = [
@@ -514,15 +507,15 @@ end
 ] begin
     using Archer: pipeline_script, read_store_info, open_store
     root = project(
-        "_targets.jl" => "tar_pipeline(target(:x, () -> 1))",
-        "pipelines/prep/_targets.jl" => "tar_pipeline(target(:x, () -> 2))",
+        "_targets.jl" => "assemble_pipeline(target(:x, () -> 1))",
+        "pipelines/prep/_targets.jl" => "assemble_pipeline(target(:x, () -> 2))",
     )
-    @test tar_pipelines(; root) == [:default, :prep]
+    @test pipeline_list(; root) == [:default, :prep]
     @test build(root).built == [:x]
     @test build(root; pipeline = :prep).built == [:x]
     store(name) = joinpath(root, "_targets", name)
-    @test tar_read(:x; store = store("default")) == 1
-    @test tar_read(:x; store = store("prep"), on_outdated = :ignore) == 2
+    @test read_target(:x; store = store("default")) == 1
+    @test read_target(:x; store = store("prep"), on_outdated = :ignore) == 2
     info = read_store_info(open_store(store("prep")))
     @test info["pipeline"] == "prep" && info["script"] == "pipelines/prep/_targets.jl"
     # a script given by path builds into its pipeline's store
@@ -537,7 +530,7 @@ end
     @test build(root; script = elsewhere, store = joinpath(root, "other")).built == [:x]
     # `default` is the project's _targets.jl or pipelines/default/, not both
     mkpath(joinpath(root, "pipelines", "default"))
-    write(joinpath(root, "pipelines", "default", "_targets.jl"), "tar_pipeline()")
+    write(joinpath(root, "pipelines", "default", "_targets.jl"), "assemble_pipeline()")
     @test_throws "two `default` pipelines" pipeline_script(:default, root)
 end
 
@@ -546,8 +539,8 @@ end
 ] begin
     using Archer: StoreOwned
     root = project(
-        "_targets.jl" => "tar_pipeline(target(:x, () -> 1))",
-        "pipelines/prep/_targets.jl" => "tar_pipeline(target(:x, () -> 2))",
+        "_targets.jl" => "assemble_pipeline(target(:x, () -> 1))",
+        "pipelines/prep/_targets.jl" => "assemble_pipeline(target(:x, () -> 2))",
     )
     build(root)
     err = try
@@ -557,7 +550,7 @@ end
     end
     @test err isa StoreOwned
     @test occursin("belongs to pipeline `default`, not `prep`", sprint(showerror, err))
-    @test tar_read(:x; store = joinpath(root, "_targets", "default")) == 1
+    @test read_target(:x; store = joinpath(root, "_targets", "default")) == 1
 end
 
 @testitem "include_pipeline includes a pipeline's own files, each once, in order" setup = [
@@ -571,7 +564,7 @@ end
         include_pipeline("utils")
         include_pipeline()
         include_pipeline("utils", "a.jl")
-        tar_pipeline(target(:order, () -> join(ORDER, ",")))
+        assemble_pipeline(target(:order, () -> join(ORDER, ",")))
         """,
         "pipelines/prep/cleaning.jl" => note("cleaning"),
         "pipelines/prep/utils/b.jl" => note("b"),
@@ -579,7 +572,7 @@ end
         "pipelines/prep/utils/deeper/c.jl" => note("c"),
     )
     build(root; pipeline = :prep)
-    @test tar_read(:order; store = joinpath(root, "_targets", "prep")) == "a,b,c,cleaning"
+    @test read_target(:order; store = joinpath(root, "_targets", "prep")) == "a,b,c,cleaning"
     @test_throws "only available while a pipeline script is loading" include_pipeline()
 end
 
@@ -590,7 +583,7 @@ end
         "pipelines/prep/_targets.jl" =>
             """
         include("used.jl")
-        tar_pipeline(target(:x, () -> used()))
+        assemble_pipeline(target(:x, () -> used()))
         """,
         "pipelines/prep/used.jl" => "used() = 1",
         "pipelines/prep/unused.jl" => "unused() = 2",
@@ -606,40 +599,47 @@ end
         :warn,
         r"unused\.jl is in the directory of pipeline `prep` but",
     ) match_mode = :any build(root; pipeline = :prep)
-    @test tar_pipelines(; root, warn = false) == [:prep]
+    @test pipeline_list(; root, warn = false) == [:prep]
 end
 
 @testitem "reads and inspections take the pipeline to look at" setup = [
     PipelineFixtures,
 ] begin
     root = project(
-        "_targets.jl" => "tar_pipeline(target(:x, () -> 1))",
+        "_targets.jl" => "assemble_pipeline(target(:x, () -> 1))",
         "pipelines/prep/_targets.jl" =>
-            "tar_pipeline(target(:x, () -> 2), target(:y, x -> x + 1))",
+            "assemble_pipeline(target(:x, () -> 2), target(:y, x -> x + 1))",
     )
     in_project(root) do
-        tar_make(; io = devnull)
-        tar_make(; pipeline = :prep, io = devnull)
-        @test tar_read(:x) == 1 # the current pipeline, default
-        @test tar_read(:x; pipeline = :prep) == 2
-        @tar_load pipeline = :prep y
+        make_targets(; io = devnull)
+        make_targets(; pipeline = :prep, io = devnull)
+        @test read_target(:x) == 1 # the current pipeline, default
+        @test read_target(:x; pipeline = :prep) == 2
+        @load_targets pipeline = :prep y
         @test y == 3
-        @test isempty(tar_outdated(; pipeline = :prep))
-        @test [r.name for r in tar_meta(; pipeline = :prep)] == ["x", "y"]
-        @test [r.name for r in tar_manifest(; pipeline = :prep)] == [:x, :y]
-        @test [r.key for r in tar_progress(; pipeline = :prep)] == ["x", "y"]
-        @test isempty(tar_errored(; pipeline = :prep))
-        @test occursin("y", string(tar_dot(; pipeline = :prep)))
+        @test isempty(outdated_targets(; pipeline = :prep))
+        @test [r.name for r in target_metadata(; pipeline = :prep)] == ["x", "y"]
+        @test [r.name for r in target_manifest(; pipeline = :prep)] == [:x, :y]
+        @test [r.key for r in target_progress(; pipeline = :prep)] == ["x", "y"]
+        @test isempty(errored_targets(; pipeline = :prep))
+        @test occursin("y", string(dot_graph(; pipeline = :prep)))
         # a read checks against the script of the pipeline that built the store
         write(
             joinpath(root, "pipelines", "prep", "_targets.jl"),
-            "tar_pipeline(target(:x, () -> 20), target(:y, x -> x + 1))",
+            "assemble_pipeline(target(:x, () -> 20), target(:y, x -> x + 1))",
         )
-        @test_logs (:warn, r"`x` \(command_changed\)") tar_read(:x; pipeline = :prep)
-        @test tar_read(:x) == 1 # the default pipeline is unaffected
-        tar_delete(; names = :y, pipeline = :prep)
-        @test [r.name for r in tar_meta(; pipeline = :prep)] == ["x"]
-        @test tar_destroy(; pipeline = :prep, ask = false)
+        # default store-only check does not reload the pipeline script
+        @test (@test_logs read_target(:x; pipeline = :prep)) == 2
+        # opt-in pipeline check reloads prep's script and detects code edits
+        @test_logs (:warn, r"`x` \(command_changed\)") read_target(
+            :x;
+            pipeline = :prep,
+            check = :pipeline,
+        )
+        @test read_target(:x; check = :pipeline) == 1 # the default pipeline is unaffected
+        delete_targets(; names = :y, pipeline = :prep)
+        @test [r.name for r in target_metadata(; pipeline = :prep)] == ["x"]
+        @test destroy_target_store(; pipeline = :prep, ask = false)
         @test !isdir(joinpath(root, "_targets", "prep"))
         @test isdir(joinpath(root, "_targets", "default"))
     end
@@ -652,17 +652,17 @@ end
     "A project with pipelines `default` (x = 1) and `prep` (x = 2), both built."
     function two_pipelines(in_project, project)
         root = project(
-            "_targets.jl" => "tar_pipeline(target(:x, () -> 1))",
-            "pipelines/prep/_targets.jl" => "tar_pipeline(target(:x, () -> 2))",
+            "_targets.jl" => "assemble_pipeline(target(:x, () -> 1))",
+            "pipelines/prep/_targets.jl" => "assemble_pipeline(target(:x, () -> 2))",
         )
         in_project(root) do
-            Archer.tar_make(; io = devnull)
-            Archer.tar_make(; pipeline = :prep, io = devnull)
+            Archer.make_targets(; io = devnull)
+            Archer.make_targets(; pipeline = :prep, io = devnull)
         end
         return root
     end
 
-    "Forget every tar_use_* choice, as at the start of a session."
+    "Forget every use_pipeline_* choice, as at the start of a session."
     reset_use!() = (
         Archer.GLOBAL_PIPELINE[] = nothing;
         empty!(Archer.FILE_PIPELINES);
@@ -670,7 +670,7 @@ end
     )
 end
 
-@testitem "tar_use_globally! switches the session's pipeline" setup = [
+@testitem "use_pipeline_globally! switches the session's pipeline" setup = [
     PipelineFixtures,
     UseFixtures,
 ] begin
@@ -678,19 +678,19 @@ end
     root = two_pipelines(in_project, project)
     in_project(root) do
         try
-            @test tar_use_globally!(:prep) == :prep
-            @test tar_read(:x) == 2
-            @test isempty(tar_make(; io = devnull).built) # builds prep, which is up to date
-            @test isempty(tar_outdated())
-            @test tar_read(:x; pipeline = :default) == 1 # an explicit pipeline wins
-            tar_use_globally!(:default)
-            @test tar_read(:x) == 1
-            @test_throws "no pipeline `analysis`" tar_use_globally!(:analysis)
+            @test use_pipeline_globally!(:prep) == :prep
+            @test read_target(:x) == 2
+            @test isempty(make_targets(; io = devnull).built) # builds prep, which is up to date
+            @test isempty(outdated_targets())
+            @test read_target(:x; pipeline = :default) == 1 # an explicit pipeline wins
+            use_pipeline_globally!(:default)
+            @test read_target(:x) == 1
+            @test_throws "no pipeline `analysis`" use_pipeline_globally!(:analysis)
             @test current_pipeline() === :default
             withenv("TARGETS_PIPELINE" => "prep") do
                 reset_use!()
                 @test current_pipeline() === :prep # the environment, without a choice
-                tar_use_globally!(:default)
+                use_pipeline_globally!(:default)
                 @test current_pipeline() === :default # a choice beats the environment
             end
         finally
@@ -699,7 +699,7 @@ end
     end
 end
 
-@testitem "tar_use_locally! switches only the file being run, or a block" setup = [
+@testitem "use_pipeline_locally! switches only the file being run, or a block" setup = [
     PipelineFixtures,
     UseFixtures,
 ] begin
@@ -711,8 +711,8 @@ end
         joinpath(scripts, "figures.jl"),
         """
         using Archer
-        tar_use_locally!(:prep)
-        X = tar_read(:x)
+        use_pipeline_locally!(:prep)
+        X = read_target(:x)
         Base.include(@__MODULE__, "inner.jl")
         AFTER_INNER = Archer.current_pipeline()
         later() = Archer.current_pipeline()
@@ -732,23 +732,23 @@ end
             @test current_pipeline() === :default # the run is over: back to the session's
             @test Base.invokelatest(got(m, :later)) === :default
             # back to whatever the session had chosen, not necessarily default
-            tar_use_globally!(:prep)
+            use_pipeline_globally!(:prep)
             write(
                 joinpath(scripts, "figures.jl"),
-                "using Archer\ntar_use_locally!(:default)\nX = tar_read(:x)\n",
+                "using Archer\nuse_pipeline_locally!(:default)\nX = read_target(:x)\n",
             )
             @test got(run(joinpath(scripts, "figures.jl")), :X) == 1
             @test current_pipeline() === :prep
             # each run starts afresh: a run without the call uses the session's choice
-            write(joinpath(scripts, "figures.jl"), "using Archer\nX = tar_read(:x)\n")
+            write(joinpath(scripts, "figures.jl"), "using Archer\nX = read_target(:x)\n")
             @test got(run(joinpath(scripts, "figures.jl")), :X) == 2
-            tar_use_globally!(:default)
+            use_pipeline_globally!(:default)
             # a block, anywhere
-            @test tar_use_locally!(() -> tar_read(:x), :prep) == 2
+            @test use_pipeline_locally!(() -> read_target(:x), :prep) == 2
             @test current_pipeline() === :default
             # where no file is being run (the REPL), it is an error
             task_local_storage(:SOURCE_PATH, nothing) do
-                @test_throws "at the REPL, use tar_use_globally!" tar_use_locally!(:prep)
+                @test_throws "at the REPL, use use_pipeline_globally!" use_pipeline_locally!(:prep)
             end
         finally
             reset_use!()
@@ -761,20 +761,20 @@ end
 ] begin
     using Archer: check_use, pipeline_store
     root = project(
-        "_targets.jl" => "tar_use_globally!(:prep)\ntar_pipeline(target(:x, () -> 1))",
-        "pipelines/prep/_targets.jl" => "tar_pipeline(target(:x, () -> 2))",
+        "_targets.jl" => "use_pipeline_globally!(:prep)\nassemble_pipeline(target(:x, () -> 1))",
+        "pipelines/prep/_targets.jl" => "assemble_pipeline(target(:x, () -> 2))",
     )
     in_project(root) do
-        @test_throws "a pipeline script cannot choose its pipeline" tar_make(; io = devnull)
+        @test_throws "a pipeline script cannot choose its pipeline" make_targets(; io = devnull)
         rendering(store) = Dict{String, Any}(
             "targets-rendering" => true,
             "targets-store" => store,
         )
         own = pipeline_store(:default)
-        @test check_use(:default, "tar_use_locally!", rendering(own)) === nothing
-        @test_throws "read another pipeline's targets with `tar_read" check_use(
+        @test check_use(:default, "use_pipeline_locally!", rendering(own)) === nothing
+        @test_throws "read another pipeline's targets with `read_target" check_use(
             :prep,
-            "tar_use_locally!",
+            "use_pipeline_locally!",
             rendering(own),
         )
     end

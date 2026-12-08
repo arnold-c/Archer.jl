@@ -8,6 +8,42 @@
 ## updates the run's state.
 
 """
+Instruction for a remote worker to load a job's arguments directly from the
+shared store instead of receiving them over IPC.
+"""
+abstract type RemoteArgSpec end
+
+struct RemotePlainArgs <: RemoteArgSpec
+    deps::Vector{Symbol}
+end
+
+struct RemoteBranchArgs <: RemoteArgSpec
+    deps::Vector{Symbol}
+    picks::Vector{Pick}
+end
+
+"""
+    ScheduledJob
+
+Lightweight, unmaterialized job descriptor queued by planning. Its upstream
+arguments are not loaded into RAM until the scheduler prefetches or dispatches
+it, keeping memory bounded even for targets with thousands of branches.
+"""
+struct ScheduledJob
+    target::Target
+    key::String
+    branch::Int
+    seed::Union{Nothing, UInt64}
+    target_seed::Union{Nothing, UInt64}
+    reason::Symbol
+    cmd::CommandHash
+    code::String
+    dep_hashes::Dict{Symbol, String}
+    pattern_use::Union{Nothing, Symbol}
+    branch_spec::Union{Nothing, Branch}
+end
+
+"""
     Job
 
 Everything needed to build one target, or one branch (`branch > 0` is its
@@ -27,7 +63,41 @@ struct Job
     pattern_use::Union{Nothing, Symbol} # a target that uses this one as its pattern
     store::Store
     root::String
+    target_seed::Union{Nothing, UInt64}
+    remote_args::Union{Nothing, RemoteArgSpec}
 end
+Job(
+    target::Target,
+    key::String,
+    branch::Int,
+    args::Vector{Any},
+    load_error,
+    seed::Union{Nothing, UInt64},
+    reason::Symbol,
+    cmd::CommandHash,
+    code::String,
+    dep_hashes::Dict{Symbol, String},
+    pattern_use::Union{Nothing, Symbol},
+    store::Store,
+    root::String,
+    target_seed::Union{Nothing, UInt64} = seed,
+) = Job(
+    target,
+    key,
+    branch,
+    args,
+    load_error,
+    seed,
+    reason,
+    cmd,
+    code,
+    dep_hashes,
+    pattern_use,
+    store,
+    root,
+    target_seed,
+    nothing,
+)
 
 """
     JobResult
@@ -118,6 +188,8 @@ function attempt(job::Job)
         before === nothing || check_unmutated(job, before)
         consumer_value, vhash, stored = persist_value(job, value)
         stored = merge(stored, (; warnings))
+        # Release input references promptly on success (only failures need args for workspaces).
+        empty!(job.args)
         return JobResult(job, consumer_value, vhash, stored, seconds, nothing, nothing)
     catch e
         e isa InterruptException && rethrow()
@@ -147,10 +219,10 @@ const RUNNING_PLACE = ScopedValue{Union{Nothing, @NamedTuple{store::String, root
 function run_target(job::Job)
     place = (store = job.store.root, root = job.root)
     call() = collecting_warnings(() -> call_target(job.target.f, job.args, job.seed))
-    return with(call, RUNNING_PLACE => place)
+    return with(call, RUNNING_PLACE => place, CURRENT_TARGET_SEED => job.target_seed)
 end
 
-"Whether `execute` checks that targets leave their arguments unchanged (`tar_make(; check_mutation)`)."
+"Whether `execute` checks that targets leave their arguments unchanged (`make_targets(; check_mutation)`)."
 const CHECK_MUTATION = ScopedValue(false)
 
 """
@@ -180,40 +252,22 @@ value hash, and any extra record fields (a file target keeps no object).
 """
 function persist_value(job::Job, value)
     t = job.target
+    fmt = resolve_target_format(t.format)
     if job.branch > 0
-        path = write_job_object(job, value)
+        fmt isa ExternalFormat &&
+            error("branching target `$(t.name)` cannot use external format `$(format_name(fmt))`")
+        path = write_job_object(job, value, fmt)
+        bh = first(split(basename(path), '.'))
         return value,
-            object_hash(value, path),
-            (; object_signature = object_signature(path))
+            object_hash(value, path; content_hash = bh),
+            (; object_signature = object_signature(path), blob_hash = String(bh))
     end
-    if t.format == :url
-        urls, scalar = normalize_url_value(t, value)
-        state = url_state(urls)
-        (job.pattern_use === nothing || !scalar) ||
-            error(
-                "target `$(t.name)` is the pattern of `$(job.pattern_use)`, so it must return a vector of URLs",
-            )
-        stored = (; files = urls, file_scalar = scalar, file_hashes = state.hashes)
-        return (scalar ? first(urls) : urls), state.value_hash, stored
+    if fmt isa ExternalFormat
+        return external_persist(fmt, job, value)
     end
-    if t.format == :file
-        paths, scalar = normalize_file_value(t, value, job.root)
-        state = file_state(job.root, paths)
-        stored = (;
-            files = paths,
-            file_scalar = scalar,
-            file_signatures = state.signatures,
-            file_hashes = state.hashes,
-            import_fields(t.f, job.root)...,
-        )
-        (job.pattern_use === nothing || !scalar) ||
-            error(
-                "target `$(t.name)` is the pattern of `$(job.pattern_use)`, so it must return a vector of paths",
-            )
-        return (scalar ? first(paths) : paths), state.value_hash, stored
-    end
-    path = write_job_object(job, value)
-    stored = (; object_signature = object_signature(path))
+    path = write_job_object(job, value, fmt)
+    bh = String(first(split(basename(path), '.')))
+    stored = (; object_signature = object_signature(path), blob_hash = bh)
     if job.pattern_use !== nothing && t.pattern === nothing
         has_branch_elements(value) ||
             error(
@@ -226,16 +280,11 @@ function persist_value(job::Job, value)
             elements_recorded = true,
         )
     end
-    return value, object_hash(value, path), stored
+    return value, object_hash(value, path; content_hash = bh), stored
 end
 
-function write_job_object(job::Job, value)
-    path = write_object(
-        job.store,
-        job.key,
-        value;
-        format = resolve_format(job.target.format),
-    )
+function write_job_object(job::Job, value, fmt::StorageFormat)
+    path = write_object(job.store, job.key, value; format = fmt)
     fault_point(:object_written, job.key)
     return path
 end
@@ -258,13 +307,13 @@ function job_record(r::JobResult)
 end
 
 @testitem "check_mutation catches a target that modifies its input" begin
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:xs, () -> [1, 2]),
         target(:fine, xs -> sum(xs)),
         target(:bad, xs -> push!(xs, 3)),
     )
     mktempdir() do dir
-        build(; kwargs...) = tar_make(
+        build(; kwargs...) = make_targets(
             p;
             store = joinpath(dir, "_targets"),
             root = dir,

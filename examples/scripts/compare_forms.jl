@@ -3,15 +3,15 @@
 #
 #     include("scripts/compare_forms.jl")
 #
-# `tar_use_locally!` picks the pipeline that `tar_read` and `@tar_load` use for
-# this file only: once it has run, the session's own choice (`tar_use_globally!`,
+# `use_pipeline_locally!` picks the pipeline that `read_target` and `@load_targets` use for
+# this file only: once it has run, the session's own choice (`use_pipeline_globally!`,
 # else `default`) is back. Any reading function can also name a pipeline.
 
 using Archer
 
-tar_use_locally!(:basics_macros)
-@tar_load summary # from _targets/basics_macros/
-from_functions = tar_read(
+use_pipeline_locally!(:basics_macros)
+@load_targets summary # from _targets/basics_macros/
+from_functions = read_target(
     :summary;
     pipeline = :basics_functions,
 ) # from _targets/basics_functions/

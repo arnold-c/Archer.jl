@@ -20,10 +20,11 @@ functions do (`stable_lowered`).
 """
 method_hash(m::Method) = method_hash(m, Set{Method}())
 
-function method_hash(m::Method, visiting::Set{Method})
-    exprs = method_source(m)
-    exprs === nothing || return CommandHash(canonical_hash(without_display(exprs)), :source)
-    lowered = lowered_source(m)
+function method_hash_from_source(exprs)
+    return CommandHash(canonical_hash(without_display(exprs)), :source)
+end
+
+function method_hash_from_lowered(m::Method, lowered, visiting::Set{Method} = Set{Method}())
     lowered === nothing && return CommandHash(nothing, :unknown)
     push!(visiting, m)
     try
@@ -34,6 +35,12 @@ function method_hash(m::Method, visiting::Set{Method})
     finally
         delete!(visiting, m)
     end
+end
+
+function method_hash(m::Method, visiting::Set{Method})
+    exprs = method_source(m)
+    exprs === nothing || return method_hash_from_source(exprs)
+    return method_hash_from_lowered(m, lowered_source(m), visiting)
 end
 
 """
@@ -119,11 +126,12 @@ stable_lowered(x::QuoteNode, visiting, ::typeof(lowered_hashes)) = QuoteNode(sta
 ))
 
 """
-Methods of the generated function or closure type `ref` names, as
-`generated_methods`, but also for closure types with parameters (closures whose
-captured variables have concrete types), which `generated_methods` leaves out.
+Methods of the generated function or closure type `ref` names: a keyword body or
+anonymous function (a function object), or a closure type (including parametric
+closure types whose captured variables have concrete types). Empty if the name
+is no longer defined.
 """
-function closure_methods(ref::GlobalRef)
+function generated_methods(ref::GlobalRef)
     latest_isdefined(ref.mod, ref.name) || return Method[]
     f = latest_getglobal(ref.mod, ref.name)
     f isa Function && return collect(methods(f))
@@ -132,29 +140,16 @@ function closure_methods(ref::GlobalRef)
     matches isa AbstractVector || return Method[]
     return Method[match.method for match in matches]
 end
-
-"""
-Methods of the generated function `ref` names: a keyword body or anonymous
-function (a function object), or a closure type (its call methods). Empty if
-the name is no longer defined.
-"""
-function generated_methods(ref::GlobalRef)
-    latest_isdefined(ref.mod, ref.name) || return Method[]
-    f = latest_getglobal(ref.mod, ref.name)
-    f isa Function && return collect(methods(f))
-    is_generated_function_type(f) || return Method[]
-    matches = Base._methods_by_ftype(Tuple{f, Vararg{Any}}, -1, Base.get_world_counter())
-    matches isa AbstractVector || return Method[]
-    return Method[match.method for match in matches]
-end
+const closure_methods = generated_methods
 
 # A closure is an object whose fields are its captured variables. Named
-# functions are followed by recursive discovery, so only their type is recorded;
-# generated ones are recorded by what they do (see `write_closure`).
-captured_value(x::Core.Box) = captured_value(x.contents)
-captured_value(x::Function) = is_generated_function_type(typeof(x)) ?
-    x :
-    type_string(typeof(x))
+# singleton functions are followed by recursive discovery, so only their type is
+# recorded; generated functions and non-singleton callables (such as `Base.Fix1`
+# or callable structs) are recorded by their fields/content too.
+captured_value(x::Core.Box) = isdefined(x, :contents) ? captured_value(x.contents) : :__undef__
+captured_value(x::Function) = (!is_generated_function_type(typeof(x)) && Base.issingletontype(typeof(x))) ?
+    type_string(typeof(x)) :
+    x
 captured_value(x) = x
 
 # By name: the order of a closure's fields is up to lowering, and differs, for
@@ -163,9 +158,12 @@ captured_value(x) = x
 function closure_captures(f)
     nfields(f) == 0 && return ()
     names = sort!(collect(fieldnames(typeof(f))))
-    return Tuple(n => captured_value(getfield(f, n)) for n in names)
+    return Tuple(
+        n => (isdefined(f, n) ? captured_value(getfield(f, n)) : :__undef__)
+        for n in names
+    )
 end
-# A `@target`'s variables from enclosing scopes (such as a `@map` argument) are
+# A `@target`'s variables from enclosing scopes (such as a `@map_targets` argument) are
 # captured by its body or, when the target might have named a target instead,
 # by its scope.
 closure_captures(c::MacroCommand) = (closure_captures(c.body), closure_captures(c.scope))
@@ -174,7 +172,10 @@ closure_captures(r::RepCommand) = (closure_captures(r.command), r.reps)
 # Whether a target stores files or an object. (Recorded as `:jld2` for objects so
 # that hashes from before storage formats existed stay valid; the storage format
 # itself is tracked separately, as `:format_changed`.)
-target_kind(t::Target) = is_external(t) ? t.format : :jld2
+function target_kind(t::Target)
+    fmt = resolve_target_format(t.format)
+    return fmt isa ExternalFormat ? format_name(fmt) : :jld2
+end
 
 """
     command_hash(t::Target)
@@ -203,7 +204,7 @@ end
 ## does that is left out of what is hashed, both in a target's own code and in
 ## the functions it calls: adding, removing or changing it rebuilds nothing.
 ## That is a keyword argument whose value makes a progress display
-## (`progress = tar_reporter(n)`, `backend = TermBackend()`), and a progress
+## (`progress = progress_reporter(n)`, `backend = TermBackend()`), and a progress
 ## macro, hashed as the code it wraps (`@showprogress for ...` as the loop).
 ## Plain values such as `progress = false` still count: only the function they
 ## are passed to knows whether they change its result. The `display_only`
@@ -212,6 +213,8 @@ end
 
 "Functions whose calls only make a progress display: Archer's, and MCMCProgress.jl's backends."
 const DISPLAY_CALLS = (
+    :progress_reporter,
+    :mcmc_progress_reporter,
     :tar_reporter,
     :tar_mcmc_reporter,
     :TermBackend,
@@ -250,24 +253,6 @@ function display_names(extra = display_only_preference())
     )
 end
 
-"""
-The `display_only` preference of Archer: names of more functions, and of macros
-(starting with `@`), that only show progress, so that a build leaves them out of
-hashes as it does `tar_reporter` and `@showprogress`.
-"""
-display_only_preference() =
-    check_display_only(Preferences.load_preference(@__MODULE__, "display_only", String[]))
-
-function check_display_only(names)
-    names isa AbstractVector &&
-        all(n -> n isa AbstractString && !isempty(n), names) &&
-        return String.(names)
-    throw(ArgumentError(
-        "the `display_only` preference of Archer must be a list of function or macro " *
-            "names, such as [\"lab_progress\", \"@lab_showprogress\"], got `$(repr(names))`",
-    ))
-end
-
 "`x` without the code in it that only shows progress."
 without_display(x, names::DisplayNames = display_names()) = x
 without_display(xs::AbstractVector, names::DisplayNames = display_names()) = map(
@@ -288,7 +273,7 @@ function without_display(x::Expr, names::DisplayNames = display_names())
             macro_name(a) in REPORT_MACROS &&
             continue
         stripped = without_display(a, names)
-        # `f(a; progress = tar_reporter(n))` becomes `f(a)`, not `f(a;)`
+        # `f(a; progress = progress_reporter(n))` becomes `f(a)`, not `f(a;)`
         emptied = stripped isa Expr &&
             stripped.head === :parameters &&
             isempty(stripped.args) &&
@@ -299,16 +284,7 @@ function without_display(x::Expr, names::DisplayNames = display_names())
 end
 
 "The name of the macro `x` calls, qualified or not (`@showprogress`), if it can tell."
-function macro_name(x::Expr)::Union{Nothing, Symbol}
-    name = x.args[1]
-    name isa Symbol && return name
-    name isa GlobalRef && return name.name
-    if name isa Expr && name.head === :. && last(name.args) isa QuoteNode
-        value = last(name.args).value
-        value isa Symbol && return value
-    end
-    return nothing
-end
+macro_name(x::Expr)::Union{Nothing, Symbol} = called_name(x.args[1])
 
 """
 The code a progress macro wraps: its last argument, so that
@@ -333,7 +309,7 @@ display_keyword(a, names::DisplayNames) = a isa Expr &&
 "Whether `x` only makes a progress display: a call to one, or a tuple of them."
 display_value(x, ::DisplayNames) = false
 function display_value(x::Expr, names::DisplayNames)
-    x.head === :do && return display_value(x.args[1], names) # tar_reporter(n) do e ... end
+    x.head === :do && return display_value(x.args[1], names) # progress_reporter(n) do e ... end
     x.head === :call && return called_name(x.args[1]) in names.calls
     x.head === :tuple &&
         return !isempty(x.args) && all(a -> display_value(a, names), x.args)
@@ -365,10 +341,14 @@ value_hash(::Any) = nothing
 hash_file(path::AbstractString) = open(io -> bytes2hex(SHA.sha256(io)), path)
 
 "Hash of a freshly written target value, using the user hook when present."
-function object_hash(value, path::AbstractString)
+function object_hash(
+    value,
+    path::AbstractString;
+    content_hash::Union{Nothing, AbstractString} = nothing,
+)
     custom = value_hash(value)
     custom === nothing || return bytes2hex(SHA.sha256(string(custom)))
-    return hash_file(path)
+    return content_hash === nothing ? hash_file(path) : String(content_hash)
 end
 
 @testitem "command_hash ignores formatting and tracks edits to the function" setup = [
@@ -396,7 +376,7 @@ end
 ] begin
     using Archer: command_hash
     pipeline_code(second) = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> 1),
         target(:b, a -> $second),
         target(:c, b -> b * 2),
@@ -504,16 +484,16 @@ end
     @test command_hash(t).kind == :source
 end
 
-@testitem "progress = tar_reporter(...) is left out of a target's command hash" begin
+@testitem "progress = progress_reporter(...) is left out of a target's command hash" begin
     using Archer: command_hash, without_display
     hash_of(body) = command_hash(target(:a, () -> 1; source = Meta.parse(body)))
     plain = hash_of("run(x; n)")
-    @test hash_of("run(x; n, progress = tar_reporter(n))") == plain
-    @test hash_of("run(x; progress = Archer.tar_reporter(n), n)") == plain
-    @test hash_of("run(x; n, progress = tar_reporter(e -> e.i, n))") == plain
-    @test hash_of("run(x, progress = tar_reporter(n); n)") == plain
-    @test hash_of("run(x; progress = tar_reporter(n))") == hash_of("run(x)") # not `run(x;)`
-    do_block = "run(x; n, progress = tar_reporter(n) do e\n e.i\n end)"
+    @test hash_of("run(x; n, progress = progress_reporter(n))") == plain
+    @test hash_of("run(x; progress = Archer.progress_reporter(n), n)") == plain
+    @test hash_of("run(x; n, progress = progress_reporter(e -> e.i, n))") == plain
+    @test hash_of("run(x, progress = progress_reporter(n); n)") == plain
+    @test hash_of("run(x; progress = progress_reporter(n))") == hash_of("run(x)") # not `run(x;)`
+    do_block = "run(x; n, progress = progress_reporter(n) do e\n e.i\n end)"
     @test hash_of(do_block) == plain
     # other keywords, and other values of `progress`, still count
     @test hash_of("run(x; n, k = 2)") != plain
@@ -527,8 +507,8 @@ end
     hash_of(body) = command_hash(target(:a, () -> 1; source = Meta.parse(body)))
     plain = hash_of("sample(m; n)")
     # MCMCProgress backends, Archer's included, alone or together
-    @test hash_of("sample(m; n, backend = tar_mcmc_reporter())") == plain
-    @test hash_of("sample(m; n, backend = tar_mcmc_reporter(; fallback = \"term\"))") ==
+    @test hash_of("sample(m; n, backend = mcmc_progress_reporter())") == plain
+    @test hash_of("sample(m; n, backend = mcmc_progress_reporter(; fallback = \"term\"))") ==
         plain
     @test hash_of("sample(m; n, backend = MCMCProgress.TermBackend())") == plain
     @test hash_of("sample(m; n, backend = (TermBackend(), PlainTextBackend(io)))") == plain
@@ -583,7 +563,9 @@ end
     @test same("fit(d; meter = MyLab.lab_progress(n))", "fit(d)")
     @test same("@lab_showprogress for x in xs\n g(x)\nend", "for x in xs\n g(x)\nend")
     @test same("MyLab.@lab_showprogress map(g, xs)", "map(g, xs)")
-    @test same("fit(d; progress = tar_reporter(n))", "fit(d)") # built-ins still apply
+    @test same("fit(d; progress = progress_reporter(n))", "fit(d)") # built-ins still apply
+    @test same("fit(d; progress = tar_reporter(n))", "fit(d)") # deprecated built-ins still apply
+    @test same("sample(m; backend = tar_mcmc_reporter())", "sample(m)")
     # without the preference, they count
     none = display_names(String[])
     @test !same("fit(d; meter = lab_progress(n))", "fit(d)", none)
@@ -603,15 +585,15 @@ end
     helper = "helper(n; progress = nothing) = (progress === nothing || progress(n); n)\n"
     # function form
     @test isempty(rebuilt_after_adding(
-        helper * "p = tar_pipeline(target(:a, () -> helper(3)))",
+        helper * "p = assemble_pipeline(target(:a, () -> helper(3)))",
         helper *
-            "p = tar_pipeline(target(:a, () -> helper(3; progress = tar_reporter(3))))",
+            "p = assemble_pipeline(target(:a, () -> helper(3; progress = progress_reporter(3))))",
     ))
     # macro form
     @test isempty(rebuilt_after_adding(
         helper * "p = @pipeline begin\n @target a = helper(3)\nend",
         helper *
-            "p = @pipeline begin\n @target a = helper(3; progress = tar_reporter(3))\nend",
+            "p = @pipeline begin\n @target a = helper(3; progress = progress_reporter(3))\nend",
     ))
     # a progress macro in a function the target calls
     plain_loop = """
@@ -627,7 +609,7 @@ end
     end
     """
     shown = replace(plain_loop, "    for x" => "    @showprogress for x")
-    pipeline = "p = tar_pipeline(target(:a, () -> total(3)))"
+    pipeline = "p = assemble_pipeline(target(:a, () -> total(3)))"
     @test isempty(rebuilt_after_adding(plain_loop * pipeline, shown * pipeline))
     # any other change still rebuilds
     @test rebuilt_after_adding(
@@ -657,4 +639,14 @@ end
         @test h(:a, Wrapped(1)) != h(:a, Wrapped(2))
         @test_call object_hash([1, 2, 3], object_path(s, :a))
     end
+end
+
+
+@testitem "captured non-singleton Functions (e.g. Base.Fix1) are hashed by fields" begin
+    using Archer: command_hash, target
+    f1 = Base.Fix1(+, 1)
+    f2 = Base.Fix1(+, 2)
+    t1 = target(:a, () -> f1(10))
+    t2 = target(:a, () -> f2(10))
+    @test command_hash(t1).hash != command_hash(t2).hash
 end

@@ -1,6 +1,6 @@
 ## Running jobs, one at a time or concurrently
 ##
-## Only the scheduler task (the one that called `tar_make`) plans, commits and
+## Only the scheduler task (the one that called `make_targets`) plans, commits and
 ## touches the `BuildContext`. Spawned jobs only `execute`, and hand their
 ## `JobResult` back through one `Channel`, the only object tasks share.
 
@@ -10,23 +10,23 @@ const CURRENT_SLOTS = ScopedValue{Int}(0)
 const CURRENT_JOB = ScopedValue{Union{Nothing, String}}(nothing)
 
 """
-    tar_slots()
+    target_slots()
 
 The number of job slots granted to the target that is currently running (see
-the `slots` option of [`target`](@ref) and `jobs` of [`tar_make`](@ref)), for
+the `slots` option of [`target`](@ref) and `jobs` of [`make_targets`](@ref)), for
 sizing the target's own parallelism, e.g.
-`OhMyThreads.tmap(f, xs; ntasks = tar_slots())`. Errors outside a target.
+`OhMyThreads.tmap(f, xs; ntasks = target_slots())`. Errors outside a target.
 """
-function tar_slots()
+function target_slots()
     slots = CURRENT_SLOTS[]
-    slots == 0 && error("tar_slots() is only available while a target is running")
+    slots == 0 && error("target_slots() is only available while a target is running")
     return slots
 end
 
 "How many of the `jobs` slots target `t` occupies while it runs."
 job_slots(t::Target, jobs::Int) = t.slots === :all ? jobs : min(t.slots::Int, jobs)
 
-"Resolve `tar_make`'s `jobs` option to a number of slots."
+"Resolve `make_targets`'s `jobs` option to a number of slots."
 function resolve_jobs(jobs)
     jobs === :auto && return Threads.nthreads(:default)
     (jobs isa Integer && jobs >= 1) ||
@@ -34,24 +34,7 @@ function resolve_jobs(jobs)
     return Int(jobs)
 end
 
-"""
-    jobs_preference()
-
-The `jobs` of a [`tar_make`](@ref) without one: the `jobs` preference of
-Archer (e.g. in `LocalPreferences.toml`), a positive integer or `"auto"`, else
-`1`.
-"""
-function jobs_preference()
-    jobs = Preferences.load_preference(@__MODULE__, "jobs", 1)
-    jobs == "auto" && return :auto
-    (jobs isa Integer && jobs >= 1) && return Int(jobs)
-    throw(ArgumentError(
-        "the `jobs` preference of Archer must be a positive integer or \"auto\", " *
-            "got `$(repr(jobs))`",
-    ))
-end
-
-"`jobs` as given to `tar_make`, or the preference when it is `nothing` (only then is the preference read)."
+"`jobs` as given to `make_targets`, or the preference when it is `nothing` (only then is the preference read)."
 chosen_jobs(jobs) = jobs === nothing ? jobs_preference() : jobs
 
 """
@@ -85,9 +68,17 @@ function run_jobs!(
     queue::ReadyQueue,
     executor::Executor;
     keep_going::Bool,
+    prefetch::Int = capacity(executor),
 )
     jobs = capacity(executor)
-    state = (pending = Job[], executor, running = Ref(0), pool = slot_pool(executor))
+    state = (
+        ready_jobs = Job[],
+        scheduled = ScheduledJob[],
+        executor,
+        running = Ref(0),
+        pool = slot_pool(executor),
+        prefetch = prefetch,
+    )
     failure = Ref{Any}(nothing)
     try
         while true
@@ -95,11 +86,12 @@ function run_jobs!(
             # start as much as fits before waiting for a result
             while failure[] === nothing
                 settle_ready!(ctx, queue)
-                plan_ready!(ctx, queue, state.pending)
+                plan_ready!(ctx, queue, state)
+                prefetch_ready!(ctx, state)
                 dispatch!(ctx, queue, state, failure; jobs, keep_going) || break
             end
             if state.running[] == 0
-                idle = isempty(state.pending) && !has_ready(queue)
+                idle = isempty(state.ready_jobs) && isempty(state.scheduled) && !has_ready(queue)
                 (failure[] !== nothing || idle) && break
                 continue
             end
@@ -137,7 +129,7 @@ function step!(state, queue::ReadyQueue, failure; finished::Bool)
     f === nothing && return nothing
     f((;
         running = state.running[],
-        pending = length(state.pending),
+        pending = length(state.ready_jobs) + length(state.scheduled),
         ready = length(queue.ready),
         failed = failure[] !== nothing,
         finished,
@@ -179,8 +171,8 @@ function needs_job(ctx::BuildContext, t::Target)
 end
 
 # Plan ready targets until some job is waiting to start (or nothing is ready).
-function plan_ready!(ctx::BuildContext, queue::ReadyQueue, pending::Vector{Job})
-    while isempty(pending) && has_ready(queue)
+function plan_ready!(ctx::BuildContext, queue::ReadyQueue, state)
+    while isempty(state.ready_jobs) && isempty(state.scheduled) && has_ready(queue)
         name = pop_ready!(queue)
         jobs = plan!(ctx, get_target(ctx.pipeline, name))
         if isempty(jobs) && !haskey(ctx.branching, name)
@@ -188,24 +180,40 @@ function plan_ready!(ctx::BuildContext, queue::ReadyQueue, pending::Vector{Job})
         else
             foreach(job -> event!(ctx, job.key, :queued), jobs)
             queued!(ctx.display, length(jobs))
-            append!(pending, jobs)
+            append!(state.scheduled, jobs)
         end
     end
 end
+
+# Materialize at most `state.prefetch` upcoming scheduled jobs so memory stays
+# bounded to running + lookahead jobs even for targets with thousands of branches.
+function prefetch_ready!(ctx::BuildContext, state)
+    while length(state.ready_jobs) < state.prefetch && !isempty(state.scheduled)
+        sj = popfirst!(state.scheduled)
+        push!(state.ready_jobs, materialize_job(ctx, sj, state.executor))
+    end
+    return nothing
+end
+
+pending_count(state) = length(state.ready_jobs) + length(state.scheduled)
 
 # Start pending jobs in order while they fit; returns whether any job started.
 function dispatch!(ctx::BuildContext, queue::ReadyQueue, state, failure; jobs, keep_going)
     started = false
     foreach(pid -> lose!(state.pool, pid), lost_workers(state.executor))
-    while !isempty(state.pending)
+    while pending_count(state) > 0
         if !live(state.pool)
-            failure[] = something(failure[], NoWorkersLeft(length(state.pending)))
+            failure[] = something(failure[], NoWorkersLeft(pending_count(state)))
             return started
         end
-        job = first(state.pending)
-        slots = job_slots(job.target, jobs)
+        next_target = isempty(state.ready_jobs) ?
+            first(state.scheduled).target :
+            first(state.ready_jobs).target
+        slots = job_slots(next_target, jobs)
         fits(state.pool, slots) || return started
-        popfirst!(state.pending)
+        job = isempty(state.ready_jobs) ?
+            materialize_job(ctx, popfirst!(state.scheduled), state.executor) :
+            popfirst!(state.ready_jobs)
         log_start!(ctx, job)
         started = true
         if runs_inline(state.executor, job)
@@ -216,6 +224,7 @@ function dispatch!(ctx::BuildContext, queue::ReadyQueue, state, failure; jobs, k
         grant = acquire!(state.pool, job.key, slots)
         state.running[] += 1
         submit!(state.executor, job, grant.slots, grant.place)
+        prefetch_ready!(ctx, state)
     end
     return started
 end
@@ -230,7 +239,7 @@ function requeue!(ctx::BuildContext, state, r::JobResult)
     )
     event!(ctx, job.key, :queued)
     queued!(ctx.display, 1)
-    pushfirst!(state.pending, job)
+    pushfirst!(state.ready_jobs, job)
     return nothing
 end
 
@@ -318,12 +327,12 @@ end
     function enter_exit(name::Symbol; pause = 0.05)
         lock(() -> push!(LOG, (name, :enter, objectid(current_task()))), LOG_LOCK)
         sleep(pause)
-        slots = tar_slots()
+        slots = target_slots()
         lock(() -> push!(LOG, (name, :exit, objectid(current_task()))), LOG_LOCK)
         return slots
     end
 
-    build(p, dir; kwargs...) = tar_make(
+    build(p, dir; kwargs...) = make_targets(
         p;
         store = joinpath(dir, "_targets"),
         root = dir,
@@ -353,7 +362,7 @@ end
     :concurrency,
 ] setup = [Concurrency] begin
     reset!()
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> Concurrency.meet(:a, :b)),
         target(:b, () -> Concurrency.meet(:b, :a)),
         target(:both, (a, b) -> a && b),
@@ -361,16 +370,16 @@ end
     mktempdir() do dir
         s = build(p, dir; jobs = 2)
         @test s.built == [:a, :b, :both] # sorted into build order
-        @test tar_read(:both; store = joinpath(dir, "_targets"))
+        @test read_target(:both; store = joinpath(dir, "_targets"))
     end
     reset!()
-    q = tar_pipeline(
+    q = assemble_pipeline(
         target(:a, () -> Concurrency.meet(:a, :b; timeout = 0.2)),
         target(:b, () -> Concurrency.meet(:b, :a; timeout = 0.2)),
     )
     mktempdir() do dir
         build(q, dir; jobs = 1)
-        @test !tar_read(:a; store = joinpath(dir, "_targets")) # one job at a time
+        @test !read_target(:a; store = joinpath(dir, "_targets")) # one job at a time
     end
 end
 
@@ -378,7 +387,7 @@ end
     :concurrency,
 ] setup = [Concurrency] begin
     reset!()
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:m1, () -> Concurrency.enter_exit(:m1); deployment = :main),
         target(:m2, () -> Concurrency.enter_exit(:m2); deployment = :main),
         target(:s1, () -> Concurrency.enter_exit(:s1)),
@@ -398,7 +407,7 @@ end
     :concurrency,
 ] setup = [Concurrency] begin
     reset!()
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> Concurrency.enter_exit(:a)),
         target(:b, () -> Concurrency.enter_exit(:b)),
         target(:big, () -> Concurrency.enter_exit(:big); slots = :all),
@@ -411,9 +420,9 @@ end
     mktempdir() do dir
         build(p, dir; jobs = 4)
         store = joinpath(dir, "_targets")
-        @test tar_read(:big; store) == 4
-        @test tar_read(:a; store) == 1
-        @test tar_read(:pair; store) == 2
+        @test read_target(:big; store) == 4
+        @test read_target(:a; store) == 1
+        @test read_target(:pair; store) == 2
     end
     @test isempty(overlapping(:big).seen)
     entered = [n for (n, e, _) in LOG if e === :enter]
@@ -425,7 +434,7 @@ end
 @testitem "a failure lets running jobs commit, then stops the build" tags = [
     :concurrency,
 ] setup = [Concurrency] begin
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:bad, () -> error("boom")),
         target(:slow, () -> (sleep(0.3); 1)),
         target(:after, slow -> slow + 1),
@@ -433,7 +442,7 @@ end
     mktempdir() do dir
         @test_throws "boom" build(p, dir; jobs = 2)
         store = joinpath(dir, "_targets")
-        @test tar_read(:slow; store, on_outdated = :ignore) == 1
+        @test read_target(:slow; store, on_outdated = :ignore) == 1
         @test !isfile(joinpath(store, "meta", "after.toml"))
         s = build(p, dir; jobs = 2, keep_going = true)
         @test s.errored == [:bad] && s.built == [:after] && s.skipped == [:slow]
@@ -444,7 +453,7 @@ end
     Concurrency,
 ] begin
     reset!()
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:grid, () -> [:x, :y]),
         target(
             :met,
@@ -455,7 +464,7 @@ end
     mktempdir() do dir
         s = build(p, dir; jobs = 2)
         @test length(s.branches[:met]) == 2
-        @test all(tar_read(:met; store = joinpath(dir, "_targets")))
+        @test all(read_target(:met; store = joinpath(dir, "_targets")))
     end
 end
 
@@ -485,7 +494,7 @@ end
     const LOG_LOCK = ReentrantLock()
     note!(entry) = lock(() -> push!(LOG, entry), LOG_LOCK)
     function run_logged(n, i, s, xs)
-        note!((n, :enter, tar_slots(), objectid(current_task())))
+        note!((n, :enter, target_slots(), objectid(current_task())))
         try
             sleep(s.pause)
             s.fails && error("planned failure of $n")
@@ -507,7 +516,7 @@ end
                 s.error,
             )
         end
-        return tar_pipeline(targets...)
+        return assemble_pipeline(targets...)
     end
 
     "Each target's outcome and value, worked out from the pipeline alone."
@@ -625,7 +634,7 @@ end
             ScriptedExecutor(chooser(choices); per_worker = jobs) :
             nothing
         result, tidy = watched(length(spec)) do
-            tar_make(
+            make_targets(
                 pipeline(spec);
                 store,
                 root = dir,
@@ -653,7 +662,7 @@ end
         Set(summary.errored) == expected(outcome, :errored) || return false
         Set(summary.blocked) == expected(outcome, :blocked) || return false
         return all(
-            i -> tar_read(name(i); store) == value[i],
+            i -> read_target(name(i); store) == value[i],
             filter(i -> outcome[i] === :built, eachindex(spec)),
         )
     end
@@ -673,7 +682,7 @@ end
         outcome, value = model(spec)
         dir = mktempdir()
         store = joinpath(dir, "_targets")
-        build(; kwargs...) = tar_make(
+        build(; kwargs...) = make_targets(
             pipeline(spec);
             store,
             root = dir,
@@ -699,7 +708,7 @@ end
         Set(summary.blocked) == expected(outcome, :blocked) || return false
         Set([summary.built; summary.skipped]) == expected(outcome, :built) || return false
         return all(
-            i -> tar_read(name(i); store) == value[i],
+            i -> read_target(name(i); store) == value[i],
             filter(i -> outcome[i] === :built, eachindex(spec)),
         )
     end
@@ -717,7 +726,7 @@ end
     ) -> (; back, slots)
     dep_indices(i, s) = sort!(unique(i - k for k in s.back if k < i))
     name(i) = Symbol(:t, i)
-    pipeline(spec) = tar_pipeline((
+    pipeline(spec) = assemble_pipeline((
         target(
             name(i),
             (xs...) -> i + sum(xs; init = 0);
@@ -768,7 +777,7 @@ end
         dir = mktempdir()
         store = joinpath(dir, "_targets")
         summary = try
-            tar_make(
+            make_targets(
                 pipeline(spec);
                 store,
                 root = dir,
@@ -792,7 +801,7 @@ end
         v = values_of(spec)
         built = [i for i in eachindex(spec) if !(name(i) in lost || name(i) in blocked)]
         Set(summary.built) == Set(name.(built)) || return false
-        return all(i -> tar_read(name(i); store, on_outdated = :ignore) == v[i], built)
+        return all(i -> read_target(name(i); store, on_outdated = :ignore) == v[i], built)
     end
     @test check_result(report).holds
 end
@@ -802,27 +811,27 @@ end
     :concurrency,
 ] setup = [Schedules] begin
     pipelines = [
-        "diamond" => tar_pipeline(
+        "diamond" => assemble_pipeline(
             target(:a, () -> 1),
             target(:b, a -> a + 1),
             target(:c, a -> a * 10),
             target(:d, (b, c) -> b + c),
         ),
-        "slots = :all" => tar_pipeline(
+        "slots = :all" => assemble_pipeline(
             target(:x, () -> 1),
             target(:y, () -> 2),
             target(:big, x -> x * 100; slots = :all),
             target(:z, y -> y + 1),
             target(:w, (big, z) -> big + z),
         ),
-        "two :main targets" => tar_pipeline(
+        "two :main targets" => assemble_pipeline(
             target(:m1, () -> 1; deployment = :main),
             target(:m2, () -> 2; deployment = :main),
             target(:s1, () -> 3),
             target(:s2, () -> 4),
             target(:sum, (m1, m2, s1, s2) -> m1 + m2 + s1 + s2),
         ),
-        "three branches" => tar_pipeline(
+        "three branches" => assemble_pipeline(
             target(:grid, () -> [1, 2, 3]),
             target(:each, grid -> grid * 2; pattern = :grid),
             target(:total, each -> sum(each)),
@@ -833,8 +842,8 @@ end
         choose -> ScriptedExecutor(choose; per_worker = 2),
         choose -> ScriptedExecutor(choose; workers = 2, per_worker = 1),
     ]
-    values(p, store) = Dict(n => tar_read(n; store, on_outdated = :ignore) for n in p.order)
-    build(p, store; kwargs...) = tar_make(
+    values(p, store) = Dict(n => read_target(n; store, on_outdated = :ignore) for n in p.order)
+    build(p, store; kwargs...) = make_targets(
         p;
         store,
         root = dirname(store),
@@ -864,12 +873,12 @@ end
     using Archer: open_store, read_meta
     interrupted() = throw(InterruptException())
     # with one slot every job runs in the scheduler task; with more, :main ones do
-    alone = tar_pipeline(target(:a, interrupted), target(:b, () -> 2))
-    main = tar_pipeline(target(:a, interrupted; deployment = :main), target(:b, () -> 2))
+    alone = assemble_pipeline(target(:a, interrupted), target(:b, () -> 2))
+    main = assemble_pipeline(target(:a, interrupted; deployment = :main), target(:b, () -> 2))
     for (p, jobs) in ((alone, 1), (main, 2)), keep_going in (false, true)
         mktempdir() do dir
             store = joinpath(dir, "_targets")
-            @test_throws InterruptException tar_make(
+            @test_throws InterruptException make_targets(
                 p;
                 store,
                 root = dir,
@@ -885,7 +894,7 @@ end
 @testitem "up-to-date targets are reported before the first job starts" begin
     # `slow` is rebuilt; `b` and `c` are up to date but declared after it, so a
     # queue taken strictly in order would build `slow` first.
-    pipeline(v) = tar_pipeline(
+    pipeline(v) = assemble_pipeline(
         target(:a, () -> 1),
         target(:slow, () -> v),
         target(:b, a -> a + 1),
@@ -895,9 +904,9 @@ end
     for jobs in (1, 2)
         mktempdir() do dir
             store = joinpath(dir, "_targets")
-            tar_make(pipeline(1); store, root = dir, io = devnull, jobs)
+            make_targets(pipeline(1); store, root = dir, io = devnull, jobs)
             io = IOBuffer()
-            s = tar_make(pipeline(2); store, root = dir, io, jobs, progress = :lines)
+            s = make_targets(pipeline(2); store, root = dir, io, jobs, progress = :lines)
             lines = split(String(take!(io)), '\n')
             first_job = findfirst(l -> occursin(r"[▶✔] slow", l), lines)
             up_to_date(n) = findfirst(l -> occursin("· $n up to date", l), lines)

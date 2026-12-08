@@ -7,6 +7,7 @@
 ## even when edits above a method have shifted its line.
 
 const PARSE_CACHE = Dict{String, Tuple{UInt, SyntaxNode}}()
+const PARSE_CACHE_LOCK = ReentrantLock()
 
 """
 Parse `path`, reusing the last parse while the file's contents are unchanged.
@@ -14,18 +15,19 @@ Keyed by a content hash rather than the modification time, which can be too
 coarse to notice two quick edits.
 """
 function parsed_file(path::AbstractString)
-    text = read(path, String)
+    norm = normpath(abspath(String(path)))
+    text = read(norm, String)
     key = hash(text)
-    cached = get(PARSE_CACHE, String(path), nothing)
+    cached = lock(() -> get(PARSE_CACHE, norm, nothing), PARSE_CACHE_LOCK)
     (cached !== nothing && cached[1] == key) && return cached[2]
-    node = JuliaSyntax.parseall(SyntaxNode, text; filename = String(path))
-    PARSE_CACHE[String(path)] = (key, node)
+    node = JuliaSyntax.parseall(SyntaxNode, text; filename = norm)
+    lock(() -> PARSE_CACHE[norm] = (key, node), PARSE_CACHE_LOCK)
     return node
 end
 
 # `#f#12` is the body method of `f` that takes keyword arguments (`f#12` for a
 # closure before Julia 1.11); `#12` and `#f##12` are anonymous functions.
-const KWBODY_NAME = r"^#?([A-Za-z_][A-Za-z_0-9!]*)#\d+$"
+const KWBODY_NAME = r"^#?([^\d#][^#]*)#\d+$"
 
 function definition_name(m::Method)
     s = string(m.name)
@@ -49,6 +51,11 @@ function signature_name(sig)
         end
         # `(::T)(x)` callable definitions and `Foo{T}(x)` constructors
         f isa Expr && f.head == :curly && f.args[1] isa Symbol && return f.args[1]
+        if f isa Expr && f.head == :(::)
+            t = f.args[end]
+            t isa Symbol && return t
+            t isa Expr && t.head == :curly && t.args[1] isa Symbol && return t.args[1]
+        end
     end
     return nothing
 end
@@ -60,6 +67,13 @@ function lambda_arg(a::Expr)
 end
 lambda_arg(_) = nothing
 
+"Extract positional argument names from an AST argument list, skipping `:parameters`."
+argnames_from_list(args) = Union{Symbol, Nothing}[
+    lambda_arg(a)
+    for a in args
+    if !(a isa Expr && a.head == :parameters)
+]
+
 "Argument names of an anonymous function expression; `nothing` entries are unnamed or destructured."
 function lambda_argnames(lhs)
     lhs isa Symbol && return Union{Symbol, Nothing}[lhs]
@@ -69,11 +83,7 @@ function lambda_argnames(lhs)
         Nothing,
     }[lambda_arg(lhs)]
     (lhs isa Expr && lhs.head == :tuple) || return nothing
-    return Union{Symbol, Nothing}[
-        lambda_arg(a)
-        for a in lhs.args
-        if !(a isa Expr && a.head == :parameters)
-    ]
+    return argnames_from_list(lhs.args)
 end
 
 function names_match(candidate, actual::Vector{Symbol})
@@ -131,8 +141,9 @@ function collect_candidates!(out, node::SyntaxNode, line::Integer)
     k = kind(node)
     if k in CANDIDATE_KINDS
         start = source_location(node)[1]
-        # lambdas and `do` blocks may be identified by a line inside their span
-        stop = k in (K"->", K"do") ?
+        # lambdas, `do` blocks, and multi-line anonymous `function (x) ... end`
+        # may be identified by a line inside their span
+        stop = k in (K"->", K"do", K"function") ?
             source_location(node.source, last_byte(node))[1] :
             start
         if start <= line <= stop
@@ -357,11 +368,7 @@ function definition_argnames(e::Expr)
         sig = sig.args[1]
     end
     (sig isa Expr && sig.head == :call) || return nothing
-    return Union{Symbol, Nothing}[
-        lambda_arg(a)
-        for a in sig.args[2:end]
-        if !(a isa Expr && a.head == :parameters)
-    ]
+    return argnames_from_list(sig.args[2:end])
 end
 
 """

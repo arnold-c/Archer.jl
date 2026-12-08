@@ -2,7 +2,7 @@
 ##
 ## Reading a `.qmd` without Quarto: its executable Julia code, the files it
 ## includes, its front matter's output formats, and the targets its code reads
-## with `tar_read` / `@tar_load`. This is what lets a report's dependencies be
+## with `read_target` / `@load_targets`. This is what lets a report's dependencies be
 ## known when the pipeline is built, with no Quarto call.
 
 const FENCE = r"^\s*(`{3,}|~{3,})\s*(.*?)\s*$"
@@ -110,15 +110,23 @@ function quarto_sources(
     found = String[];
     dynamic::Vector{String} = String[],
     root::AbstractString = dirname(normpath(abspath(path))),
+    code_cache::Union{Nothing, Dict{String, Vector{String}}} = nothing,
 )
     file = normpath(abspath(path))
     file in found && return found
     isfile(file) || error("Quarto document `$file` does not exist")
     push!(found, file)
-    linked = is_julia_file(file) ?
-        String[] :
-        quarto_includes(quarto_text(read(file, String)).prose)
-    for code in source_code(file)
+    text = read(file, String)
+    if is_julia_file(file)
+        linked = String[]
+        codes = [text]
+    else
+        parts = quarto_text(text)
+        linked = quarto_includes(parts.prose)
+        codes = vcat(parts.cells, parts.inline)
+    end
+    code_cache === nothing || (code_cache[file] = codes)
+    for code in codes
         paths, dyn = code_includes(code; file)
         append!(linked, paths)
         append!(dynamic, dyn)
@@ -127,7 +135,7 @@ function quarto_sources(
     for inc in linked
         target = normpath(joinpath(base, inc))
         isfile(target) || error("`$file` includes `$inc`, which does not exist")
-        quarto_sources(target, found; dynamic, root)
+        quarto_sources(target, found; dynamic, root, code_cache)
     end
     return found
 end
@@ -166,9 +174,9 @@ literal_symbol(x) = (x isa QuoteNode && x.value isa Symbol) ? x.value : nothing
 """
     read_targets!(found, dynamic, ex, imports = [])
 
-Collect into `found` the target names `ex` reads with `tar_read(:name, ...)`
-or `@tar_load name...` (plain or qualified), into `imports` the reads of
-another pipeline's targets (`tar_read(:name; pipeline = :other)`, `@tar_load
+Collect into `found` the target names `ex` reads with `read_target(:name, ...)`
+or `@load_targets name...` (plain or qualified), into `imports` the reads of
+another pipeline's targets (`read_target(:name; pipeline = :other)`, `@load_targets
 pipeline = :other name`) as `(pipeline, name)`, and into `dynamic` the reads
 whose names, or pipelines, are not literals.
 """
@@ -180,7 +188,8 @@ function read_targets!(
 )
     ex isa Expr || return nothing
     Meta.isexpr(ex, :quote) && return nothing
-    if Meta.isexpr(ex, :call) && is_named(ex.args[1], :tar_read)
+    if Meta.isexpr(ex, :call) &&
+            (is_named(ex.args[1], :read_target) || is_named(ex.args[1], :tar_read))
         args = positional_args(ex)
         name = literal_symbol(isempty(args) ? nothing : args[1])
         pipeline = keyword_value(ex, :pipeline)
@@ -192,7 +201,10 @@ function read_targets!(
         else
             push!(imports, (literal_symbol(pipeline)::Symbol, name))
         end
-    elseif Meta.isexpr(ex, :macrocall) && is_named(ex.args[1], Symbol("@tar_load"))
+    elseif Meta.isexpr(ex, :macrocall) && (
+            is_named(ex.args[1], Symbol("@load_targets")) ||
+                is_named(ex.args[1], Symbol("@tar_load"))
+        )
         options = filter(a -> Meta.isexpr(a, :(=)), ex.args[3:end])
         option = findfirst(o -> o.args[1] === :pipeline, options)
         pipeline = option === nothing ? nothing : literal_symbol(options[option].args[2])
@@ -289,8 +301,9 @@ function quarto_reads(
     imports::Vector{Tuple{Symbol, Symbol}} = Tuple{Symbol, Symbol}[],
 )
     found, dynamic = Symbol[], String[]
-    for file in quarto_sources(path; dynamic)
-        for code in source_code(file)
+    code_cache = Dict{String, Vector{String}}()
+    for file in quarto_sources(path; dynamic, code_cache)
+        for code in get(code_cache, file, String[])
             names, dyn = code_reads(code; file, imports)
             append!(found, names)
             append!(dynamic, dyn)
@@ -404,7 +417,7 @@ end
 """
     QuartoReport
 
-The function of a [`tar_quarto`](@ref) target. Called during a build, it renders
+The function of a [`quarto_target`](@ref) target. Called during a build, it renders
 its document with the `quarto` CLI and returns the output files followed by the
 source files (the document, the files it includes and `extra_files`), all of
 which the file target then tracks by content. Paths are absolute; `base` is the
@@ -468,7 +481,7 @@ function expected_outputs(r::QuartoReport)
     lines = front_matter(read(r.path, String))
     front_matter_value(lines, "output-file") === nothing ||
         error(
-            "`$(r.path)` sets `output-file`, so pass the files it writes to tar_quarto as `output`",
+            "`$(r.path)` sets `output-file`, so pass the files it writes to quarto_target as `output`",
         )
     formats = something(requested_formats(r.quarto_args), front_matter_formats(lines))
     stem = splitext(r.path)[1]
@@ -505,7 +518,7 @@ function run_quarto(
     quarto::AbstractString,
     args::Vector{String},
     dir::AbstractString;
-    echo::IO = devnull,
+    echo::Union{IO, Function} = devnull,
 )
     exe = Sys.which(quarto)
     exe === nothing &&
@@ -523,8 +536,12 @@ function run_quarto(
     try
         for line in eachline(pipe; keep = true)
             write(output, line)
-            write(echo, line)
-            flush(echo)
+            if echo isa IO
+                write(echo, line)
+                flush(echo)
+            else
+                echo(chomp(line))
+            end
         end
         wait(process)
     catch
@@ -535,9 +552,14 @@ function run_quarto(
     return nothing
 end
 
-# Where a render's output goes: `stdout` only when asked for and the build runs
-# one job at a time, since concurrent renders would interleave their output.
-quarto_echo(r::QuartoReport) = r.quiet || BUILD_JOBS[] > 1 ? devnull : stdout
+# Where a render's output goes: silent when quiet or running concurrently; routed
+# above the live footer when a LiveDisplay is active; otherwise `stdout`.
+function quarto_echo(r::QuartoReport)
+    (r.quiet || BUILD_JOBS[] > 1) && return devnull
+    d = LIVE_DISPLAY[]
+    d === nothing && return stdout
+    return line -> show_line(d, line)
+end
 
 function (r::QuartoReport)(_...)
     place = RUNNING_PLACE[]
@@ -579,7 +601,7 @@ function report_name(path::AbstractString)
     stem = splitext(basename(path))[1]
     Base.isidentifier(stem) ||
         throw(ArgumentError(
-            "cannot name a target after `$path`; give a name, e.g. tar_quarto(:report, \"$path\")",
+            "cannot name a target after `$path`; give a name, e.g. quarto_target(:report, \"$path\")",
         ))
     return Symbol(stem)
 end
@@ -616,7 +638,7 @@ as_paths(base, paths::AbstractString) = as_paths(base, [paths])
 as_paths(base, paths) = String[normpath(joinpath(String(base), String(p))) for p in paths]
 
 """
-    tar_quarto([name,] path; deps = [], extra_files = [], output = nothing,
+    quarto_target([name,] path; deps = [], extra_files = [], output = nothing,
                params = (;), quarto_args = [], quarto = "quarto", restart = true,
                quiet = true, kwargs...)
 
@@ -628,12 +650,12 @@ script (`_targets.jl`).
 Its dependencies are the targets the document's executable Julia cells (and
 inline Julia code, the documents it includes with Quarto's `include` shortcode,
 and the Julia files its code loads with `include("file.jl")`, `includet` or
-`include(joinpath(@__DIR__, ...))`, recursively) read with `tar_read(:name)`
-or `@tar_load name`, found without running anything, plus `deps`. Cells
+`include(joinpath(@__DIR__, ...))`, recursively) read with `read_target(:name)`
+or `@load_targets name`, found without running anything, plus `deps`. Cells
 marked `#| eval: false` are skipped. Reads whose name, and includes whose path,
 is not a literal give a warning: list those in `deps` and `extra_files`. The
 values are not passed in: the document reads them from the store, which is the
-one `tar_make` is building (see [`tar_read`](@ref)).
+one `make_targets` is building (see [`read_target`](@ref)).
 
 It is a file target whose files are the outputs followed by the document, the
 files it includes (documents and Julia files) and `extra_files` (e.g. a
@@ -658,7 +680,7 @@ if the render fails. Neither
 changes when the report rebuilds. `quarto` is the Quarto executable. Other keyword
 arguments go to [`target`](@ref) (`cue`, `error`, `retries`, ...).
 """
-function tar_quarto(
+function quarto_target(
     name::Symbol,
     path::AbstractString;
     deps = Symbol[],
@@ -675,13 +697,13 @@ function tar_quarto(
 )
     for k in (:format, :pattern, :source)
         haskey(kwargs, k) &&
-            throw(ArgumentError("tar_quarto `$name`: `$k` cannot be set for a report"))
+            throw(ArgumentError("quarto_target `$name`: `$k` cannot be set for a report"))
     end
     base = script_dir()
     file = only(as_paths(base, path))
     endswith(lowercase(file), ".qmd") ||
-        throw(ArgumentError("tar_quarto `$name`: `$path` is not a `.qmd` file"))
-    isfile(file) || throw(ArgumentError("tar_quarto `$name`: `$file` does not exist"))
+        throw(ArgumentError("quarto_target `$name`: `$path` is not a `.qmd` file"))
+    isfile(file) || throw(ArgumentError("quarto_target `$name`: `$file` does not exist"))
     imports = Tuple{Symbol, Symbol}[]
     reads, dynamic = quarto_reads(file; imports)
     report = QuartoReport(
@@ -706,12 +728,12 @@ function tar_quarto(
         report;
         deps = unique!(vcat(reads, collect(Symbol, deps))),
         format = :file,
-        source = :(tar_quarto(1)),
+        source = :(quarto_target(1)),
         seed,
         kwargs...,
     )
 end
-tar_quarto(path::AbstractString; kwargs...) = tar_quarto(report_name(path), path; kwargs...)
+quarto_target(path::AbstractString; kwargs...) = quarto_target(report_name(path), path; kwargs...)
 
 "Reject two reports that render the same document: they would overwrite each other's outputs."
 function check_reports(targets)
@@ -771,7 +793,7 @@ end
 
 The store named by the notebook's `targets-store` metadata, relative to `dir`
 (by default the notebook's directory):
-the store of the `tar_make` rendering it (which passes an absolute path), else
+the store of the `make_targets` rendering it (which passes an absolute path), else
 the document's front matter. `nothing` outside a notebook or without one.
 """
 function notebook_store(options = notebook_options(), dir = nothing)
@@ -783,7 +805,7 @@ function notebook_store(options = notebook_options(), dir = nothing)
     ))
 end
 
-"Whether the notebook is being rendered by `tar_make` (see [`tar_quarto`](@ref))."
+"Whether the notebook is being rendered by `make_targets` (see [`quarto_target`](@ref))."
 rendered_by_make(options = notebook_options()) = notebook_value(
     options,
     "targets-rendering",
@@ -796,20 +818,20 @@ rendered_by_make(options = notebook_options()) = notebook_value(
     ---
     title: x
     ---
-    Text with `{julia} tar_read(:n)` inline.
+    Text with `{julia} read_target(:n)` inline.
 
     ```{julia}
     #| label: a
-    x = tar_read(:a)
+    x = read_target(:a)
     ```
 
     ```julia
-    tar_read(:not_executed)
+    read_target(:not_executed)
     ```
 
     ````{julia}
     #| eval: false
-    tar_read(:skipped)
+    read_target(:skipped)
     ````
 
     ~~~{julia echo=false}
@@ -822,8 +844,8 @@ rendered_by_make(options = notebook_options()) = notebook_value(
     ```
     """
     parts = quarto_text(doc)
-    @test parts.cells == ["#| label: a\nx = tar_read(:a)", "```\ny = 1"]
-    @test parts.inline == ["tar_read(:n)"]
+    @test parts.cells == ["#| label: a\nx = read_target(:a)", "```\ny = 1"]
+    @test parts.inline == ["read_target(:n)"]
     @test any(contains("Text with"), parts.prose)
     @test !any(contains("not_executed"), parts.prose)
 end
@@ -959,22 +981,34 @@ end
     end
 end
 
-@testitem "code_reads finds tar_read and @tar_load names" begin
+@testitem "code_reads finds read_target and @load_targets names" begin
     using Archer: code_reads
     code = """
     using Archer
-    a = tar_read(:a)
-    b = Archer.tar_read(:b; store = "../_targets", on_outdated = :ignore)
-    @tar_load c d
-    Archer.@tar_load store = s e
-    f(x) = tar_read(:a) + x
-    g = tar_read(name)
-    q = :(tar_read(:quoted))
+    a = read_target(:a)
+    b = Archer.read_target(:b; store = "../_targets", on_outdated = :ignore)
+    @load_targets c d
+    Archer.@load_targets store = s e
+    f(x) = read_target(:a) + x
+    g = read_target(name)
+    q = :(read_target(:quoted))
     """
     names, dynamic = code_reads(code)
     @test names == [:a, :b, :c, :d, :e]
-    @test dynamic == ["tar_read(name)"]
+    @test dynamic == ["read_target(name)"]
     @test code_reads("x = (") == (Symbol[], String[]) # unparsable code finds nothing
+    # Deprecated names are still scanned during the deprecation window
+    old_code = """
+    a = tar_read(:a)
+    b = Archer.tar_read(:b; pipeline = :prep)
+    @tar_load c d
+    @tar_load pipeline = :prep e
+    """
+    old_imports = Tuple{Symbol, Symbol}[]
+    old_names, old_dyn = code_reads(old_code; imports = old_imports)
+    @test old_names == [:a, :c, :d]
+    @test old_dyn == String[]
+    @test old_imports == [(:prep, :b), (:prep, :e)]
 end
 
 @testitem "quarto_reads covers cells, inline code and included files" begin
@@ -983,14 +1017,14 @@ end
         write(
             joinpath(dir, "r.qmd"),
             """
-        `{julia} tar_read(:n)`
+        `{julia} read_target(:n)`
         ```{julia}
-        @tar_load model
+        @load_targets model
         ```
         {{< include _x.qmd >}}
         """,
         )
-        write(joinpath(dir, "_x.qmd"), "```{julia}\ntar_read(:extra)\ntar_read(:n)\n```\n")
+        write(joinpath(dir, "_x.qmd"), "```{julia}\nread_target(:extra)\nread_target(:n)\n```\n")
         @test quarto_reads(joinpath(dir, "r.qmd")) == ([:model, :n, :extra], String[])
     end
 end
@@ -1031,10 +1065,10 @@ end
         write(joinpath(dir, "args.txt"), join(args, "\\n"))
         write(splitext(args[2])[1] * ".html", "rendered: " * read(args[2], String))
     end
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:n, () -> $n),
         target(:unused, () -> $unused),
-        tar_quarto(:report, "report.qmd"; render = fake$options),
+        quarto_target(:report, "report.qmd"; render = fake$options),
     )
     """
 
@@ -1046,7 +1080,7 @@ end
     QuartoFixtures,
 ] begin
     mktempdir() do dir
-        doc(text) = "---\ntitle: r\n---\n$text\n\n```{julia}\ntar_read(:n)\n```\n"
+        doc(text) = "---\ntitle: r\n---\n$text\n\n```{julia}\nread_target(:n)\n```\n"
         write_report(dir, doc("Hello"))
         @test build_source(report_pipeline(), dir).built == [:n, :unused, :report]
         @test read_values(dir, :report) == (["report.html", "report.qmd"],)
@@ -1075,13 +1109,13 @@ end
         report(extra = "") = """
         ```{julia}
         #| eval: false
-        tar_read(:n)
+        read_target(:n)
         ```
         $extra
         {{< include _part.qmd >}}
         """
         write_report(dir, report())
-        write_report(dir, "```{julia}\n@tar_load unused\n```\n"; name = "_part.qmd")
+        write_report(dir, "```{julia}\n@load_targets unused\n```\n"; name = "_part.qmd")
         m, _ = load_source(report_pipeline(); dir)
         p = Base.invokelatest(getproperty, m, :p)
         @test Archer.get_target(p, :report).deps == [:unused]
@@ -1092,9 +1126,9 @@ end
         @test "targets-store:" * joinpath(dir, "_targets") in args
         @test "targets-rendering:true" in args
         @test "--execute-daemon-restart" in args && "--cache-refresh" in args
-        write_report(dir, "```{julia}\n@tar_load unused\n```\nmore\n"; name = "_part.qmd")
+        write_report(dir, "```{julia}\n@load_targets unused\n```\nmore\n"; name = "_part.qmd")
         @test build_source(report_pipeline(), dir).built == [:report] # an included file
-        write_report(dir, report("`{julia} tar_read(:n)`"))
+        write_report(dir, report("`{julia} read_target(:n)`"))
         @test outdated_source(report_pipeline(), dir) ==
             [(name = :report, reason = :deps_changed)]
         @test build_source(report_pipeline(), dir).built == [:report]
@@ -1103,40 +1137,40 @@ end
     end
 end
 
-@testitem "tar_quarto validates its document and options" setup = [JETChecks] begin
+@testitem "quarto_target validates its document and options" setup = [JETChecks] begin
     using Archer: expected_outputs
     mktempdir() do dir
         qmd(name, text = "Hi\n") = (path = joinpath(dir, name); write(path, text); path)
         a = qmd("summary.qmd")
-        t = tar_quarto(a)
+        t = quarto_target(a)
         @test t.name == :summary &&
             t.format == :file &&
             isempty(t.deps) &&
             t.seed === nothing
         @test expected_outputs(t.f) == [joinpath(dir, "summary.html")]
-        @test_call tar_quarto(a)
-        @test_call tar_quarto(:x, a; deps = [:name], params = (n = 1,), quiet = false)
-        @test expected_outputs(tar_quarto(a; quarto_args = ["--to", "pdf"]).f) ==
+        @test_call quarto_target(a)
+        @test_call quarto_target(:x, a; deps = [:name], params = (n = 1,), quiet = false)
+        @test expected_outputs(quarto_target(a; quarto_args = ["--to", "pdf"]).f) ==
             [joinpath(dir, "summary.pdf")]
         b = qmd("multi.qmd", "---\nformat:\n  html: default\n  docx: default\n---\n")
-        @test expected_outputs(tar_quarto(b).f) ==
+        @test expected_outputs(quarto_target(b).f) ==
             joinpath.(dir, ["multi.html", "multi.docx"])
-        @test_throws "not a `.qmd`" tar_quarto(:x, qmd("x.md"))
-        @test_throws "does not exist" tar_quarto(:x, joinpath(dir, "none.qmd"))
-        @test_throws "cannot name a target" tar_quarto(qmd("01-intro.qmd"))
+        @test_throws "not a `.qmd`" quarto_target(:x, qmd("x.md"))
+        @test_throws "does not exist" quarto_target(:x, joinpath(dir, "none.qmd"))
+        @test_throws "cannot name a target" quarto_target(qmd("01-intro.qmd"))
         o = qmd("o.qmd", "---\noutput-file: other\n---\n")
-        @test_throws "output-file" tar_quarto(:x, o)
-        @test tar_quarto(:x, o; output = joinpath(dir, "other.html")).f.output ==
+        @test_throws "output-file" quarto_target(:x, o)
+        @test quarto_target(:x, o; output = joinpath(dir, "other.html")).f.output ==
             [joinpath(dir, "other.html")]
-        @test_throws "format `weird`" tar_quarto(
+        @test_throws "format `weird`" quarto_target(
             :x,
             qmd("w.qmd", "---\nformat: weird\n---\n"),
         )
-        @test_throws "cannot be set" tar_quarto(a; format = :jld2)
-        dyn = qmd("dyn.qmd", "```{julia}\ntar_read(name)\n```\n")
-        t = @test_logs (:warn, r"not literals") tar_quarto(dyn; deps = [:name])
+        @test_throws "cannot be set" quarto_target(a; format = :jld2)
+        dyn = qmd("dyn.qmd", "```{julia}\nread_target(name)\n```\n")
+        t = @test_logs (:warn, r"not literals") quarto_target(dyn; deps = [:name])
         @test t.deps == [:name]
-        @test_throws "both render" tar_pipeline(tar_quarto(:r1, a), tar_quarto(:r2, a))
+        @test_throws "both render" assemble_pipeline(quarto_target(:r1, a), quarto_target(:r2, a))
     end
 end
 
@@ -1146,7 +1180,7 @@ end
     function report_hash(options = "")
         dir = mktempdir()
         write(joinpath(dir, "r.qmd"), "text")
-        m, _ = load_source("t = tar_quarto(:r, \"r.qmd\"$options)"; dir)
+        m, _ = load_source("t = quarto_target(:r, \"r.qmd\"$options)"; dir)
         return Archer.command_hash(Base.invokelatest(getproperty, m, :t))
     end
     @test report_hash() == report_hash()
@@ -1232,9 +1266,9 @@ end
     mktempdir() do dir
         path = joinpath(dir, "r.qmd")
         write(path, "text")
-        loud = tar_quarto(:r, path; quiet = false)
-        @test !loud.f.quiet && tar_quarto(:r, path).f.quiet
-        @test Archer.command_hash(loud) == Archer.command_hash(tar_quarto(:r, path))
+        loud = quarto_target(:r, path; quiet = false)
+        @test !loud.f.quiet && quarto_target(:r, path).f.quiet
+        @test Archer.command_hash(loud) == Archer.command_hash(quarto_target(:r, path))
     end
 end
 
@@ -1243,18 +1277,27 @@ end
     mktempdir() do dir
         path = joinpath(dir, "r.qmd")
         write(path, "text")
-        loud = tar_quarto(:r, path; quiet = false).f
-        quiet = tar_quarto(:r, path).f
+        loud = quarto_target(:r, path; quiet = false).f
+        quiet = quarto_target(:r, path).f
         @test quarto_echo(loud) === stdout # outside a build
         @test quarto_echo(quiet) === devnull
         with(BUILD_JOBS => 4) do
             @test quarto_echo(loud) === devnull
         end
-        # tar_make tells jobs how wide it runs
+        # inside a LiveDisplay, quiet = false routes lines through the display
+        live_io = IOBuffer()
+        d = Archer.LiveDisplay(live_io, 1; now = 0.0)
+        with(Archer.LIVE_DISPLAY => d, BUILD_JOBS => 1) do
+            fn = quarto_echo(loud)
+            @test fn isa Function
+            fn("rendering chunk 1")
+        end
+        @test occursin("rendering chunk 1", String(take!(live_io)))
+        # make_targets tells jobs how wide it runs
         seen = Int[]
-        p = tar_pipeline(target(:w, () -> (push!(seen, BUILD_JOBS[]); 1)))
+        p = assemble_pipeline(target(:w, () -> (push!(seen, BUILD_JOBS[]); 1)))
         for jobs in (1, 3)
-            tar_make(p; store = joinpath(dir, "s$jobs"), root = dir, io = devnull, jobs)
+            make_targets(p; store = joinpath(dir, "s$jobs"), root = dir, io = devnull, jobs)
         end
         @test seen == [1, 3]
     end
@@ -1266,7 +1309,7 @@ end
     else
         mktempdir() do dir
             write(joinpath(dir, "report.qmd"), "---\ntitle: Test\n---\n\nNo code here.\n")
-            code = "p = tar_pipeline(tar_quarto(:report, \"report.qmd\"))"
+            code = "p = assemble_pipeline(quarto_target(:report, \"report.qmd\"))"
             @test build_source(code, dir).built == [:report]
             @test isfile(joinpath(dir, "report.html"))
             @test isempty(build_source(code, dir).built)

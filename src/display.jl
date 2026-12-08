@@ -1,6 +1,6 @@
 ## Showing a build in the terminal
 ##
-## `tar_make` reports through a `BuildDisplay`: the scheduler tells it when jobs
+## `make_targets` reports through a `BuildDisplay`: the scheduler tells it when jobs
 ## are queued, start and finish, and when a target is done, and hands it the log
 ## lines to show. A `PlainDisplay` prints one line per event. In a terminal, a
 ## `LiveDisplay` keeps a footer under the log instead: a spinner line per running
@@ -10,14 +10,72 @@
 ## Code running in a job can show lines of its own, indented under the job's
 ## line (`set_nested!`), such as the progress of an MCMC run.
 
+"""
+    BuildDisplay
+
+Abstract base type for displaying and observing a [`make_targets`](@ref) build.
+Pass a custom `BuildDisplay` via `make_targets(...; progress = my_display)` and
+implement any subset of:
+
+- `Archer.showing(f, d)` (default `f()`): wrap the build execution
+- `Archer.show_line(d, line)` (default no-op): display a log line
+- `Archer.queued!(d, n)` (default no-op): `n` jobs were queued
+- `Archer.started!(d, job)` (default no-op): `job` started running
+- `Archer.finished!(d, job)` (default no-op): `job` finished running
+- `Archer.target_done!(d, target)` (default no-op): `target` settled
+- `Archer.on_event!(d, event::BuildEvent)` (default no-op): typed lifecycle event
+"""
 abstract type BuildDisplay end
+
+"""
+    BuildEvent
+
+A typed build lifecycle event emitted during [`make_targets`](@ref) for each status
+transition (`:run_started`, `:queued`, `:started`, `:built`, `:restored`,
+`:skipped`, `:errored`, `:blocked`, `:run_finished`) and forwarded to
+`Archer.on_event!(display, event)`.
+"""
+struct BuildEvent
+    run_id::String
+    time::Dates.DateTime
+    key::String
+    status::Symbol
+    seconds::Float64
+    worker::String
+end
+
+"""
+    ProgressReporter
+
+Abstract base type for objects attached to a running job in a [`LiveDisplay`](@ref)
+via `Archer.attach_reporter!(display, key, reporter)` (and optionally detached via
+`Archer.detach_reporter!`).
+
+Implement:
+- `Archer.report_lines(r, now::UInt64) -> Vector{Pair}`: `label => text` entries
+  shown on the job's line (when single) or indented underneath it.
+- `Archer.report_progress(r, now::UInt64)`: optional
+  `(; fraction::Float64, left::Union{Nothing, Float64})` or `nothing` used to
+  aggregate map-expansion headings.
+"""
+abstract type ProgressReporter end
+
+report_lines(::ProgressReporter, ::UInt64) = Pair{Any, Any}[]
+report_progress(::ProgressReporter, ::UInt64) = nothing
+function report_progress_samples(r::ProgressReporter, now::UInt64)
+    p = report_progress(r, now)
+    return p === nothing ?
+        @NamedTuple{fraction::Float64, left::Union{Nothing, Float64}}[] :
+        [(; fraction = Float64(p.fraction), left = p.left === nothing ? nothing : Float64(p.left))]
+end
 
 const PROGRESS_MODES = (:auto, :live, :lines)
 
+check_progress(progress::BuildDisplay) = progress
 function check_progress(progress::Symbol)
     progress in PROGRESS_MODES ||
         throw(ArgumentError(
-            "progress must be one of $(join(repr.(PROGRESS_MODES), ", ")), got `$(repr(progress))`",
+            "progress must be one of $(join(repr.(PROGRESS_MODES), ", ")) or a BuildDisplay, got `$(repr(progress))`",
         ))
     return progress
 end
@@ -27,9 +85,11 @@ is_terminal(io::IO) = io isa Base.TTY && get(ENV, "TERM", "") != "dumb"
 """
     open_display(progress, io, targets) -> BuildDisplay
 
-The display for a build of `targets`: live with `progress = :live`, or with
-`:auto` when `io` is a terminal; plain lines otherwise.
+The display for a build of `targets`: a custom `BuildDisplay` as given; live
+with `progress = :live`, or with `:auto` when `io` is a terminal; plain lines
+otherwise.
 """
+open_display(d::BuildDisplay, ::IO, targets) = d
 function open_display(progress::Symbol, io::IO, targets)
     check_progress(progress)
     live = progress === :live || (progress === :auto && is_terminal(io))
@@ -73,12 +133,14 @@ end
 PlainDisplay(io::IO) = PlainDisplay(io, ReentrantLock())
 
 "Show a log line."
+show_line(::BuildDisplay, ::AbstractString) = nothing
 show_line(d::PlainDisplay, line::AbstractString) = lock(() -> println(d.io, line), d.lock)
 
 "`n` jobs were queued."
 queued!(::BuildDisplay, n::Int) = nothing
 
 "`job` started running."
+started!(::BuildDisplay, ::Job) = nothing
 started!(d::PlainDisplay, job::Job) = show_line(d, start_line(job))
 
 "`job` finished running (its outcome is logged when it is committed)."
@@ -87,8 +149,11 @@ finished!(::BuildDisplay, ::Job) = nothing
 "Target `t` is done: built, up to date, errored or blocked."
 target_done!(::BuildDisplay, ::Target) = nothing
 
+"Receive a typed [`BuildEvent`](@ref)."
+on_event!(::BuildDisplay, ::BuildEvent) = nothing
+
 "Run `f` while `d` is showing the build."
-showing(f, ::PlainDisplay) = f()
+showing(f, ::BuildDisplay) = f()
 
 ## The live footer
 
@@ -110,7 +175,7 @@ mutable struct LiveDisplay <: BuildDisplay
     const running::Vector{RunningJob}
     const nested::Dict{String, Vector{AbstractString}} # lines under a running job
     const statuses::Dict{String, AbstractString} # text on a running job's line
-    const reporters::Dict{String, Vector{Any}} # what a running job reports (tar_reporter)
+    const reporters::Dict{String, Vector{Any}} # what a running job reports (progress_reporter)
     const expansions::Dict{String, Symbol} # the map expansion of a running job, if any
     const expansion_sizes::Dict{Symbol, Int} # the targets of an expansion in this build
     const expansion_done::Dict{Symbol, Int} # its targets done: built, up to date or failed
@@ -119,6 +184,8 @@ mutable struct LiveDisplay <: BuildDisplay
     done::Int
     drawn::Int # footer lines on screen
     closed::Bool
+    timer::Union{Nothing, Timer}
+    ticker::Union{Nothing, Task}
 end
 LiveDisplay(
     io::IO,
@@ -142,6 +209,8 @@ LiveDisplay(
     0,
     0,
     false,
+    nothing,
+    nothing,
 )
 
 show_line(d::LiveDisplay, line::AbstractString) = lock(() -> redraw!(d, line), d.lock)
@@ -181,7 +250,11 @@ end
 
 function showing(f, d::LiveDisplay)
     print(d.io, "\e[?25l") # hide the cursor while the footer is drawn
-    Threads.@spawn :interactive tick!(d)
+    timer = Timer(TICK_SECONDS; interval = TICK_SECONDS)
+    lock(d.lock) do
+        d.timer = timer
+        d.ticker = Threads.@spawn :interactive tick!(d, timer)
+    end
     try
         return with(() -> with_display_logger(f, d), LIVE_DISPLAY => d)
     finally
@@ -190,24 +263,35 @@ function showing(f, d::LiveDisplay)
 end
 
 "Redraw `d` until it is closed, so its spinners turn and its times count up."
-function tick!(d::LiveDisplay)
-    while true
-        sleep(TICK_SECONDS)
-        closed = lock(d.lock) do
-            d.closed || redraw!(d)
-            d.closed
+function tick!(d::LiveDisplay, timer::Timer)
+    try
+        while true
+            wait(timer)
+            closed = lock(d.lock) do
+                d.closed || redraw!(d)
+                d.closed
+            end
+            closed && return nothing
         end
-        closed && return nothing
+    catch e
+        e isa EOFError || rethrow()
     end
+    return nothing
 end
 
 "Remove the footer for good: later lines print as plain lines."
 function close!(d::LiveDisplay)
-    lock(d.lock) do
+    timer, task = lock(d.lock) do
         d.closed = true
         redraw!(d)
         print(d.io, "\e[?25h")
+        t, k = d.timer, d.ticker
+        d.timer = nothing
+        d.ticker = nothing
+        t, k
     end
+    timer === nothing || close(timer)
+    task === nothing || wait(task)
     return nothing
 end
 
@@ -252,7 +336,7 @@ end
     set_status!(d, key, text)
 
 Show `text` on running job `key`'s line in the footer, as for one run reported
-with [`tar_reporter`](@ref), until the job finishes or `text` is `nothing`.
+with [`progress_reporter`](@ref), until the job finishes or `text` is `nothing`.
 Ignored for a job that is not running. Safe to call from any task.
 """
 function set_status!(d::LiveDisplay, key::AbstractString, text)
@@ -269,13 +353,28 @@ end
 """
     attach_reporter!(d, key, reporter)
 
-Show what `reporter` (see [`tar_reporter`](@ref)) has recorded on running job
-`key`'s line in the footer, until the job finishes. Ignored for a job that is
-not running.
+Show what `reporter` (a [`ProgressReporter`](@ref), see [`progress_reporter`](@ref))
+has recorded on running job `key`'s line in the footer, until the job finishes
+or `detach_reporter!` is called. Ignored for a job that is not running.
 """
 function attach_reporter!(d::LiveDisplay, key::AbstractString, reporter)
     lock(d.lock) do
         any(j -> j.key == key, d.running) && push!(get!(d.reporters, key, Any[]), reporter)
+    end
+    return nothing
+end
+
+"""
+    detach_reporter!(d, key, reporter)
+
+Stop showing `reporter` on running job `key` in the footer.
+"""
+function detach_reporter!(d::LiveDisplay, key::AbstractString, reporter)
+    lock(d.lock) do
+        rs = get(d.reporters, key, nothing)
+        rs === nothing && return nothing
+        filter!(r -> r !== reporter, rs)
+        isempty(rs) && delete!(d.reporters, key)
     end
     return nothing
 end
@@ -315,7 +414,7 @@ erase_lines(io::IO, n::Int) = print(io, n > 0 ? "\r" * "\e[A\e[2K"^n : "")
 
 A spinner line per running job with its reason and time so far, each followed by
 the job's nested lines, then a counter. A job that reports one run (through
-[`tar_reporter`](@ref)) shows it on its own line, and several runs as nested
+[`progress_reporter`](@ref)) shows it on its own line, and several runs as nested
 lines. When two or more jobs of one map expansion run, they are shown under one
 heading with their count. Lines are cut to the terminal's width, so none wraps.
 When they do not all fit its height, only the first line of each job or heading
@@ -363,10 +462,11 @@ function footer_blocks(d::LiveDisplay, spinner::Char, now::Float64)
     for j in d.running
         e = expansion(j)
         e === nothing && (push!(blocks, alone(j)); continue)
+        e in headed && continue
         members = filter(m -> expansion(m) === e, d.running)
         if length(members) < 2 && get(d.expansion_sizes, e, 0) < 2
             push!(blocks, alone(j))
-        elseif !(e in headed)
+        else
             push!(headed, e)
             head = map_heading(d, e, members, spinner, now)
             under = [l for m in members for l in job_block(d, m, "$(m.key) $(elapsed(m))")]
@@ -402,8 +502,6 @@ function map_heading(d::LiveDisplay, e::Symbol, members, spinner::Char, now::Flo
     progress = [report_progress(get(d.reporters, m.key, ()), time_ns()) for m in members]
     running = sum(p -> p === nothing ? 0.0 : p.fraction, progress; init = 0.0)
     fraction = min((done + running) / size, 1.0)
-    count = lpad("$done/$size", 2 * ndigits(size) + 1)
-    percent = lpad("$(round(Int, 100 * fraction))%", 4)
     # nothing can be said of targets not started yet
     lefts = [p === nothing ? nothing : p.left for p in progress]
     left = done + length(members) == size && !any(isnothing, lefts) ?
@@ -411,9 +509,7 @@ function map_heading(d::LiveDisplay, e::Symbol, members, spinner::Char, now::Flo
         ""
     return head *
         "  " *
-        progress_bar(fraction) *
-        "  $count done  $percent" *
-        left *
+        format_progress(fraction, done, size, left; suffix = " done") *
         "  $elapsed"
 end
 
@@ -439,7 +535,20 @@ function job_block(d::LiveDisplay, j::RunningJob, line::AbstractString)
     return AbstractString[line; [NESTED_INDENT * l for l in under]]
 end
 
-fit_width(s::AbstractString, n::Int) = length(s) <= n ? s : first(s, max(n - 1, 0)) * "…"
+function fit_width(s::AbstractString, n::Int)
+    n <= 0 && return ""
+    textwidth(s) <= n && return s
+    limit = n - 1
+    width = 0
+    cut = 0
+    for idx in eachindex(s)
+        cw = textwidth(s[idx])
+        width + cw > limit && break
+        width += cw
+        cut = idx
+    end
+    return (cut == 0 ? "" : s[firstindex(s):cut]) * "…"
+end
 
 function format_seconds(s::Real)
     s < 60 && return "$(round(s; digits = 1))s"
@@ -453,6 +562,18 @@ end
 
 const BAR_WIDTH = 20
 
+function format_progress(
+    fraction::Real,
+    position::Integer,
+    total::Integer,
+    left::AbstractString;
+    suffix::AbstractString = "",
+)
+    count = lpad("$position/$total", 2 * ndigits(total) + 1)
+    percent = lpad("$(round(Int, 100 * fraction))%", 4)
+    return progress_bar(fraction) * "  $count$suffix  $percent" * left
+end
+
 """
     progress_text(position, total, seconds)
 
@@ -461,9 +582,7 @@ A bar, `position/total`, the percentage, and the time left at the rate of the
 """
 function progress_text(position::Integer, total::Integer, seconds::Real)
     fraction = total == 0 ? 1.0 : position / total
-    count = lpad("$position/$total", 2 * ndigits(total) + 1)
-    percent = lpad("$(round(Int, 100 * fraction))%", 4)
-    return progress_bar(fraction) * "  $count  $percent" * time_left(fraction, seconds)
+    return format_progress(fraction, position, total, time_left(fraction, seconds))
 end
 
 "A bar `fraction` full, readable without colour too."
@@ -643,7 +762,7 @@ end
         end
         d.expansion_done[:chain] = 1
         reporter(k) = Archer.with(
-            () -> tar_reporter(100),
+            () -> progress_reporter(100),
             LIVE_DISPLAY => d,
             CURRENT_JOB => k,
         )
@@ -672,10 +791,10 @@ end
     @test startswith(lines[2], "    chain_2 ")
 end
 
-@testitem "tar_make groups the running targets of a map" setup = [SourceFixtures] begin
+@testitem "make_targets groups the running targets of a map" setup = [SourceFixtures] begin
     code = """
     p = @pipeline begin
-        @map(1:2) do k
+        @map_targets(1:2) do k
             @target chain = (sleep(0.5); k)
         end
     end
@@ -719,12 +838,12 @@ end
     @test String(take!(io)) == "after\n"
 end
 
-@testitem "tar_make shows a finished job once, with its reason" setup = [
+@testitem "make_targets shows a finished job once, with its reason" setup = [
     SourceFixtures,
 ] begin
     using Logging
     code = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> (@info "hello from a"; 1)),
         target(:b, a -> a + 1),
         target(:bad, () -> error("boom")),
@@ -760,4 +879,95 @@ end
         @test occursin(r"\e\[[0-9]+m✖ bad: boom", out)
         @test_throws "progress must be one of" build_source(code, dir; progress = :fancy)
     end
+end
+
+@testitem "custom BuildDisplay receives typed BuildEvents and lifecycle hooks" begin
+    struct RecordingDisplay <: BuildDisplay
+        events::Vector{BuildEvent}
+        lines::Vector{String}
+        started_keys::Vector{String}
+        finished_keys::Vector{String}
+        done_targets::Vector{Symbol}
+        queued_total::Base.RefValue{Int}
+        shown::Base.RefValue{Bool}
+    end
+    RecordingDisplay() = RecordingDisplay(
+        BuildEvent[],
+        String[],
+        String[],
+        String[],
+        Symbol[],
+        Ref(0),
+        Ref(false),
+    )
+    Archer.showing(f, d::RecordingDisplay) = (d.shown[] = true; f())
+    Archer.show_line(d::RecordingDisplay, line::AbstractString) = push!(d.lines, String(line))
+    Archer.queued!(d::RecordingDisplay, n::Int) = (d.queued_total[] += n; nothing)
+    Archer.started!(d::RecordingDisplay, job::Job) = push!(d.started_keys, job.key)
+    Archer.finished!(d::RecordingDisplay, job::Job) = push!(d.finished_keys, job.key)
+    Archer.target_done!(d::RecordingDisplay, t::Target) = push!(d.done_targets, t.name)
+    Archer.on_event!(d::RecordingDisplay, ev::BuildEvent) = push!(d.events, ev)
+
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        p = assemble_pipeline(target(:a, () -> 1), target(:b, a -> a + 1))
+        d = RecordingDisplay()
+        make_targets(p; store, root = dir, progress = d)
+        @test d.shown[]
+        @test d.queued_total[] == 2
+        @test d.started_keys == ["a", "b"]
+        @test d.finished_keys == ["a", "b"]
+        @test d.done_targets == [:a, :b]
+        statuses = [(e.key, e.status) for e in d.events]
+        @test first(statuses) == ("", :run_started)
+        @test last(statuses) == ("", :run_finished)
+        @test ("a", :built) in statuses && ("b", :built) in statuses
+        @test any(contains("summary: 2 built"), d.lines)
+    end
+end
+
+@testitem "custom ProgressReporter and textwidth truncation in LiveDisplay" begin
+    using Archer: LiveDisplay, attach_reporter!, detach_reporter!, footer_lines, fit_width, showing
+    struct MockProgressReporter <: ProgressReporter
+        frac::Float64
+        left::Float64
+        label::String
+    end
+    Archer.report_lines(r::MockProgressReporter, ::UInt64) = [r.label => "step $(round(Int, 100r.frac))%"]
+    Archer.report_progress(r::MockProgressReporter, ::UInt64) = (; fraction = r.frac, left = r.left)
+
+    io = IOContext(IOBuffer(), :displaysize => (20, 120))
+    d = LiveDisplay(io, 2; now = 0.0, sizes = Dict(:m => 2))
+    push!(d.running, (key = "m_1", reason = :missing, started = 0.0))
+    push!(d.running, (key = "m_2", reason = :missing, started = 0.0))
+    d.expansions["m_1"] = :m
+    d.expansions["m_2"] = :m
+    r1 = MockProgressReporter(0.5, 4.0, "opt")
+    r2 = MockProgressReporter(0.25, 9.0, "opt")
+    attach_reporter!(d, "m_1", r1)
+    attach_reporter!(d, "m_2", r2)
+    lines = String.(footer_lines(d, 1.0))
+    @test occursin("38%", lines[1]) # (0.5 + 0.25) / 2 = 37.5% -> 38%
+    @test occursin("~9.0s left", lines[1])
+    @test occursin("step 50%", lines[2])
+    detach_reporter!(d, "m_1", r1)
+    lines2 = String.(footer_lines(d, 1.0))
+    @test !occursin("step 50%", lines2[2])
+
+    # fit_width respects display width (wide CJK characters have textwidth 2)
+    wide = "漢字漢字漢字"
+    cut = fit_width(wide, 6)
+    @test textwidth(cut) <= 6 && endswith(cut, "…")
+    @test textwidth(Archer.clip(collect(wide), 6) |> String) <= 6
+    styled_line = Archer.@styled_str("{success:abcdefghi}")
+    cut_styled = fit_width(styled_line, 5)
+    @test textwidth(cut_styled) == 5 && endswith(String(cut_styled), "…")
+
+    # showing cleanly stops and awaits the ticker task on close
+    d2 = LiveDisplay(IOBuffer(), 1; now = 0.0)
+    showing(d2) do
+        @test d2.ticker !== nothing
+        @test d2.timer !== nothing
+    end
+    @test d2.closed && d2.ticker === nothing && d2.timer === nothing
 end

@@ -1,6 +1,6 @@
 name = "Archer"
 uuid = "ccd79084-dcf1-4aa0-8fea-6744ff5e7af6"
-version = "0.2.0"
+version = "0.3.0"
 authors = ["Callum Arnold <24391445+arnold-c@users.noreply.github.com> and contributors"]
 
 [deps]

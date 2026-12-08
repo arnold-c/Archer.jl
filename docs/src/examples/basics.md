@@ -30,10 +30,10 @@ inside `numbers` would be only a string to Archer, and edits to the file would g
 ## Build it
 
 ```julia
-tar_use_globally!(:basics_macros)
-tar_make()            # 6 built
-tar_read(:summary)    # (n = 4, mean = 5.5, max = 8.0)
-tar_make()            # builds nothing: everything is up to date
+use_pipeline_globally!(:basics_macros)
+make_targets()            # 6 built
+read_target(:summary)    # (n = 4, mean = 5.5, max = 8.0)
+make_targets()            # builds nothing: everything is up to date
 ```
 
 `data/numbers.txt` holds `3.0 1.5 NaN 4.0 2.5`: `clean` drops the `NaN`, and `scaled`
@@ -41,7 +41,7 @@ doubles the rest.
 
 ## What rebuilds
 
-Make one change at a time, look at `tar_outdated()`, then `tar_make()`. Load Revise before
+Make one change at a time, look at `outdated_targets()`, then `make_targets()`. Load Revise before
 the first build, so that edits to `src/` reach the session (see the warning in [Running
 builds](../guide/builds.md)). Both basics pipelines call the same helpers,
 so an edit to `src/basics.jl` outdates both.

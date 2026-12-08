@@ -29,7 +29,10 @@ Branch over the elements of `a`, `b`, ... in step: the `i`th branch receives the
 """
 struct Map <: Pattern
     parts::Vector{PatternPart}
-    Map(parts::PatternPart...) = new(PatternPart[parts...])
+    function Map(parts::PatternPart...)
+        isempty(parts) && throw(ArgumentError("Map requires at least one pattern part"))
+        return new(PatternPart[parts...])
+    end
 end
 
 """
@@ -40,7 +43,10 @@ varies fastest).
 """
 struct Cross <: Pattern
     parts::Vector{PatternPart}
-    Cross(parts::PatternPart...) = new(PatternPart[parts...])
+    function Cross(parts::PatternPart...)
+        isempty(parts) && throw(ArgumentError("Cross requires at least one pattern part"))
+        return new(PatternPart[parts...])
+    end
 end
 
 """
@@ -51,6 +57,10 @@ Branch over the first `n` elements of `part`.
 struct Head <: Pattern
     part::PatternPart
     n::Int
+    function Head(part::PatternPart, n::Integer)
+        n >= 0 || throw(ArgumentError("Head count must be non-negative, got $n"))
+        return new(part, Int(n))
+    end
 end
 
 """
@@ -73,6 +83,10 @@ the target's seed, so the same elements are drawn on every run.
 struct Sample <: Pattern
     part::PatternPart
     n::Int
+    function Sample(part::PatternPart, n::Integer)
+        n >= 0 || throw(ArgumentError("Sample count must be non-negative, got $n"))
+        return new(part, Int(n))
+    end
 end
 
 Base.:(==)(a::T, b::T) where {T <: Pattern} = all(
@@ -132,42 +146,63 @@ end
 
 The branches of `pattern` as vectors of [`Pick`](@ref)s, in pattern order.
 `elements_of(name)` gives the elements of a pattern target, and `seed` drives
-[`Sample`](@ref).
+[`Sample`](@ref). Each `Sample` node receives a distinct seed determined by its
+post-order position so sibling and nested `Sample`s draw independently while
+preserving identity (`Map(p) == p`), associativity (`Map(Map(p, q), r) ==
+Map(p, q, r)`), and `Sample` subsequence laws.
 """
-select_combinations(p::Symbol, elements_of, seed) = [
+select_combinations(p::PatternPart, elements_of, seed) = select_combinations(
+    p,
+    elements_of,
+    seed,
+    Ref(0),
+)
+
+select_combinations(p::Symbol, elements_of, seed, ::Base.RefValue{Int}) = [
     [Pick(p, i, el)]
     for (i, el) in enumerate(elements_of(p))
 ]
-function select_combinations(p::Map, elements_of, seed)
-    parts = [select_combinations(x, elements_of, seed) for x in p.parts]
+
+function sample_node_seed(seed::Union{Nothing, UInt64}, index::Int)
+    base = something(seed, UInt64(0))
+    index == 1 && return base
+    return parse(UInt64, canonical_hash((:pattern_sample, base, index))[1:16]; base = 16)
+end
+
+function select_combinations(p::Map, elements_of, seed, counter::Base.RefValue{Int})
+    parts = [select_combinations(x, elements_of, seed, counter) for x in p.parts]
     lengths = length.(parts)
     allequal(lengths) ||
         error(
             "the parts of a Map pattern must have equal lengths, got $(join(lengths, ", "))",
         )
-    return [reduce(vcat, (part[i] for part in parts)) for i in 1:first(lengths)]
+    n = first(lengths)
+    n == 0 && return Vector{Pick}[]
+    return Vector{Pick}[reduce(vcat, (part[i] for part in parts)) for i in 1:n]
 end
-function select_combinations(p::Cross, elements_of, seed)
+function select_combinations(p::Cross, elements_of, seed, counter::Base.RefValue{Int})
     combos = [Pick[]]
-    for part in (select_combinations(x, elements_of, seed) for x in p.parts)
-        combos = [vcat(c, x) for c in combos for x in part]
+    for x in p.parts
+        part = select_combinations(x, elements_of, seed, counter)
+        combos = [vcat(c, y) for c in combos for y in part]
     end
     return combos
 end
-function select_combinations(p::Head, elements_of, seed)
-    combos = select_combinations(p.part, elements_of, seed)
+function select_combinations(p::Head, elements_of, seed, counter::Base.RefValue{Int})
+    combos = select_combinations(p.part, elements_of, seed, counter)
     return combos[1:min(p.n, length(combos))]
 end
-function select_combinations(p::Slice, elements_of, seed)
-    combos = select_combinations(p.part, elements_of, seed)
+function select_combinations(p::Slice, elements_of, seed, counter::Base.RefValue{Int})
+    combos = select_combinations(p.part, elements_of, seed, counter)
     bad = filter(i -> !(1 <= i <= length(combos)), p.indices)
     isempty(bad) || error("Slice indices $(bad) are out of range 1:$(length(combos))")
     return combos[p.indices]
 end
-function select_combinations(p::Sample, elements_of, seed)
-    combos = select_combinations(p.part, elements_of, seed)
+function select_combinations(p::Sample, elements_of, seed, counter::Base.RefValue{Int})
+    combos = select_combinations(p.part, elements_of, seed, counter)
+    counter[] += 1
     n = min(p.n, length(combos))
-    rng = Random.Xoshiro(something(seed, UInt64(0)))
+    rng = Random.Xoshiro(sample_node_seed(seed, counter[]))
     return combos[sort!(Random.randperm(rng, length(combos))[1:n])]
 end
 
@@ -175,7 +210,7 @@ end
     SourceFixtures,
 ] begin
     code(bs) = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> [1, 2]),
         target(:b, () -> $bs),
         target(:prod, (a, b) -> a * b; pattern = Cross(:a, :b)),
@@ -332,13 +367,13 @@ end
     end
     @test p.targets[3].pattern == Cross(:a, Head(:b, 1))
     @test p.targets[4].pattern == Map(:a, :b)
-    q = tar_pipeline(
+    q = assemble_pipeline(
         target(:a, () -> [1, 2]),
         target(:b, () -> [3, 4]),
         target(:c, (a, b) -> a * b; pattern = Cross(:a, Head(:b, 1))),
         target(:d, (a, b) -> a + b; pattern = Map(:a, :b)),
     )
-    @test tar_manifest(p) == tar_manifest(q)
+    @test target_manifest(p) == target_manifest(q)
 end
 
 @testitem "pattern combinators select and combine elements" begin
@@ -366,4 +401,28 @@ end
     @test pattern_names(Cross(:c, Map(:a, :b), Head(:c, 1))) == [:c, :a, :b]
     @test map_names(n -> Symbol(n, :_x), Cross(:a, Head(:b, 1))) ==
         Cross(:a_x, Head(:b_x, 1))
+end
+
+
+@testitem "Pattern validates constructors and gives nested Samples distinct seeds" begin
+    using Archer: PatternElement, select_combinations
+    @test_throws ArgumentError Map()
+    @test_throws ArgumentError Cross()
+    @test_throws ArgumentError Head(:a, -1)
+    @test_throws ArgumentError Sample(:a, -1)
+    els(name) = [PatternElement("e$i", "h$i") for i in 1:10]
+    combos = select_combinations(Map(Sample(:a, 4), Sample(:b, 4)), els, UInt64(42))
+    @test length(combos) == 4
+    @test [c[1].index for c in combos] != [c[2].index for c in combos]
+    # identity and associativity laws hold even when Sample nodes are present
+    p, q, r = :b, :b, Sample(:c, 1)
+    sels(name) = [PatternElement("$name$i", "h$name$i") for i in 1:Dict(:a => 0, :b => 1, :c => 2)[name]]
+    sel(x) = select_combinations(x, sels, UInt64(0))
+    @test sel(r) == sel(Map(r)) == sel(Cross(r))
+    @test sel(Map(p, q, r)) == sel(Map(Map(p, q), r)) == sel(Map(p, Map(q, r)))
+    @test sel(Cross(p, q, r)) == sel(Cross(Cross(p, q), r)) == sel(Cross(p, Cross(q, r)))
+    # nested Sample stays a subsequence of its inner Sample
+    inner = select_combinations(Sample(:a, 6), els, UInt64(7))
+    outer = select_combinations(Sample(Sample(:a, 6), 3), els, UInt64(7))
+    @test all(x -> x in inner, outer)
 end

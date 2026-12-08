@@ -7,6 +7,8 @@ implementation plan. It is the single source of truth for the package design.
 
 The package lets users declare an analysis as named targets, each produced by a Julia function from upstream targets. It caches every result as a JLD2 file and, on each run, rebuilds only targets whose code, upstream data or input files changed. The working name in this plan is **Targets.jl**; rename freely.
 
+> **Naming note (v0.3.0):** The package was renamed to **Archer.jl** in v0.2.0, and the `tar_*` API prefix was replaced in v0.3.0 with descriptive names (`make_targets`, `read_target`, `assemble_pipeline`, `map_targets`, `@map_targets`, `@load_targets`, `TargetCache`, `LocalTargetCache`, etc.; `Archer.Pipeline` became public rather than exported). See `CHANGELOG.md` for the full mapping; earlier phases below keep the original `tar_*` names as written.
+
 Decisions already made:
 
 - **API:** a function-based core (`target(:name, f)`, dependencies inferred from `f`'s argument names, with an explicit `deps` escape hatch), with a macro layer added at the end as pure sugar.

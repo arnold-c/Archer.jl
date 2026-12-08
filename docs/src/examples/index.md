@@ -2,8 +2,8 @@
 
 The repository's [`examples/`](https://github.com/arnold-c/Archer.jl/tree/main/examples)
 directory is a small project with one pipeline per feature of Archer. Each pipeline is
-written twice, once with functions (`target`, `tar_map`, ...) and once with macros
-(`@target`, `@map`, ...). The two forms declare the same targets and store the same values,
+written twice, once with functions (`target`, `map_targets`, ...) and once with macros
+(`@target`, `@map_targets`, ...). The two forms declare the same targets and store the same values,
 so you can read them side by side and pick the style you prefer. The pages in this section
 walk through each one, and show the code as it is in the repository.
 
@@ -11,12 +11,12 @@ walk through each one, and show the code as it is in the repository.
 | --- | --- | --- |
 | [Basics](basics.md) | `basics_*` | targets and dependencies, input and output files, what rebuilds after an edit, early cutoff |
 | [Dynamic branching](branching.md) | `branching_*` | `pattern`, branching over branches, `Cross`/`cross`, `Map`/`map`, `Head`/`head`, `Sample`/`sample` |
-| [Static branching and fragments](mapping.md) | `mapping_*` | `tar_map` and `tar_combine` / `@map`; targets declared apart from the pipeline (`@targets`) |
-| [Replication and seeds](replication.md) | `replication_*` | `tar_rep` / `@rep`, `tar_map_rep` / `@rep` in `@map`, the pipeline seed |
+| [Static branching and fragments](mapping.md) | `mapping_*` | `map_targets` and `combine_targets` / `@map_targets`; targets declared apart from the pipeline (`@targets`) |
+| [Replication and seeds](replication.md) | `replication_*` | `replicate_targets` / `@replicate_targets`, `map_replicate_targets` / `@replicate_targets` in `@map_targets`, the pipeline seed |
 | [Errors](errors.md) | `errors_*` | error modes (`:trim`, `:null`, `:continue`), `retries`, and debugging a failure |
 | [Parallel builds](parallel.md) | `parallel_*` | `jobs`, `slots`, `deployment`, seeds across jobs, `Distributed` workers |
-| [MCMC chains with progress](mcmc_chains.md) | `progress_*` | MCMC chains as the targets of a map, `tar_reporter`, the live footer |
-| [MCMC samplers with MCMCProgress.jl](mcmc_samplers.md) | `.test-progress-bar/` | `tar_mcmc_reporter` for samplers that report through MCMCProgress.jl |
+| [MCMC chains with progress](mcmc_chains.md) | `progress_*` | MCMC chains as the targets of a map, `progress_reporter`, the live footer |
+| [MCMC samplers with MCMCProgress.jl](mcmc_samplers.md) | `.test-progress-bar/` | `mcmc_progress_reporter` for samplers that report through MCMCProgress.jl |
 | [Storage and cues](storage.md) | `storage_*` | `format = :jls` and `:file`, `Cue`, `cue_age`, `cue = :always` |
 | [Several pipelines](imports.md) | `imports_*` | importing a target from another pipeline, reading pipelines from a script |
 
@@ -63,7 +63,7 @@ On Julia 1.10, which does not read the `[sources]` entry of `Project.toml`, run
 ```julia
 julia> using Revise   # first, so edits to src/ reach the session
 julia> using Archer
-julia> tar_pipelines()
+julia> pipeline_list()
 18-element Vector{Symbol}:
  :basics_functions
  :basics_macros
@@ -71,15 +71,15 @@ julia> tar_pipelines()
 ```
 
 Name the pipeline in each call, or make one current for the session with
-[`tar_use_globally!`](@ref):
+[`use_pipeline_globally!`](@ref):
 
 ```julia
-tar_make(pipeline = :basics_macros)
-tar_read(:summary; pipeline = :basics_macros)
+make_targets(pipeline = :basics_macros)
+read_target(:summary; pipeline = :basics_macros)
 
-tar_use_globally!(:basics_macros)   # from now on, calls without `pipeline` mean basics_macros
-tar_make()
-tar_read(:summary)
+use_pipeline_globally!(:basics_macros)   # from now on, calls without `pipeline` mean basics_macros
+make_targets()
+read_target(:summary)
 ```
 
 The example pages use the macro pipelines; the function ones behave the same (swap
@@ -95,9 +95,9 @@ two forms of each pipeline store the same values.
 
 ## Calls for any pipeline
 
-Besides what each page suggests, every example can be explored with `tar_outdated()`,
-`tar_status()`, `print(tar_dot())` and the other helpers in [Inspecting a
-pipeline](../guide/inspecting.md). `tar_visnetwork()` needs a Makie backend, which the
+Besides what each page suggests, every example can be explored with `outdated_targets()`,
+`target_status()`, `print(dot_graph())` and the other helpers in [Inspecting a
+pipeline](../guide/inspecting.md). `plot_graph()` needs a Makie backend, which the
 examples project does not include: `Pkg.add("GLMakie")`, then `using GLMakie`.
 
 ## Checking every example

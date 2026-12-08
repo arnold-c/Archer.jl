@@ -1,6 +1,6 @@
 # Parallel and distributed builds
 
-By default [`tar_make`](@ref) builds one target at a time, in your session. Two options
+By default [`make_targets`](@ref) builds one target at a time, in your session. Two options
 let it do more at once:
 
 - `jobs = n` runs up to `n` targets and branches at the same time as Julia tasks in your
@@ -40,7 +40,7 @@ They relate like this:
   threads (for workers, see [Threads on workers](#Threads-on-workers)).
 
 The build itself (deciding what is outdated, starting jobs, and recording their results)
-runs in the task that called `tar_make`. Jobs only compute their value and write it to the
+runs in the task that called `make_targets`. Jobs only compute their value and write it to the
 store; everything else waits for them to report back. When the build has a single slot
 (`jobs = 1`, the default), jobs run directly in that task, one after another, and no tasks
 are created.
@@ -48,8 +48,8 @@ are created.
 ## Jobs and threads
 
 ```julia
-tar_make(jobs = 4)
-tar_make(jobs = :auto)        # one job per thread of the default threadpool
+make_targets(jobs = 4)
+make_targets(jobs = :auto)        # one job per thread of the default threadpool
 ```
 
 `jobs` counts tasks, not threads. A task keeps its thread until it pauses, so:
@@ -65,7 +65,7 @@ tar_make(jobs = :auto)        # one job per thread of the default threadpool
 
 To run CPU-bound targets in parallel, start Julia with threads, e.g. `julia -t 8`, and
 use `jobs = 8` or `jobs = :auto`. A project can make this the default in its
-`LocalPreferences.toml`, which `tar_make` reads only when `jobs` and `executor` are not
+`LocalPreferences.toml`, which `make_targets` reads only when `jobs` and `executor` are not
 given:
 
 ```toml
@@ -100,12 +100,12 @@ them:
   waits for running jobs to finish instead of starting smaller jobs behind it. So a
   `slots = :all` target waits for everything running to finish, and nothing starts until
   it is done.
-- [`tar_slots`](@ref)`()` returns the slots the running target was given, to size its own
+- [`target_slots`](@ref)`()` returns the slots the running target was given, to size its own
   parallelism:
 
   ```julia
   sample_chains(model, data) =
-      OhMyThreads.tmap(k -> sample_chain(model, data, k), 1:4; ntasks = tar_slots())
+      OhMyThreads.tmap(k -> sample_chain(model, data, k), 1:4; ntasks = target_slots())
   ```
 
 **Slots do not limit what a target uses.** They only decide what else the build starts
@@ -124,7 +124,7 @@ not change it for you.
 
 ## Targets that must not run concurrently
 
-`deployment = :main` runs a target in the task that called `tar_make`, in your session,
+`deployment = :main` runs a target in the task that called `make_targets`, in your session,
 whatever the executor:
 
 ```julia
@@ -137,7 +137,7 @@ that is not safe to run concurrently with itself. Code that is unsafe alongside 
 other use of a library needs every target that uses the library marked `:main`.
 
 `deployment = :main` does not choose a thread. Libraries that must run on Julia's first
-thread (such as PythonCall, or some GUI toolkits) are satisfied only when `tar_make` itself
+thread (such as PythonCall, or some GUI toolkits) are satisfied only when `make_targets` itself
 was called from that thread.
 
 ## Sharing one process
@@ -152,7 +152,7 @@ global variables and its working directory. So target code must not:
   target that modifies its input in place races with the others, and corrupts the value
   for later consumers even with `jobs = 1`. Copy the input first.
 
-`tar_make(check_mutation = true)` hashes every argument before and after each call, and
+`make_targets(check_mutation = true)` hashes every argument before and after each call, and
 errors, naming the target and argument, if a target changed one. It is slow, so it is off
 by default; turn it on in tests and CI.
 
@@ -166,7 +166,7 @@ A [`DistributedExecutor`](@ref) runs jobs on `Distributed` workers:
 ```julia
 using Distributed
 addprocs(4)                                        # four local workers
-tar_make(executor = DistributedExecutor(workers()))
+make_targets(executor = DistributedExecutor(workers()))
 ```
 
 Workers are worth their start-up cost for long targets that allocate a lot, for libraries
@@ -196,7 +196,7 @@ for using more than one machine. For many small targets, `jobs = n` is cheaper.
 
 The build has `slots_per_worker` slots per worker (default 1). A job always runs on a
 single worker, so it is given at most `slots_per_worker` slots there (that is what
-`tar_slots()` returns), and it goes to the worker with the most free slots among those
+`target_slots()` returns), and it goes to the worker with the most free slots among those
 with room for it: a job waits until one worker has its slots free, even when as many are
 free across several workers. A target with more `slots` than one worker has still occupies
 them in the build, which keeps other jobs from starting: a `slots = :all` target waits for
@@ -215,11 +215,11 @@ however many threads it has. In practice:
 
   ```julia
   addprocs(4; exeflags = "--threads=8")
-  tar_make(executor = DistributedExecutor(workers()))
+  make_targets(executor = DistributedExecutor(workers()))
   # in a target: OhMyThreads.tmap(f, xs; ntasks = Threads.nthreads())
   ```
 
-  `tar_slots()` is `1` here, since each worker has one slot; size the target's own tasks by
+  `target_slots()` is `1` here, since each worker has one slot; size the target's own tasks by
   the worker's threads instead.
 - `slots_per_worker > 1` lets a worker overlap jobs that mostly wait (I/O, external
   programs), as more jobs than threads do in your session.

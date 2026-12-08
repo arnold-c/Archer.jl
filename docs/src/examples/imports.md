@@ -15,9 +15,9 @@ Main.example_forms("imports")
 ## Build it
 
 ```julia
-tar_make(pipeline = :basics_macros)    # first: builds clean
-tar_make(pipeline = :imports_macros)
-tar_read(:largest_two; pipeline = :imports_macros)   # [4.0, 3.0]
+make_targets(pipeline = :basics_macros)    # first: builds clean
+make_targets(pipeline = :imports_macros)
+read_target(:largest_two; pipeline = :imports_macros)   # [4.0, 3.0]
 ```
 
 The import follows `clean` as basics last built it, not the files it was built from, so
@@ -25,9 +25,9 @@ only a build of basics can make `largest_two` outdated:
 
 | Call or change | Gives |
 | --- | --- |
-| `tar_make(pipeline = :imports_macros)` before building `basics_macros` | an error, before anything runs: build `clean` in `basics_macros` first |
-| add `9.0` to `data/numbers.txt` | nothing here yet: `tar_outdated(pipeline = :imports_macros)` is empty until basics is rebuilt |
-| then `tar_make(pipeline = :basics_macros)` | `clean` here is `:import_changed`, and the next build of `imports_macros` rebuilds `largest_two`: `[9.0, 4.0]` |
+| `make_targets(pipeline = :imports_macros)` before building `basics_macros` | an error, before anything runs: build `clean` in `basics_macros` first |
+| add `9.0` to `data/numbers.txt` | nothing here yet: `outdated_targets(pipeline = :imports_macros)` is empty until basics is rebuilt |
+| then `make_targets(pipeline = :basics_macros)` | `clean` here is `:import_changed`, and the next build of `imports_macros` rebuilds `largest_two`: `[9.0, 4.0]` |
 | rewrite `drop_missing` as `filter(x -> !isnan(x), xs)`, then build basics | nothing here: `clean`'s value is unchanged, so early cutoff reaches across pipelines too |
 
 ## Reading pipelines from a script
@@ -39,7 +39,7 @@ script would. Build both, then run it with `include("scripts/compare_forms.jl")`
 Main.example_source("scripts/compare_forms.jl")
 ```
 
-`tar_use_locally!` makes `basics_macros` current for this file only, so `@tar_load` reads
+`use_pipeline_locally!` makes `basics_macros` current for this file only, so `@load_targets` reads
 from it. Once the `include` returns, calls at the REPL use the session's pipeline again, as
 if the script had never chosen one. See [The current
 pipeline](../guide/multiple_pipelines.md#The-current-pipeline) for which choice wins.

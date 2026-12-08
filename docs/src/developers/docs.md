@@ -75,7 +75,7 @@ just casts                  # every recording
 just casts chains-footer    # only those named
 ```
 
-- **Record again** whenever the footer or the log of `tar_make` changes, so the recordings
+- **Record again** whenever the footer or the log of `make_targets` changes, so the recordings
   match what readers will see.
 - **To add one**, add an entry to `CASTS` in `docs/casts.jl`, record it, and play it on a
   page as above. `src` is relative to the site's root.

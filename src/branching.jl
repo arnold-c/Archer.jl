@@ -87,27 +87,42 @@ The elements of pattern target `up` that branching target `t` maps over, as
 its value. If `up` is itself branching, its elements are its branches: each
 keeps the upstream branch's id, and its hash is that branch's value hash.
 """
-function pattern_elements(ctx::BuildContext, up::Target, t::Target)
-    record = read_meta(ctx.store, up.name)::Record
+function pattern_elements(
+    store::Store,
+    up::Target,
+    t::Target,
+    load_value;
+    strict::Bool = true,
+)
+    record = read_meta(store, up.name)
+    if record === nothing
+        strict && error("no metadata record for pattern target `$(up.name)`")
+        return nothing
+    end
     if up.pattern !== nothing
         return [
             PatternElement(id, h)
             for (id, h) in zip(record.branches, record.branch_hashes)
         ]
     end
-    hashes = if is_external(up)
-        record.file_scalar &&
-            error(
+    up_fmt = resolve_target_format(up.format)
+    hashes = if up_fmt isa ExternalFormat
+        if record.file_scalar
+            strict && error(
                 "target `$(up.name)` is the pattern of `$(t.name)`, so it must return a vector of paths",
             )
-        file_element_hashes(record)
+            return nothing
+        end
+        external_element_hashes(up_fmt, record)
     elseif record.elements_recorded
         record.element_hashes
     else
         # built before it was a pattern: work the hashes out now, and keep them
-        hs = element_hashes(get_value!(ctx, up.name))::Vector{String}
+        val = load_value(up.name)
+        val === nothing && !strict && return nothing
+        hs = element_hashes(val)::Vector{String}
         write_meta(
-            ctx.store,
+            store,
             up.name,
             update(record; element_hashes = hs, elements_recorded = true),
         )
@@ -115,26 +130,54 @@ function pattern_elements(ctx::BuildContext, up::Target, t::Target)
     end
     return [PatternElement(id, h) for (id, h) in zip(branch_ids(hashes), hashes)]
 end
+pattern_elements(ctx::BuildContext, up::Target, t::Target) = pattern_elements(
+    ctx.store,
+    up,
+    t,
+    name -> get_value!(ctx, name);
+    strict = true,
+)
 
 """
+    pattern_branches(p, store, t, load_value; strict = true)
     pattern_branches(ctx, t)
 
 The branches of branching target `t`, in pattern order. A branch over a single
 pattern target keeps that element's id and hash; a branch combining several
 elements is identified by the hash of their hashes, in pattern order.
 """
-function pattern_branches(ctx::BuildContext, t::Target)
-    elements_of(name) = pattern_elements(ctx, get_target(ctx.pipeline, name), t)
-    combos = select_combinations(t.pattern, elements_of, resolve_seed(ctx.pipeline, t))
+function pattern_branches(
+    p::Pipeline,
+    store::Store,
+    t::Target,
+    load_value;
+    strict::Bool = true,
+)
+    pat = t.pattern
+    pat === nothing && return Branch[]
+    cached_els = Dict{Symbol, Vector{PatternElement}}()
+    for name in pattern_names(pat)
+        els = pattern_elements(store, get_target(p, name), t, load_value; strict)
+        els === nothing && return nothing
+        cached_els[name] = els
+    end
+    combos = select_combinations(pat, name -> cached_els[name], resolve_seed(p, t))
     if all(c -> length(c) == 1, combos)
         return [Branch(only(c).element.id, only(c).element.hash, c) for c in combos]
     end
     hashes = disambiguate([
-        canonical_hash(Tuple(p.element.hash for p in c))
+        canonical_hash(Tuple(pick.element.hash for pick in c))
         for c in combos
     ])
     return [Branch(id, h, c) for (id, h, c) in zip(branch_ids(hashes), hashes, combos)]
 end
+pattern_branches(ctx::BuildContext, t::Target) = pattern_branches(
+    ctx.pipeline,
+    ctx.store,
+    t,
+    name -> get_value!(ctx, name);
+    strict = true,
+)
 
 "The value of one pick of a branch, loaded only when the branch has to be built."
 function pick_value(ctx::BuildContext, pick::Pick)
@@ -157,9 +200,9 @@ function load_branches(store::Store, name::Symbol)
     return Any[read_object(store, "$name/$id") for id in record.branches]
 end
 
-"Remove the objects and records of branches that are no longer in the pattern."
+"Remove the refs and records of branches that are no longer in the pattern."
 function prune_branches!(store::Store, name::Symbol, keep::Vector{String})
-    for dir in ("objects", "meta")
+    for dir in ("refs", "meta")
         path = joinpath(store.root, dir, string(name))
         isdir(path) || continue
         for entry in readdir(path)
@@ -170,19 +213,29 @@ end
 
 combined_hash(hashes::Vector{String}) = bytes2hex(SHA.sha256(join(hashes, "\n")::String))
 
-function branch_dep_hashes(ctx::BuildContext, t::Target, b::Branch)
+function branch_dep_hashes(
+    t::Target,
+    b::Branch,
+    upstream_hashes::AbstractDict{Symbol, String},
+)
     function dep_hash(d)
         hashes = [p.element.hash for p in b.picks if p.name == d]
-        isempty(hashes) && return ctx.value_hashes[d]
+        isempty(hashes) && return upstream_hashes[d]
         return length(hashes) == 1 ? only(hashes) : canonical_hash(Tuple(hashes))
     end
     return Dict{Symbol, String}(d => dep_hash(d) for d in t.deps)
 end
+branch_dep_hashes(ctx::BuildContext, t::Target, b::Branch) = branch_dep_hashes(
+    t,
+    b,
+    ctx.value_hashes,
+)
 
 """
-    plan_branching!(ctx, t, cmd, code) -> Vector{Job}
+    plan_branching!(ctx, t, cmd, code) -> Vector{ScheduledJob}
 
-One job per outdated branch of branching target `t`. Up-to-date branches
+One lightweight [`ScheduledJob`](@ref) per outdated branch of branching target
+`t` (no branch arguments are loaded into memory yet). Up-to-date branches
 contribute their stored value hashes; the target is finished (see
 [`finish_branching!`](@ref)) once its last job is committed, or right away if
 there is none.
@@ -204,7 +257,8 @@ function plan_branching!(ctx::BuildContext, t::Target, cmd, code)
     )
     forced = t.name in ctx.forced
     bypass_cache = forced || (t.name in ctx.invalidated)
-    jobs = Job[]
+    parent_seed = resolve_seed(ctx.pipeline, t)
+    jobs = ScheduledJob[]
     for (i, el) in enumerate(elements)
         key = "$(t.name)/$(el.id)"
         dep_hashes = branch_dep_hashes(ctx, t, el)
@@ -237,25 +291,20 @@ function plan_branching!(ctx::BuildContext, t::Target, cmd, code)
                 continue
             end
         end
-        args, load_error = resolve_args() do
-            Any[branch_arg(ctx, el, d) for d in t.deps]
-        end
         push!(
             jobs,
-            Job(
+            ScheduledJob(
                 t,
                 key,
                 i,
-                args,
-                load_error,
                 seed,
+                parent_seed,
                 reason,
                 cmd,
                 code,
                 dep_hashes,
                 nothing,
-                ctx.store,
-                ctx.root,
+                el,
             ),
         )
     end
@@ -276,17 +325,7 @@ function commit_branch!(ctx::BuildContext, r::JobResult; keep_going::Bool)
         fault_point(:before_record, job.key)
         rec = job_record(r)
         write_meta(ctx.store, job.key, rec)
-        if ctx.cache !== nothing && cacheable(t, job.cmd)
-            ah = action_hash(
-                t,
-                job.cmd,
-                job.code,
-                job.dep_hashes;
-                seed = seed_string(job.seed),
-                key = job.key,
-            )
-            cache_store_object!(ctx.store, ctx.cache, job.key, ah, rec)
-        end
+        cache_if_enabled!(ctx, t, job.key, job.cmd, job.code, job.dep_hashes, job.seed, rec)
         event!(ctx, job.key, :built; r.seconds)
     end
     log!(ctx, done_line(r))
@@ -354,10 +393,7 @@ function finish_branching!(ctx::BuildContext, progress::BranchProgress)
     )
     fault_point(:before_parent_record, t.name)
     write_meta(ctx.store, t.name, parent_rec)
-    if t.name in ctx.invalidated
-        delete!(ctx.invalidated, t.name)
-        clear_invalidated!(ctx.store, (t.name,))
-    end
+    clear_if_invalidated!(ctx, t.name)
     if ctx.cache !== nothing && isempty(trimmed) && cacheable(t, progress.cmd)
         dep_syms = Dict{Symbol, String}(d => ctx.value_hashes[d] for d in t.deps)
         parent_ah = action_hash(
@@ -407,7 +443,7 @@ end
     "A pipeline with a pattern target `grid` (elements given by `elements`), `fits` over it, and a `summary`."
     grid_code(; elements = "[1, 2, 3]", fit = "g * 10 + offset", extra = "") = """
     $extra
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:offset, () -> 5),
         target(:grid, () -> $elements),
         target(:fits, (offset, grid) -> $(replace(fit, "g" => "grid")); pattern = :grid),
@@ -422,7 +458,7 @@ end
     using DataFrames
     code(rows::Vector{String}) = """
     using DataFrames
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:groups, () -> groupby(DataFrame(g = $(repr(rows)), x = 1:$(length(rows))), :g)),
         target(:totals, groups -> (groups.g[1], sum(groups.x)); pattern = :groups),
     )
@@ -463,7 +499,7 @@ end
         s = build_source(code, dir)
         @test s.built == [:offset, :grid, :fits, :summary]
         @test length(s.branches[:fits]) == 3
-        @test tar_read(:fits; store = joinpath(dir, "_targets")) == [15, 25, 35]
+        @test read_target(:fits; store = joinpath(dir, "_targets")) == [15, 25, 35]
         @test read_values(dir, :summary) == (75,)
         again = build_source(code, dir)
         @test isempty(again.built) && isempty(again.branches)
@@ -491,7 +527,7 @@ end
         s = build_source(grid_code(; elements = "[1, 3]"), dir) # shrunk
         @test !haskey(s.branches, :fits)
         @test length(filter(startswith("fits/"), meta_keys(store))) == 2 # pruned
-        @test length(readdir(joinpath(dir, "_targets", "objects", "fits"))) == 2
+        @test length(readdir(joinpath(dir, "_targets", "refs", "fits"))) == 2
         @test read_values(dir, :summary) == (50,)
     end
 end
@@ -534,11 +570,11 @@ end
 ] begin
     mktempdir() do dir
         build_source(grid_code(), dir)
-        objects = joinpath(dir, "_targets", "objects", "fits")
-        victim = first(sort(readdir(objects)))
-        rm(joinpath(objects, victim))
+        refs = joinpath(dir, "_targets", "refs", "fits")
+        victim = first(sort(readdir(refs)))
+        rm(joinpath(refs, victim))
         s = build_source(grid_code(), dir)
-        @test s.branches[:fits] == [chopsuffix(victim, ".jld2")]
+        @test s.branches[:fits] == [chopsuffix(victim, ".ref")]
         @test s.built == [:fits] # same value: aggregate cut off
     end
 end
@@ -549,7 +585,7 @@ end
 ] begin
     mktempdir() do dir
         code(elements) = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:grid, () -> $elements),
             target(:fits, grid -> grid * 10; pattern = :grid),
             target(:preds, fits -> fits + 1; pattern = :fits),
@@ -575,7 +611,7 @@ end
     mktempdir() do dir
         s = build_source(grid_code(; elements = "[2, 2, 2]"), dir)
         @test length(s.branches[:fits]) == 3
-        @test tar_read(:fits; store = joinpath(dir, "_targets")) == [25, 25, 25]
+        @test read_target(:fits; store = joinpath(dir, "_targets")) == [25, 25, 25]
     end
 end
 
@@ -588,7 +624,7 @@ end
     end
     mktempdir() do dir
         code(elements) = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:grid, () -> $elements),
             target(:fits, grid -> grid == 2 ? error("bad") : grid * 2; pattern = :grid),
             target(:after, fits -> sum(fits)),
@@ -617,7 +653,7 @@ end
 ] begin
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:inputs, () -> ["a.txt", "b.txt"]; format = :file),
             target(:sizes, inputs -> filesize(inputs); pattern = :inputs),
             target(:total, sizes -> sum(sizes)),
@@ -641,7 +677,7 @@ end
         code(third) = """
         models = (:ols, :lasso, $third)
         fits = [target(Symbol(:fit_, i), () -> string(m)) for (i, m) in enumerate(models)]
-        p = tar_pipeline(
+        p = assemble_pipeline(
             fits,
             target(:all_fits, (xs...) -> join(xs, ","); deps = [Symbol(:fit_, i) for i in 1:3]),
         )
@@ -658,7 +694,7 @@ end
     end
 end
 
-@testitem "tar_outdated and tar_dot understand branching targets" setup = [
+@testitem "outdated_targets and dot_graph understand branching targets" setup = [
     SourceFixtures,
     BranchFixtures,
 ] begin
@@ -673,8 +709,74 @@ end
             ]
         m, _ = load_source(grid_code(); dir)
         p = Base.invokelatest(getproperty, m, :p)
-        dot = string(tar_dot(p; store = joinpath(dir, "_targets"), root = dir))
+        dot = string(dot_graph(p; store = joinpath(dir, "_targets"), root = dir))
         @test occursin("label=\"fits [3]\"", dot)
         @test !occursin("label=\"summary [", dot)
+    end
+end
+
+@testitem "branching loads upstream branch objects lazily with bounded prefetch" begin
+    const PREFETCH_READS = Ref(0)
+    struct CountingFormat <: Archer.StorageFormat end
+    Archer.storage_format(::Val{:counting_prefetch}) = CountingFormat()
+    Archer.format_name(::CountingFormat) = :counting_prefetch
+    Archer.extension(::CountingFormat) = "jls"
+    Archer.write_value(::CountingFormat, path::AbstractString, v) =
+        Archer.write_value(Archer.JLSFormat(), path, v)
+    function Archer.read_value(::CountingFormat, path::AbstractString)
+        PREFETCH_READS[] += 1
+        return Archer.read_value(Archer.JLSFormat(), path)
+    end
+
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        fmt = CountingFormat()
+        seen_at_run = Int[]
+        p = assemble_pipeline(
+            target(:grid, () -> collect(1:5)),
+            target(:fits, grid -> grid * 10; pattern = :grid, format = fmt),
+            target(
+                :preds,
+                fits -> (push!(seen_at_run, PREFETCH_READS[]); fits + 1);
+                pattern = :fits,
+            ),
+        )
+        # initial build: fits values are produced into store, preds reads them lazily
+        make_targets(p; store, root = dir, io = devnull, jobs = 1, prefetch = 0)
+        @test read_target(:preds; store) == [11, 21, 31, 41, 51]
+
+        # rebuild only preds with prefetch = 0: each branch is read only right before it runs
+        PREFETCH_READS[] = 0
+        empty!(seen_at_run)
+        make_targets(
+            p;
+            store,
+            root = dir,
+            io = devnull,
+            names = [:preds],
+            force = true,
+            jobs = 1,
+            prefetch = 0,
+        )
+        @test seen_at_run == [1, 2, 3, 4, 5]
+
+        # with prefetch = 2: running branch 1 has prefetched at most 2 upcoming branches (<= 3 total)
+        PREFETCH_READS[] = 0
+        empty!(seen_at_run)
+        make_targets(
+            p;
+            store,
+            root = dir,
+            io = devnull,
+            names = [:preds],
+            force = true,
+            jobs = 1,
+            prefetch = 2,
+        )
+        @test length(seen_at_run) == 5
+        @test seen_at_run[1] <= 3
+        @test seen_at_run[2] <= 4
+        @test seen_at_run[end] == 5
+        @test_throws ArgumentError make_targets(p; store, root = dir, io = devnull, prefetch = -1)
     end
 end

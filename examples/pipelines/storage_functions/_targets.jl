@@ -1,7 +1,7 @@
 # Storage formats and cues, with functions. The macro form is in
 # ../storage_macros/_targets.jl.
 #
-#     tar_make(pipeline = :storage_functions)
+#     make_targets(pipeline = :storage_functions)
 #
 # `format` is how a value is stored: JLD2 by default, `:jls` (Serialization),
 # `:file` for paths, or, with their packages loaded, `:arrow`, `:parquet` and
@@ -11,7 +11,7 @@ using Archer
 using ArcherExamples
 using Dates: Minute, now
 
-tar_pipeline(
+assemble_pipeline(
     # Serialization: fast for any Julia value, but tied to the Julia version
     target(:table, () -> make_table(1000); format = :jls),
     target(

@@ -81,7 +81,7 @@ makedocs(;
         devbranch = "main",
         devurl = "dev",
         # the site is served from the root of its own domain, not under /Archer.jl/
-        deploy_url = "https://targets.callumarnold.com",
+        deploy_url = "https://archer.callumarnold.com",
     ),
     # internal docstrings (most of the package) are for developers, not the site
     checkdocs = :exports,

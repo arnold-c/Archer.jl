@@ -20,27 +20,27 @@ Main.example_source("src/replication.jl")
 `bootstrap_mean` uses `mean_of` from
 [`src/branching.jl`](https://github.com/arnold-c/Archer.jl/blob/main/examples/src/branching.jl).
 
-`boot_interval` depends on `boot_means`, which holds all 100 values. `@rep` also declares
+`boot_interval` depends on `boot_means`, which holds all 100 values. `@replicate_targets` also declares
 `boot_means_batch` and `boot_means_batches`, which hold the batches (see
 [Replication](../guide/pipelines.md#Replication)).
 
 For each sample size, `detections` declares `detections_small` and `detections_large`, each
-with 2 batches of 50. With macros, `detections` after the `@map` is a `NamedTuple` of the
+with 2 batches of 50. With macros, `detections` after the `@map_targets` is a `NamedTuple` of the
 two, so `map(mean_of, detections)` gives `(small = ..., large = ...)`. In the function form,
-`detections.detections` is that group, which [`tar_combine`](@ref) passes as two arguments.
+`detections.detections` is that group, which [`combine_targets`](@ref) passes as two arguments.
 
 ## Build it
 
 ```julia
-tar_use_globally!(:replication_macros)
-tar_make()
+use_pipeline_globally!(:replication_macros)
+make_targets()
 ```
 
 | Call or change | Gives |
 | --- | --- |
-| `tar_read(:boot_means)` | 100 values |
-| `tar_read(:boot_interval)` | `(lower = ..., upper = ...)` |
-| `tar_read(:power)` | `(small = ..., large = ...)`: the larger sample detects the shift more often |
+| `read_target(:boot_means)` | 100 values |
+| `read_target(:boot_interval)` | `(lower = ..., upper = ...)` |
+| `read_target(:power)` | `(small = ..., large = ...)`: the larger sample detects the shift more often |
 | `batches = 5` for `boot_means` | one new batch, so 125 values; the first 100 are kept, unchanged |
 | `reps = 50` for `boot_means` | every batch reruns, keeping its first 25 values and adding 25, so 200 values |
 | a new `seed` | every random target rebuilds (`:seed_changed`) |
@@ -53,5 +53,5 @@ why both forms store the same values.
 
 The pipeline's `seed = 2026` is arbitrary: any fixed value gives reproducible numbers.
 Inside a target,
-[`tar_seed`](@ref)`()` gives its seed, for code that needs its own random number generator,
-such as `StableRNG(tar_seed())` when results must not change across Julia versions.
+[`target_seed`](@ref)`()` gives its seed, for code that needs its own random number generator,
+such as `StableRNG(target_seed())` when results must not change across Julia versions.

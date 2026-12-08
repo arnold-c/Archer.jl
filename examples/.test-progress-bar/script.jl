@@ -10,12 +10,12 @@
 # Run in a terminal (the footer is only drawn when stdout is a TTY), with threads
 # so the jobs overlap and the footer ticks on the interactive thread:
 #
-#     julia --project=. -t 4,1 script.jl footer   # tar_mcmc_reporter: runs under their target
-#     julia --project=. -t 4,1 script.jl lines    # tar_mcmc_reporter, Archer footer off
+#     julia --project=. -t 4,1 script.jl footer   # mcmc_progress_reporter: runs under their target
+#     julia --project=. -t 4,1 script.jl lines    # mcmc_progress_reporter, Archer footer off
 #     julia --project=. -t 4,1 script.jl term     # MCMCProgress TermBackend
 #     julia --project=. -t 4,1 script.jl logging  # MCMCProgress ProgressLoggingBackend
 #
-# Outside the live footer (`lines`), `tar_mcmc_reporter` hands runs to the backend
+# Outside the live footer (`lines`), `mcmc_progress_reporter` hands runs to the backend
 # named by the `mcmc_reporter` preference in LocalPreferences.toml: Term here.
 
 using MCMCProgress
@@ -57,7 +57,7 @@ function fake_sampler(backend, label)
     return DRAWS
 end
 
-sample_footer(label) = fake_sampler(tar_mcmc_reporter(), label)
+sample_footer(label) = fake_sampler(mcmc_progress_reporter(), label)
 sample_term(label) = fake_sampler(TermBackend(), label)
 sample_logging(label) = with_logger(
     () -> fake_sampler(ProgressLoggingBackend(), label),
@@ -118,7 +118,7 @@ function report(refit, diagnostics, features, noisy, boot)
 end
 
 function build_pipeline(sampler)
-    return tar_pipeline(
+    return assemble_pipeline(
         target(:raw, load_raw),
         target(:data, raw -> clean(raw)),
         target(:draws, data -> sampler("model A")),
@@ -152,7 +152,7 @@ function main(args)
     display_mode = mode == "lines" ? :lines : :live
     pipeline = build_pipeline(sampler)
     mktempdir() do store_dir
-        tar_make(
+        make_targets(
             pipeline;
             store = joinpath(store_dir, "_targets"),
             progress = display_mode,

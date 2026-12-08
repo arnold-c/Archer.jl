@@ -121,6 +121,27 @@ file_state(root::AbstractString, record::Record) = file_state(root, record.files
 "The value consumers of a file target receive: its path, or its paths if it returned several."
 file_value(record::Record) = record.file_scalar ? first(record.files) : copy(record.files)
 
+external_exists(::FileFormat, root, record::Record) = files_exist(file_root(root), record)
+external_changed(::FileFormat, root, record::Record) =
+    file_state(file_root(root), record).value_hash != record.value_hash
+function external_persist(::FileFormat, job, value)
+    t = job.target
+    paths, scalar = normalize_file_value(t, value, job.root)
+    state = file_state(job.root, paths)
+    stored = (;
+        files = paths,
+        file_scalar = scalar,
+        file_signatures = state.signatures,
+        file_hashes = state.hashes,
+        import_fields(t.f, job.root)...,
+    )
+    (job.pattern_use === nothing || !scalar) ||
+        error(
+            "target `$(t.name)` is the pattern of `$(job.pattern_use)`, so it must return a vector of paths",
+        )
+    return (scalar ? first(paths) : paths), state.value_hash, stored
+end
+
 @testmodule FileFixtures begin
     using Archer
     export write_files
@@ -207,7 +228,7 @@ end
 ] begin
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw_file, () -> "data/raw.csv"; format = :file),
             target(:raw_data, raw_file -> read(raw_file, String)),
             target(:rows, raw_data -> length(split(raw_data, "\\n"; keepempty = false))),
@@ -237,7 +258,7 @@ end
 ] begin
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:numbers, () -> [1, 2, 3]),
             target(:report, numbers -> (mkpath("output"); write("output/sum.txt", string(sum(numbers))); "output/sum.txt"); format = :file),
             target(:summary, report -> parse(Int, read(report, String)) + 1),
@@ -264,7 +285,7 @@ end
 ] begin
     mktempdir() do dir
         code = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:inputs, () -> ["a.txt", "tables"]; format = :file),
             target(:count, inputs -> (length(inputs), sum(length(read(f, String)) for f in inputs if isfile(f)))),
         )
@@ -289,7 +310,7 @@ end
     FileFixtures,
 ] begin
     mktempdir() do dir
-        code = "p = tar_pipeline(target(:f, () -> \"missing.txt\"; format = :file))"
+        code = "p = assemble_pipeline(target(:f, () -> \"missing.txt\"; format = :file))"
         @test_throws "do not exist" build_source(code, dir)
     end
 end

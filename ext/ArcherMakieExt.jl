@@ -500,12 +500,18 @@ screen_config(backend::Symbol) = backend === :WGLMakie ? (; resize_to = :body) :
 function Archer.open_interactive(fig::Figure)
     Archer.interactive_backend() ||
         error(
-            "tar_visnetwork(; interactive = true) needs an interactive Makie backend, but the " *
+            "plot_graph(; interactive = true) needs an interactive Makie backend, but the " *
                 "active one is $(backend_name()): load `GLMakie` (opens a window) or `WGLMakie` " *
                 "(opens a browser tab), or activate one that is loaded, e.g. `GLMakie.activate!()`",
         )
     display(fig; screen_config(backend_name())...)
     return fig
+end
+
+function visnetwork(data::NetworkData; figure_size, interactive::Union{Nothing, Bool})
+    interactive = something(interactive, Archer.interactive_backend())
+    fig, _ = Archer.network_figure(data; figure_size, interactive)
+    return interactive ? Archer.open_interactive(fig) : fig
 end
 
 end

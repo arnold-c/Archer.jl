@@ -1,9 +1,9 @@
 ## Progress events
 ##
 ## Each run appends machine-readable events to the store's `log/events.tsv`: run id,
-## time, key, status, seconds and worker. Only the process running `tar_make`
+## time, key, status, seconds and worker. Only the process running `make_targets`
 ## writes them, so no locking is needed, and other sessions can follow a build
-## by reading the file (`tar_progress`, `tar_poll`).
+## by reading the file (`target_progress`, `poll_targets`).
 
 const EVENT_STATUSES = (
     :run_started,
@@ -25,7 +25,7 @@ new_run_id() = string(
     string(rand(UInt32); base = 16),
 )
 
-"Append one event of the current run."
+"Append one event of the current run, and notify `ctx.display` if present."
 function event!(
     ctx,
     key,
@@ -34,20 +34,36 @@ function event!(
     worker::AbstractString = "local",
 )
     status in EVENT_STATUSES || error("unknown event status $status")
+    ev = BuildEvent(
+        String(ctx.run_id),
+        Dates.now(Dates.UTC),
+        string(key),
+        status,
+        Float64(seconds),
+        String(worker),
+    )
     line = join(
         (
-            ctx.run_id,
-            string(Dates.now(Dates.UTC)),
-            string(key),
-            string(status),
-            string(round(seconds; digits = 3)),
-            worker,
+            ev.run_id,
+            string(ev.time),
+            ev.key,
+            string(ev.status),
+            string(round(ev.seconds; digits = 3)),
+            ev.worker,
         ),
         '\t',
     )
-    path = events_path(ctx.store)
-    mkpath(dirname(path))
-    open(io -> println(io, line), path, "a")
+    if hasproperty(ctx, :events_io) && ctx.events_io !== nothing
+        lock(ctx.log_lock) do
+            println(ctx.events_io, line)
+            flush(ctx.events_io)
+        end
+    else
+        path = events_path(ctx.store)
+        mkpath(dirname(path))
+        open(io -> println(io, line), path, "a")
+    end
+    hasproperty(ctx, :display) && on_event!(ctx.display, ev)
     return nothing
 end
 
@@ -65,6 +81,8 @@ function read_events(s::Store)
         fields = split(line, '\t')
         length(fields) == 6 || continue # a line being written right now
         run_id, time, key, status, seconds, worker = fields
+        secs = tryparse(Float64, seconds)
+        secs === nothing && continue
         push!(
             events,
             ProgressEvent((
@@ -72,7 +90,7 @@ function read_events(s::Store)
                 time,
                 key,
                 Symbol(status),
-                parse(Float64, seconds),
+                secs,
                 worker,
             )),
         )
@@ -80,19 +98,7 @@ function read_events(s::Store)
     return events
 end
 
-"""
-    tar_progress(; pipeline = nothing, store = nothing)
-
-The latest run's progress: a vector of `(; key, status, seconds)` with the most
-recent status of every target and branch it touched, in the order they first
-appeared. Works while a build runs in another session. The store is
-`pipeline`'s, or `store`, or the current pipeline's.
-"""
-function tar_progress(;
-    pipeline::Union{Nothing, Symbol} = nothing,
-    store::Union{Store, AbstractString} = store_of(pipeline),
-)
-    events = read_events(as_store(store))
+function latest_run_rows(events::Vector{ProgressEvent})
     isempty(events) && return NamedTuple{
         (:key, :status, :seconds),
         Tuple{String, Symbol, Float64},
@@ -111,21 +117,35 @@ function tar_progress(;
     ]
 end
 
-"Whether the latest run in the store has finished (or there is none)."
-function run_finished(s::Store)
-    events = read_events(s)
-    return isempty(events) || events[end].status === :run_finished
+"""
+    target_progress(; pipeline = nothing, store = nothing)
+
+The latest run's progress: a vector of `(; key, status, seconds)` with the most
+recent status of every target and branch it touched, in the order they first
+appeared. Works while a build runs in another session. The store is
+`pipeline`'s, or `store`, or the current pipeline's.
+"""
+function target_progress(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
+)
+    return latest_run_rows(read_events(as_store(store)))
 end
 
+"Whether the latest run in `events` has finished (or there is none)."
+run_finished(events::Vector{ProgressEvent}) = isempty(events) ||
+    events[end].status === :run_finished
+run_finished(s::Store) = run_finished(read_events(s))
+
 """
-    tar_poll(; interval = 2, pipeline = nothing, store = nothing, io = stdout, timeout = Inf)
+    poll_targets(; interval = 2, pipeline = nothing, store = nothing, io = stdout, timeout = Inf)
 
 Print a one-line summary of the latest run every `interval` seconds until it
 finishes (or `timeout` seconds pass), for following a build from another Julia
 session. The estimate of the time left adds up the last recorded build times of
 the targets still queued or running.
 """
-function tar_poll(;
+function poll_targets(;
     interval::Real = 2,
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Store, AbstractString} = store_of(pipeline),
@@ -135,15 +155,16 @@ function tar_poll(;
     s = as_store(store)
     started = time()
     while true
-        println(io, progress_line(s))
-        run_finished(s) && return nothing
+        events = read_events(s)
+        println(io, progress_line(s, latest_run_rows(events)))
+        run_finished(events) && return nothing
         time() - started > timeout && return nothing
         sleep(interval)
     end
 end
 
-function progress_line(s::Store)
-    rows = tar_progress(; store = s)
+progress_line(s::Store) = progress_line(s, target_progress(; store = s))
+function progress_line(s::Store, rows)
     count(status) = Base.count(r -> r.status === status, rows)
     pending = [r.key for r in rows if r.status in (:queued, :started)]
     eta = sum((something(read_meta(s, k), Record()).seconds for k in pending); init = 0.0)
@@ -157,21 +178,22 @@ end
 
 "Targets running in the latest run, if it has not finished."
 function running_targets(s::Store)
-    run_finished(s) && return Set{Symbol}()
+    events = read_events(s)
+    run_finished(events) && return Set{Symbol}()
     return Set(
-        Symbol(r.key)
-        for r in tar_progress(; store = s)
-        if r.status === :started && !occursin('/', r.key)
+        target_of(r.key)
+        for r in latest_run_rows(events)
+        if r.status === :started
     )
 end
 
-@testitem "a run's events record what happened, and tar_progress reads them" setup = [
+@testitem "a run's events record what happened, and target_progress reads them" setup = [
     SourceFixtures,
     JETChecks,
 ] begin
     using Archer: read_events
     code = """
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:bad, () -> error("boom")),
         target(:after, bad -> bad),
         target(:good, () -> 1),
@@ -188,7 +210,7 @@ end
             observe = ctx -> push!(finished_during, Archer.run_finished(ctx.store)),
         )
         @test !any(finished_during)
-        rows = tar_progress(; store = joinpath(dir, "_targets"))
+        rows = target_progress(; store = joinpath(dir, "_targets"))
         status = Dict(r.key => r.status for r in rows)
         @test status["bad"] === :errored && status["after"] === :blocked
         @test status["good"] === :built && status["fits"] === :built
@@ -197,10 +219,10 @@ end
         @test first(events).status === :run_started && last(events).status === :run_finished
         @test any(e -> e.key == "good" && e.status === :queued, events)
         io = IOBuffer()
-        tar_poll(; store = joinpath(dir, "_targets"), io)
+        poll_targets(; store = joinpath(dir, "_targets"), io)
         @test occursin("5 built", String(take!(io))) # good, grid, fits and its two branches
-        @test_call tar_progress(; store = joinpath(dir, "_targets"))
-        @test_call tar_poll(; store = joinpath(dir, "_targets"), io)
+        @test_call target_progress(; store = joinpath(dir, "_targets"))
+        @test_call poll_targets(; store = joinpath(dir, "_targets"), io)
         build_source(code, dir; keep_going = true)
         @test length(unique(
             e.run_id
@@ -209,7 +231,7 @@ end
             2
         @test Dict(
             r.key => r.status
-            for r in tar_progress(; store = joinpath(dir, "_targets"))
+            for r in target_progress(; store = joinpath(dir, "_targets"))
         )["good"] ===
             :skipped
         # a run in progress elsewhere: its running targets are coloured in the graph
@@ -220,7 +242,7 @@ end
         @test Archer.running_targets(s) == Set([:good])
         m, _ = load_source(code; dir)
         p = Base.invokelatest(getproperty, m, :p)
-        dot = string(tar_dot(p; store = s.root, root = dir))
+        dot = string(dot_graph(p; store = s.root, root = dir))
         @test occursin("#80b1d3", dot)
     end
 end

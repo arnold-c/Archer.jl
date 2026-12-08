@@ -10,14 +10,22 @@ using Archer: Archer
 # (or drag along) the whole parent table.
 Archer.branch_elements(g::GroupedDataFrame) = [DataFrame(sub) for sub in g]
 
+# Canonical representation for DataFrames so they hash deterministically without
+# hitting Serialization or creating wide Tuple specializations.
+Archer.canonical_key(df::DataFrame) = (names(df), Any[collect(c) for c in eachcol(df)])
+
 # A group is identified by its key and its contents, so editing one group
 # rebuilds one branch, and adding a group builds one new branch.
 function Archer.element_hashes(g::GroupedDataFrame)
-    hashes = map(collect(pairs(g))) do (key, sub)
-        content = Tuple(names(sub) .=> (collect(c) for c in eachcol(sub)))
-        Archer.canonical_hash((NamedTuple(key), content))
-    end
-    return Archer.disambiguate(String[hashes...])
+    hashes = String[
+        Archer.canonical_hash((
+            NamedTuple(key),
+            names(sub),
+            Any[collect(c) for c in eachcol(sub)],
+        ))
+        for (key, sub) in pairs(g)
+    ]
+    return Archer.disambiguate(hashes)
 end
 
 end

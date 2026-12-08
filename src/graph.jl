@@ -102,10 +102,10 @@ function node_statuses(p::Pipeline, nodes; store, root)
     return Dict(n => node_status(n, reasons, running) for n in nodes)
 end
 
-"The [`tar_outdated`](@ref) reason of each outdated target among `nodes`."
+"The [`outdated_targets`](@ref) reason of each outdated target among `nodes`."
 outdated_reasons(p::Pipeline, nodes; store, root) = Dict(
     r.name => r.reason
-    for r in tar_outdated(p; names = nodes, store, root)
+    for r in outdated_targets(p; names = nodes, store, root)
 )
 
 "The status of target `n` given the outdated `reasons` and the `running` targets."
@@ -157,7 +157,7 @@ import_label(from::AbstractString) = basename(rstrip(from, ['/', '\\']))
 """
     DotGraph
 
-Graphviz DOT text returned by [`tar_dot`](@ref). Prints as the DOT text, renders as
+Graphviz DOT text returned by [`dot_graph`](@ref). Prints as the DOT text, renders as
 SVG where rich display is available and Graphviz is installed, and converts with
 `string`. `write(path, g)` saves the DOT file.
 """
@@ -180,7 +180,7 @@ function Base.show(io::IO, ::MIME"image/svg+xml", g::DotGraph)
 end
 
 """
-    tar_dot(p::Pipeline; names = nothing, descendants = false, status = true,
+    dot_graph(p::Pipeline; names = nothing, descendants = false, status = true,
             store = default_store_path(), root = nothing)
 
 A [`DotGraph`](@ref): Graphviz DOT for the pipeline, laid out left to right and coloured by
@@ -190,10 +190,10 @@ downstream of them. File targets are drawn as boxes. `status = false` draws the
 structure only, without consulting the store.
 
 At the REPL it prints the DOT text; in notebooks and VS Code it renders as an SVG
-when Graphviz (`dot`) is installed. `write("pipeline.dot", tar_dot())` saves it,
-and `string(tar_dot())` gives the text.
+when Graphviz (`dot`) is installed. `write("pipeline.dot", dot_graph())` saves it,
+and `string(dot_graph())` gives the text.
 """
-function tar_dot(
+function dot_graph(
     p::Pipeline;
     names = nothing,
     descendants::Bool = false,
@@ -201,26 +201,20 @@ function tar_dot(
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
 )
-    nodes = graph_nodes(p, names, descendants)
-    layout = graph_layout(p, nodes)
-    statuses = status ? node_statuses(p, nodes; store, root) : nothing
-    counts = status ? branch_counts(p, nodes, store) : Dict{Symbol, Int}()
+    data, layout = network_data_with_layout(p; names, descendants, status, store, root)
     io = IOBuffer()
     println(io, "digraph targets {")
     println(io, "  rankdir=LR;")
     println(io, "  node [style=filled, fontname=\"Helvetica\"];")
-    for n in nodes
-        t = get_target(p, n)
-        color = statuses === nothing ? "#ffffff" : STATUS_COLORS[statuses[n]]
-        shape = t.format == :file ? "box" : "ellipse"
+    for i in eachindex(data.nodes)
+        shape = data.is_file[i] ? "box" : "ellipse"
         println(
             io,
-            "  \"$n\" [label=\"$(node_label(t, counts))\", shape=$shape, fillcolor=\"$color\"];",
+            "  \"$(data.nodes[i])\" [label=\"$(data.labels[i])\", shape=$shape, fillcolor=\"$(data.colors[i])\"];",
         )
     end
-    shown = Set(nodes)
-    for n in nodes, d in get_target(p, n).deps
-        d in shown && println(io, "  \"$d\" -> \"$n\";")
+    for (u, v) in data.edges
+        println(io, "  \"$(data.nodes[u])\" -> \"$(data.nodes[v])\";")
     end
     for layer in layout.layers
         println(io, "  { rank=same; ", join(("\"$n\";" for n in layer), " "), " }")
@@ -229,13 +223,13 @@ function tar_dot(
     return DotGraph(String(take!(io)))
 end
 """
-    tar_dot(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
+    dot_graph(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
 
-`tar_dot` of a pipeline: `pipeline` names it, `script` gives its script, and
+`dot_graph` of a pipeline: `pipeline` names it, `script` gives its script, and
 without either it is the current pipeline; its store is the pipeline's unless
 `store` is given.
 """
-tar_dot(; kwargs...) = on_chosen(tar_dot; kwargs...)
+dot_graph(; kwargs...) = on_chosen(dot_graph; kwargs...)
 
 """
     NetworkData
@@ -243,7 +237,7 @@ tar_dot(; kwargs...) = on_chosen(tar_dot; kwargs...)
 Everything needed to draw a pipeline, independent of how it is plotted: node
 names, labels, positions (from [`graph_layout`](@ref)), fill colours, whether each
 node is a file target, edges as index pairs `(dependency, dependent)`, each
-node's [`tar_list`](@ref) section and, unless drawn without status, its status.
+node's [`target_list`](@ref) section and, unless drawn without status, its status.
 """
 struct NetworkData
     nodes::Vector{Symbol}
@@ -256,19 +250,26 @@ struct NetworkData
     statuses::Union{Nothing, Vector{Symbol}}
 end
 
-function network_data(p::Pipeline; names, descendants::Bool, status::Bool, store, root)
+function network_data_with_layout(
+    p::Pipeline;
+    names,
+    descendants::Bool,
+    status::Bool,
+    store,
+    root,
+)
     nodes = graph_nodes(p, names, descendants)
     layout = graph_layout(p, nodes)
     index = Dict(n => i for (i, n) in enumerate(nodes))
     statuses = status ? node_statuses(p, nodes; store, root) : nothing
     counts = status ? branch_counts(p, nodes, store) : Dict{Symbol, Int}()
     targets = [get_target(p, n) for n in nodes]
-    return NetworkData(
+    data = NetworkData(
         nodes,
         [node_label(t, counts) for t in targets],
         [layout.positions[n] for n in nodes],
         [statuses === nothing ? "#ffffff" : STATUS_COLORS[statuses[n]] for n in nodes],
-        [t.format == :file for t in targets],
+        [t.format === :file || t.format isa FileFormat for t in targets],
         [
             (index[d], index[n])
             for n in nodes
@@ -278,7 +279,12 @@ function network_data(p::Pipeline; names, descendants::Bool, status::Bool, store
         [list_section(t) for t in targets],
         statuses === nothing ? nothing : [statuses[n] for n in nodes],
     )
+    return data, layout
 end
+
+network_data(p::Pipeline; names, descendants::Bool, status::Bool, store, root) = first(
+    network_data_with_layout(p; names, descendants, status, store, root),
+)
 
 const MAKIE_ID = Base.PkgId(Base.UUID("ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"), "Makie")
 
@@ -309,12 +315,12 @@ WGLMakie). Defined by ArcherMakieExt.
 function interactive_backend end
 
 """
-    tar_visnetwork(p::Pipeline; names = nothing, descendants = false, status = true,
+    plot_graph(p::Pipeline; names = nothing, descendants = false, status = true,
                    store = default_store_path(), root = nothing, figure_size = (900, 500),
                    interactive = nothing)
 
 Plot the pipeline with the same layout, colours and subgraph selection as
-[`tar_dot`](@ref), returning a Makie `Figure`. Needs a Makie backend
+[`dot_graph`](@ref), returning a Makie `Figure`. Needs a Makie backend
 (`using CairoMakie`, `GLMakie` or `WGLMakie`). File targets are squares, branching
 targets show their branch count, and colours show status.
 
@@ -346,7 +352,7 @@ GLMakie or WGLMakie is the active backend.
 `interactive = false` always gives a static figure, and `interactive = true`
 errors under any other backend.
 """
-function tar_visnetwork(
+function plot_graph(
     p::Pipeline;
     names = nothing,
     descendants::Bool = false,
@@ -358,32 +364,31 @@ function tar_visnetwork(
 )
     haskey(Base.loaded_modules, MAKIE_ID) ||
         error(
-            "tar_visnetwork needs a Makie backend; load one first, e.g. `using CairoMakie`",
+            "plot_graph needs a Makie backend; load one first, e.g. `using CairoMakie`",
         )
-    hasmethod(network_figure, Tuple{NetworkData}) ||
+    ext = Base.get_extension(@__MODULE__, :ArcherMakieExt)
+    ext === nothing &&
         error(
             "Makie is loaded but Archer's plotting extension is not. The active environment's " *
                 "Manifest.toml may record out-of-date extension information for Archer (common when " *
                 "Archer is `dev`ed by path): run `import Pkg; Pkg.resolve()` and restart Julia.",
         )
     data = network_data(p; names, descendants, status, store, root)
-    interactive = something(interactive, interactive_backend())
-    fig, _ = network_figure(data; figure_size, interactive)
-    return interactive ? open_interactive(fig) : fig
+    return ext.visnetwork(data; figure_size, interactive)
 end
 """
-    tar_visnetwork(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
+    plot_graph(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
 
-`tar_visnetwork` of a pipeline, chosen as for [`tar_dot`](@ref).
+`plot_graph` of a pipeline, chosen as for [`dot_graph`](@ref).
 """
-tar_visnetwork(; kwargs...) = on_chosen(tar_visnetwork; kwargs...)
+plot_graph(; kwargs...) = on_chosen(plot_graph; kwargs...)
 
 @testmodule GraphFixtures begin
     using Archer
     export diamond
 
     "raw -> {left, right} -> both, plus an unrelated target `other` and a file target."
-    diamond() = tar_pipeline(
+    diamond() = assemble_pipeline(
         target(:raw, () -> 1),
         target(:left, raw -> raw + 1),
         target(:right, raw -> raw + 2),
@@ -403,7 +408,7 @@ end
     # within a layer the order is top to bottom
     @test layout.positions[:left][2] > layout.positions[:right][2]
     # a longer path pushes a target further right than its shortest dependency suggests
-    q = tar_pipeline(
+    q = assemble_pipeline(
         target(:a, () -> 1),
         target(:b, a -> 1),
         target(:c, b -> 1),
@@ -424,30 +429,30 @@ end
     @test graph_nodes(p, [:other], true) == [:other]
 end
 
-@testitem "tar_dot draws nodes, edges, ranks and subgraphs" setup = [GraphFixtures] begin
+@testitem "dot_graph draws nodes, edges, ranks and subgraphs" setup = [GraphFixtures] begin
     p = diamond()
-    dot = string(tar_dot(p; status = false))
+    dot = string(dot_graph(p; status = false))
     @test startswith(dot, "digraph targets {")
     @test occursin("\"raw\" -> \"left\";", dot)
     @test occursin("\"left\" -> \"both\";", dot)
     @test occursin("{ rank=same; \"left\"; \"right\"; }", dot)
     @test !occursin("\"other\" ->", dot)
-    sub = string(tar_dot(p; names = [:left], status = false))
+    sub = string(dot_graph(p; names = [:left], status = false))
     @test occursin("\"raw\" -> \"left\";", sub)
     @test !occursin("right", sub) && !occursin("both", sub)
     @test occursin(
         "\"both\"",
-        string(tar_dot(p; names = [:left], descendants = true, status = false)),
+        string(dot_graph(p; names = [:left], descendants = true, status = false)),
     )
-    @test_throws "did you mean `left`" tar_dot(p; names = [:lft], status = false)
+    @test_throws "did you mean `left`" dot_graph(p; names = [:lft], status = false)
 end
 
-@testitem "tar_dot colours targets by status as code and the store change" setup = [
+@testitem "dot_graph colours targets by status as code and the store change" setup = [
     SourceFixtures,
 ] begin
     mktempdir() do dir
         code(clean) = """
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw, () -> 10),
             target(:clean, raw -> $clean),
             target(:model, clean -> clean * 2),
@@ -457,7 +462,7 @@ end
         dot(code) = begin
             m, _ = load_source(code; dir)
             p = Base.invokelatest(getproperty, m, :p)
-            string(tar_dot(p; store = joinpath(dir, "_targets"), root = dir))
+            string(dot_graph(p; store = joinpath(dir, "_targets"), root = dir))
         end
         function colour(d, name)
             line = only(filter(l -> startswith(strip(l), "\"$name\" ["), split(d, '\n')))
@@ -473,25 +478,25 @@ end
     end
 end
 
-@testitem "tar_visnetwork explains how to enable plotting" setup = [GraphFixtures] begin
+@testitem "plot_graph explains how to enable plotting" setup = [GraphFixtures] begin
     # (a shared test process may already have loaded Makie; then there is nothing to explain)
     if !haskey(Base.loaded_modules, Archer.MAKIE_ID)
-        @test_throws "Makie backend" tar_visnetwork(diamond())
+        @test_throws "Makie backend" plot_graph(diamond())
     end
 end
 
-@testitem "tar_visnetwork plots through the Makie extension" setup = [GraphFixtures] begin
+@testitem "plot_graph plots through the Makie extension" setup = [GraphFixtures] begin
     using Makie
-    fig = tar_visnetwork(diamond(); status = false)
+    fig = plot_graph(diamond(); status = false)
     @test fig isa Makie.Figure
     ax = only(filter(c -> c isa Makie.Axis, fig.content))
     @test !isempty(ax.scene.plots)
-    @test tar_visnetwork(diamond(); names = [:left], status = false) isa Makie.Figure
-    @test tar_visnetwork(diamond(); names = [:left], descendants = true, status = false) isa
+    @test plot_graph(diamond(); names = [:left], status = false) isa Makie.Figure
+    @test plot_graph(diamond(); names = [:left], descendants = true, status = false) isa
         Makie.Figure
 end
 
-@testitem "tar_visnetwork is interactive by default only with GLMakie or WGLMakie" setup = [
+@testitem "plot_graph is interactive by default only with GLMakie or WGLMakie" setup = [
     GraphFixtures,
 ] begin
     using Makie
@@ -510,10 +515,10 @@ end
 
         Makie.CURRENT_BACKEND[] = missing
         @test !interactive_backend()
-        fig = tar_visnetwork(diamond(); status = false) # static by default
+        fig = plot_graph(diamond(); status = false) # static by default
         ax = only(filter(c -> c isa Makie.Axis, fig.content))
         @test haskey(ax.interactions, :rectanglezoom)
-        @test_throws "interactive Makie backend" tar_visnetwork(
+        @test_throws "interactive Makie backend" plot_graph(
             diamond();
             status = false,
             interactive = true,
@@ -535,7 +540,7 @@ end
     `statuses` (in that node order) adds a status per target.
     """
     function interactive_diamond(; statuses = nothing)
-        p = tar_pipeline(
+        p = assemble_pipeline(
             target(:raw, () -> 1),
             target(:left, raw -> raw + 1),
             target(:right, raw -> raw + 2),
@@ -805,11 +810,11 @@ end
     @test isempty(shown())
 end
 
-@testitem "tar_dot returns a DotGraph that prints its DOT text" setup = [
+@testitem "dot_graph returns a DotGraph that prints its DOT text" setup = [
     GraphFixtures,
 ] begin
     using Archer: DotGraph
-    d = tar_dot(diamond(); status = false)
+    d = dot_graph(diamond(); status = false)
     @test d isa DotGraph
     @test sprint(show, MIME("text/plain"), d) == string(d)
     @test startswith(string(d), "digraph targets {")
@@ -850,7 +855,7 @@ end
             store = joinpath(dir, "_targets"),
             root = dir,
         )
-        @test s.statuses == [:unbuilt, :outdated] # as in tar_dot's colours
+        @test s.statuses == [:unbuilt, :outdated] # as in dot_graph's colours
         store = joinpath(dir, "_targets")
         @test_call network_data(
             diamond();
@@ -860,6 +865,6 @@ end
             store,
             root = dir,
         )
-        @test_call tar_dot(diamond(); store, root = dir)
+        @test_call dot_graph(diamond(); store, root = dir)
     end
 end

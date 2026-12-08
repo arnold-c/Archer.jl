@@ -3,7 +3,7 @@
                     root = nothing, key = t.name, refresh_signatures = false)
 
 Why target `t` must be rebuilt, or `nothing` if it is up to date. The first rule
-that applies wins, so the reason is meaningful in logs and in `tar_outdated()`.
+that applies wins, so the reason is meaningful in logs and in `outdated_targets()`.
 `cmd` and `code` are the target's current command and code hashes, and
 `dep_hashes` maps each upstream name to its current value hash, and `seed` is
 the recorded form of the seed it would run with ([`seed_string`](@ref)).
@@ -44,13 +44,12 @@ function outdated_reason(
     is_import(t) && return import_reason(store, t, something(root, project_root()))
     forced && return :forced
     t.cue == :always && return :always
-    t.cue isa ForceCue && t.cue.condition && return :condition
+    is_forced(t.cue) && return :condition
     cmd.hash === nothing && return :no_source
     record = read_meta(store, key)
-    stored = if t.format == :url
-        record !== nothing
-    elseif t.format == :file
-        record !== nothing && files_exist(file_root(root), record)
+    fmt = resolve_target_format(t.format)
+    stored = if fmt isa ExternalFormat
+        record !== nothing && external_exists(fmt, root, record)
     elseif t.pattern !== nothing && key == t.name
         # a branching target, not one branch
         record !== nothing && all(id -> has_object(store, "$(t.name)/$id"), record.branches)
@@ -58,8 +57,8 @@ function outdated_reason(
         has_object(store, key)
     end
     # objects in a format tied to the Julia version cannot be read after an
-    # upgrade; without a record (e.g. after tar_invalidate) the version is unknown
-    if stored && !is_external(t) && version_bound(resolve_format(t.format))
+    # upgrade; without a record (e.g. after invalidate_targets) the version is unknown
+    if stored && fmt isa StorageFormat && version_bound(fmt)
         stored = record !== nothing && record.julia_version == string(VERSION)
     end
     t.cue == :never && stored && return nothing
@@ -93,11 +92,8 @@ function outdated_reason(
         ) && return :import_changed
     end
     checks(t.cue, :file) || return nothing
-    if t.format == :url
-        url_state(record).value_hash == record.value_hash || return :url_changed
-    elseif t.format == :file
-        file_state(file_root(root), record).value_hash ==
-            record.value_hash || return :file_changed
+    if fmt isa ExternalFormat
+        external_changed(fmt, root, record) && return external_reason(fmt)
     end
     return nothing
 end
@@ -126,8 +122,56 @@ function stored_value_hash(store::Store, key)
     return hash_file(something(find_object(store, key), object_path(store, key)))
 end
 
+"Shared target evaluation used by both `outdated_targets` and `restore_targets`."
+function evaluate_target_status(
+    p::Pipeline,
+    s::Store,
+    c::Union{Nothing, TargetCache},
+    discovery::Discovery,
+    invalidated::AbstractSet{Symbol},
+    rootdir::AbstractString,
+    t::Target,
+    known_hashes::AbstractDict{Symbol, String};
+    refresh_signatures::Bool = false,
+)
+    dep_hashes = Dict{Symbol, String}(
+        d => get(known_hashes, d, stored_value_hash(s, d))
+        for d in t.deps
+    )
+    cmd = command_hash(t)
+    code = code_hash(discovery, t)
+    seed_str = seed_string(resolve_seed(p, t))
+    reason = outdated_reason(
+        s,
+        t,
+        cmd,
+        code,
+        dep_hashes;
+        seed = seed_str,
+        root = rootdir,
+        refresh_signatures,
+    )
+    if reason === nothing
+        return (;
+            reason = nothing,
+            value_hash = stored_value_hash(s, t.name),
+            cached = nothing,
+            cmd,
+            code,
+            dep_hashes,
+        )
+    end
+    cached = nothing
+    if c !== nothing && !(t.name in invalidated) && can_read_cache(t, cmd, reason)
+        ah = action_hash(t, cmd, code, dep_hashes; seed = seed_str)
+        rec = lookup_cached(c, t, ah)
+        rec === nothing || (cached = (ah, rec))
+    end
+    return (; reason, value_hash = "", cached, cmd, code, dep_hashes)
+end
+
 """
-    tar_outdated(p::Pipeline; names = nothing, store = default_store_path(), root = nothing,
+    outdated_targets(p::Pipeline; names = nothing, store = default_store_path(), root = nothing,
                  cache = nothing, cache_dir = nothing)
 
 Targets that a build would have to rebuild, with the reason for each, as a vector
@@ -135,22 +179,22 @@ of `(; name, reason)` in build order. Conservative: without building, it cannot
 know whether a rebuilt upstream will produce the same value, so every descendant
 of an outdated target is reported as `:upstream_outdated` (a real build may still
 skip some of them through early cutoff). With the historical cache on (`cache`,
-as in [`tar_make`](@ref)), a target a build would restore from it is `:cached`.
-`tar_outdated()` with no argument loads the current pipeline's script.
+as in [`make_targets`](@ref)), a target a build would restore from it is `:cached`.
+`outdated_targets()` with no argument loads the current pipeline's script.
 """
-function tar_outdated(
+function outdated_targets(
     p::Pipeline;
     names = nothing,
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
-    cache::Union{Nothing, Bool, Cache} = nothing,
+    cache::Union{Nothing, Bool, TargetCache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
 )
     s = as_store(store)
     c = open_cache(s; cache, cache_dir)
     invalidated = invalidated_targets(s)
     rootdir = something(root, project_root())
-    discovery = Discovery(user_roots(rootdir, p.track))
+    discovery = pipeline_discovery(p, rootdir)
     outdated = Dict{Symbol, Symbol}()
     known_hashes = Dict{Symbol, String}()
     result = NamedTuple{(:name, :reason), Tuple{Symbol, Symbol}}[]
@@ -159,28 +203,25 @@ function tar_outdated(
         reason = if any(d -> haskey(outdated, d) && !haskey(known_hashes, d), t.deps)
             :upstream_outdated
         else
-            dep_hashes = Dict{Symbol, String}(
-                d => get(known_hashes, d, stored_value_hash(s, d))
-                for d in t.deps
+            status = evaluate_target_status(
+                p,
+                s,
+                c,
+                discovery,
+                invalidated,
+                rootdir,
+                t,
+                known_hashes,
             )
-            cmd = command_hash(t)
-            code = code_hash(discovery, t)
-            seed = seed_string(resolve_seed(p, t))
-            r = outdated_reason(s, t, cmd, code, dep_hashes; seed, root = rootdir)
-            if r === nothing
-                known_hashes[name] = stored_value_hash(s, name)
+            cached = status.cached
+            if status.reason === nothing
+                known_hashes[name] = status.value_hash
                 nothing
-            elseif c !== nothing && !(name in invalidated) && can_read_cache(t, cmd, r)
-                ah = action_hash(t, cmd, code, dep_hashes; seed)
-                cached = lookup_cached(c, t, ah)
-                if cached !== nothing
-                    known_hashes[name] = cached.value_hash
-                    :cached
-                else
-                    r
-                end
+            elseif cached !== nothing
+                known_hashes[name] = cached[2].value_hash
+                :cached
             else
-                r
+                status.reason
             end
         end
         reason === nothing && continue
@@ -191,22 +232,13 @@ function tar_outdated(
 end
 
 """
-    tar_outdated(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
+    outdated_targets(; pipeline = nothing, script = nothing, store = nothing, kwargs...)
 
-`tar_outdated` of a pipeline: `pipeline` names it, `script` gives its script,
-and without either it is the current pipeline (see [`tar_make`](@ref)); its
+`outdated_targets` of a pipeline: `pipeline` names it, `script` gives its script,
+and without either it is the current pipeline (see [`make_targets`](@ref)); its
 store is the pipeline's unless `store` is given.
 """
-function tar_outdated(;
-    pipeline::Union{Nothing, Symbol} = nothing,
-    script::Union{Nothing, AbstractString} = nothing,
-    store::Union{Nothing, Store, AbstractString} = nothing,
-    root::Union{Nothing, AbstractString} = nothing,
-    kwargs...,
-)
-    chosen = load_chosen(; pipeline, script, store, root)
-    return tar_outdated(chosen.pipeline; store = chosen.store, root, kwargs...)
-end
+outdated_targets(; kwargs...) = on_chosen(outdated_targets; kwargs...)
 
 @testitem "a record that no longer describes its object is :object_changed" begin
     using Archer:
@@ -259,14 +291,14 @@ end
 
 @testitem "a copied store is up to date and keeps its new object signatures" begin
     using Archer: open_store, read_meta, find_object, object_signature, meta_keys
-    p = tar_pipeline(
+    p = assemble_pipeline(
         target(:a, () -> 1),
         target(:grid, () -> [1, 2]),
         target(:each, grid -> grid * 10; pattern = :grid),
         target(:total, (a, each) -> a + sum(each)),
     )
     mktempdir() do dir
-        build(store) = tar_make(p; store, root = dir, io = devnull)
+        build(store) = make_targets(p; store, root = dir, io = devnull)
         original = joinpath(dir, "_targets")
         build(original)
         copied = joinpath(dir, "copied")
@@ -391,7 +423,7 @@ end
             target(:each, grid -> grid + noisy(); pattern = :grid, fmt...),
             target(:total, each -> sum(each); fmt...),
         )
-        return tar_pipeline(plain..., (branching ? branches : ())...)
+        return assemble_pipeline(plain..., (branching ? branches : ())...)
     end
 
     """
@@ -407,10 +439,10 @@ end
             (r === nothing || path === nothing) && continue
             r.value_hash == hash_file(path) || return false
         end
-        objects = joinpath(store, "objects")
+        blobs = joinpath(store, "blobs")
         return !any(
             contains(".tmp-"),
-            (f for (_, _, files) in walkdir(objects) for f in files)
+            (f for (_, _, files) in walkdir(blobs) for f in files)
         )
     end
 
@@ -435,7 +467,7 @@ end
         end
     end
 
-    points = [:object_written, :before_record, :formats_pending, :before_parent_record]
+    points = [:object_written, :before_record, :before_parent_record]
     fired = Dict(p => 0 for p in points)
 
     report = @check config = check_config(;
@@ -453,7 +485,7 @@ end
         dir = mktempdir()
         store = joinpath(dir, "_targets")
         scripted() = ScriptedExecutor(chooser(choices); per_worker = jobs)
-        build(p, e; kwargs...) = tar_make(
+        build(p, e; kwargs...) = make_targets(
             p;
             store,
             root = dir,
@@ -483,7 +515,7 @@ end
         reads_back(store) || return false
         build(later, scripted())
         store_consistent(store) || return false
-        value(n) = tar_read(n; store, on_outdated = :ignore)
+        value(n) = read_target(n; store, on_outdated = :ignore)
         branching && value(:total) != sum(value(:each)) && return false
         return all(eachindex(spec)) do i
             s = spec[i]

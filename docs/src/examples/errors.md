@@ -28,8 +28,8 @@ Main.example_source("src/errors.jl")
 ## Build it
 
 ```julia
-tar_use_globally!(:errors_macros)
-tar_make()
+use_pipeline_globally!(:errors_macros)
+make_targets()
 ```
 
 ```
@@ -46,26 +46,26 @@ that succeeded.
 
 | Call | Gives |
 | --- | --- |
-| `tar_read(:roots)` | `[2.0, 3.0]`: `:trim` left out the branch for `-1.0` |
-| `tar_read(:value_text)` | `"no value"` |
-| `tar_read(:connection)` | `"connected"`, on the second attempt |
-| `tar_errored()` | the failures, with their errors: `roots` and its failed branch, `value` and `strict` |
-| `tar_traceback(:strict)` | the failure's stack frames, from `checked_sqrt` inward |
-| `tar_workspace("roots/9ce1146a")` | the arguments of a failed branch: `(inputs = -1.0,)`; take the branch's name from `tar_errored()` |
-| `tar_rerun(:strict)` | runs `strict` again in your session, with the same arguments and seed, so you can debug it, e.g. with Debugger.jl or Infiltrator.jl |
+| `read_target(:roots)` | `[2.0, 3.0]`: `:trim` left out the branch for `-1.0` |
+| `read_target(:value_text)` | `"no value"` |
+| `read_target(:connection)` | `"connected"`, on the second attempt |
+| `errored_targets()` | the failures, with their errors: `roots` and its failed branch, `value` and `strict` |
+| `target_traceback(:strict)` | the failure's stack frames, from `checked_sqrt` inward |
+| `target_workspace("roots/9ce1146a")` | the arguments of a failed branch: `(inputs = -1.0,)`; take the branch's name from `errored_targets()` |
+| `rerun_target(:strict)` | runs `strict` again in your session, with the same arguments and seed, so you can debug it, e.g. with Debugger.jl or Infiltrator.jl |
 
 ## Fix it
 
-The next `tar_make()` tries every failed target again, whatever its mode:
+The next `make_targets()` tries every failed target again, whatever its mode:
 
 - Change `-1.0` to `1.0` in `inputs`: one new branch of `roots`, which then has three
   values.
 - Change `"c"` to `"a"`: `value` and `value_text` rebuild, and `value_text` is `"value 1"`.
 - Remove `error = :continue` from `strict`: the default, `:stop`, stops the build at its
-  failure, and `tar_make` throws the error. With `tar_make(keep_going = true)`, the rest of
+  failure, and `make_targets` throws the error. With `make_targets(keep_going = true)`, the rest of
   the build still finishes.
 - `connection` succeeded, so it is not rebuilt. Rebuilt in a new Julia session
-  (`tar_make(force = true)`), it fails once more and is retried.
+  (`make_targets(force = true)`), it fails once more and is retried.
 
 See [Errors and retries](../guide/builds.md#Errors-and-retries) for the modes and the tools
 for investigating a failure.

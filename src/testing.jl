@@ -14,7 +14,7 @@
         return m, path
     end
 
-    "Load `code` (which must define `p`) from `dir` and run `tar_make` on it with the store in `dir`."
+    "Load `code` (which must define `p`) from `dir` and run `make_targets` on it with the store in `dir`."
     function build_source(code::AbstractString, dir::AbstractString; kwargs...)
         m, _ = load_source(code; dir)
         p = Base.invokelatest(
@@ -22,7 +22,7 @@
             m,
             :p,
         ) # `m.p` was defined after this method was compiled
-        return tar_make(
+        return make_targets(
             p;
             store = joinpath(dir, "_targets"),
             root = dir,
@@ -31,15 +31,15 @@
         )
     end
 
-    "Like `build_source`, but report what `tar_outdated` says about the store in `dir`."
+    "Like `build_source`, but report what `outdated_targets` says about the store in `dir`."
     function outdated_source(code::AbstractString, dir::AbstractString; kwargs...)
         m, _ = load_source(code; dir)
         p = Base.invokelatest(getproperty, m, :p)
-        return tar_outdated(p; store = joinpath(dir, "_targets"), root = dir, kwargs...)
+        return outdated_targets(p; store = joinpath(dir, "_targets"), root = dir, kwargs...)
     end
 
     read_values(dir, names...) = map(
-        n -> tar_read(n; store = joinpath(dir, "_targets")),
+        n -> read_target(n; store = joinpath(dir, "_targets")),
         names,
     )
 end
