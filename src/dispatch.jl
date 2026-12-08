@@ -263,8 +263,9 @@ function handle_result!(
 end
 
 function finish_target!(ctx::BuildContext, queue::ReadyQueue, name::Symbol)
-    release!(ctx, get_target(ctx.pipeline, name))
-    target_done!(ctx.display)
+    t = get_target(ctx.pipeline, name)
+    release!(ctx, t)
+    target_done!(ctx.display, t)
     ctx.observe(ctx)
     finish!(queue, name)
     return nothing

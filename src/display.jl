@@ -25,15 +25,26 @@ end
 is_terminal(io::IO) = io isa Base.TTY && get(ENV, "TERM", "") != "dumb"
 
 """
-    open_display(progress, io, total) -> BuildDisplay
+    open_display(progress, io, targets) -> BuildDisplay
 
-The display for a build of `total` targets: live with `progress = :live`, or
-with `:auto` when `io` is a terminal; plain lines otherwise.
+The display for a build of `targets`: live with `progress = :live`, or with
+`:auto` when `io` is a terminal; plain lines otherwise.
 """
-function open_display(progress::Symbol, io::IO, total::Int)
+function open_display(progress::Symbol, io::IO, targets)
     check_progress(progress)
     live = progress === :live || (progress === :auto && is_terminal(io))
-    return live ? LiveDisplay(io, total) : PlainDisplay(io)
+    return live ?
+        LiveDisplay(io, length(targets); sizes = expansion_sizes(targets)) :
+        PlainDisplay(io)
+end
+
+"How many of `targets` each map expansion has."
+function expansion_sizes(targets)
+    sizes = Dict{Symbol, Int}()
+    for t in targets
+        t.expansion === nothing || (sizes[t.expansion] = get(sizes, t.expansion, 0) + 1)
+    end
+    return sizes
 end
 
 ## Log lines
@@ -73,8 +84,8 @@ started!(d::PlainDisplay, job::Job) = show_line(d, start_line(job))
 "`job` finished running (its outcome is logged when it is committed)."
 finished!(::BuildDisplay, ::Job) = nothing
 
-"A target is done: built, up to date, errored or blocked."
-target_done!(::BuildDisplay) = nothing
+"Target `t` is done: built, up to date, errored or blocked."
+target_done!(::BuildDisplay, ::Target) = nothing
 
 "Run `f` while `d` is showing the build."
 showing(f, ::PlainDisplay) = f()
@@ -101,14 +112,20 @@ mutable struct LiveDisplay <: BuildDisplay
     const statuses::Dict{String, AbstractString} # text on a running job's line
     const reporters::Dict{String, Vector{Any}} # what a running job reports (tar_reporter)
     const expansions::Dict{String, Symbol} # the map expansion of a running job, if any
-    const expansion_done::Dict{Symbol, Int} # jobs of an expansion finished so far
+    const expansion_sizes::Dict{Symbol, Int} # the targets of an expansion in this build
+    const expansion_done::Dict{Symbol, Int} # its targets done: built, up to date or failed
     const expansion_started::Dict{Symbol, Float64} # when its first job started
     queued::Int
     done::Int
     drawn::Int # footer lines on screen
     closed::Bool
 end
-LiveDisplay(io::IO, total::Int; now::Float64 = time()) = LiveDisplay(
+LiveDisplay(
+    io::IO,
+    total::Int;
+    now::Float64 = time(),
+    sizes::Dict{Symbol, Int} = Dict{Symbol, Int}(),
+) = LiveDisplay(
     io,
     total,
     now,
@@ -118,6 +135,7 @@ LiveDisplay(io::IO, total::Int; now::Float64 = time()) = LiveDisplay(
     Dict{String, AbstractString}(),
     Dict{String, Vector{Any}}(),
     Dict{String, Symbol}(),
+    sizes,
     Dict{Symbol, Int}(),
     Dict{Symbol, Float64}(),
     0,
@@ -148,13 +166,18 @@ finished!(d::LiveDisplay, job::Job) = lock(d.lock) do
     delete!(d.nested, job.key)
     delete!(d.statuses, job.key)
     delete!(d.reporters, job.key)
-    expansion = pop!(d.expansions, job.key, nothing)
-    expansion === nothing ||
-        (d.expansion_done[expansion] = get(d.expansion_done, expansion, 0) + 1)
+    delete!(d.expansions, job.key)
     return nothing
 end
 
-target_done!(d::LiveDisplay) = lock(() -> (d.done += 1; nothing), d.lock)
+function target_done!(d::LiveDisplay, t::Target)
+    lock(d.lock) do
+        d.done += 1
+        e = t.expansion
+        e === nothing || (d.expansion_done[e] = get(d.expansion_done, e, 0) + 1)
+    end
+    return nothing
+end
 
 function showing(f, d::LiveDisplay)
     print(d.io, "\e[?25l") # hide the cursor while the footer is drawn
@@ -324,28 +347,28 @@ end
     footer_blocks(d, spinner, now) -> Vector{@NamedTuple{lines, jobs}}
 
 The footer's blocks, in the order their first job started, with the number of
-jobs each shows: a job's block, or for a map expansion with two or more running
-jobs, a heading with their count, then each job's block under it.
+jobs each shows: a job's block, or for a map expansion with two or more targets
+in the build (or two or more running jobs), a heading ([`map_heading`](@ref))
+then each of its running jobs' blocks under it.
 """
 function footer_blocks(d::LiveDisplay, spinner::Char, now::Float64)
     elapsed(j) = format_seconds(now - j.started)
     expansion(j) = get(d.expansions, j.key, nothing)
     blocks = @NamedTuple{lines::Vector{AbstractString}, jobs::Int}[]
     headed = Set{Symbol}()
+    alone(j) = (
+        lines = job_block(d, j, "$spinner $(j.key) ($(j.reason)) $(elapsed(j))"),
+        jobs = 1,
+    )
     for j in d.running
         e = expansion(j)
-        members = e === nothing ? [j] : filter(m -> expansion(m) === e, d.running)
-        if length(members) == 1
-            line = "$spinner $(j.key) ($(j.reason)) $(elapsed(j))"
-            push!(blocks, (lines = job_block(d, j, line), jobs = 1))
+        e === nothing && (push!(blocks, alone(j)); continue)
+        members = filter(m -> expansion(m) === e, d.running)
+        if length(members) < 2 && get(d.expansion_sizes, e, 0) < 2
+            push!(blocks, alone(j))
         elseif !(e in headed)
             push!(headed, e)
-            done = get(d.expansion_done, e, 0)
-            # since the expansion's first job started in this build
-            started = get(d.expansion_started, e, minimum(m.started for m in members))
-            head = "$spinner $e · $(length(members)) running" *
-                (done > 0 ? " · $done done" : "") *
-                " · $(format_seconds(now - started))"
+            head = map_heading(d, e, members, spinner, now)
             under = [l for m in members for l in job_block(d, m, "$(m.key) $(elapsed(m))")]
             push!(
                 blocks,
@@ -360,7 +383,42 @@ function footer_blocks(d::LiveDisplay, spinner::Char, now::Float64)
 end
 
 """
-Running job `j`'s `line`, then its nested lines. What the job reports (its
+    map_heading(d, e, members, spinner, now)
+
+The heading of map expansion `e`, whose running jobs are `members`: how many
+run; when the build knows how many targets the map has, a bar of how much of it
+is done (each target done counts whole, each running one by how far its
+reporters say it has got), its targets done out of all of them, and, once all
+the rest are running, the time left of the slowest; then the time since its
+first target started in this build.
+"""
+function map_heading(d::LiveDisplay, e::Symbol, members, spinner::Char, now::Float64)
+    started = get(d.expansion_started, e, minimum(m.started for m in members))
+    head = "$spinner $e · $(length(members)) running"
+    elapsed = format_seconds(now - started)
+    size = get(d.expansion_sizes, e, 0)
+    size == 0 && return head * " · $elapsed"
+    done = get(d.expansion_done, e, 0)
+    progress = [report_progress(get(d.reporters, m.key, ()), time_ns()) for m in members]
+    running = sum(p -> p === nothing ? 0.0 : p.fraction, progress; init = 0.0)
+    fraction = min((done + running) / size, 1.0)
+    count = lpad("$done/$size", 2 * ndigits(size) + 1)
+    percent = lpad("$(round(Int, 100 * fraction))%", 4)
+    # nothing can be said of targets not started yet
+    lefts = [p === nothing ? nothing : p.left for p in progress]
+    left = done + length(members) == size && !any(isnothing, lefts) ?
+        "  ~$(format_seconds(maximum(lefts))) left" :
+        ""
+    return head *
+        "  " *
+        progress_bar(fraction) *
+        "  $count done  $percent" *
+        left *
+        "  $elapsed"
+end
+
+"""
+Running job `j`'s `line`, then its nested lines." What the job reports (its
 status and reporters) goes on its line when it is one run, else on nested lines
 before the others.
 """
@@ -538,8 +596,9 @@ end
 
 @testitem "the running jobs of a map expansion are grouped under a heading" begin
     using Archer: LiveDisplay, footer_lines, set_nested!
-    function display(rows)
-        d = LiveDisplay(IOContext(IOBuffer(), :displaysize => (rows, 80)), 6; now = 0.0)
+    function display(rows; sizes = Dict(:chain_a => 4))
+        io = IOContext(IOBuffer(), :displaysize => (rows, 100))
+        d = LiveDisplay(io, 6; now = 0.0, sizes)
         for (k, e) in (
                 ("chain_1_a", :chain_a),
                 ("tuning_b", :tuning),
@@ -554,15 +613,63 @@ end
         return d
     end
     lines = footer_lines(display(20), 2.0)
-    @test endswith(lines[1], " chain_a · 2 running · 1 done · 12.0s") # the map's time
+    # 1 of 4 done, and the 2 running report nothing: a quarter. No time left, as
+    # one target has not started. Then the time since the map's first target started.
+    @test endswith(
+        lines[1],
+        " chain_a · 2 running  " * "━"^5 * "─"^15 * "  1/4 done   25%  12.0s",
+    )
     @test lines[2:4] == ["    chain_1_a 2.0s", "    chain_2_a 2.0s", "        model A"]
     @test endswith(lines[5], " tuning_b (missing) 2.0s") # alone in its expansion
     @test startswith(lines[6], "0/6 targets done · 3 running")
     # without room for everything, a heading stands for its jobs
     lines = footer_lines(display(4), 2.0)
     @test length(lines) == 3
-    @test endswith(lines[1], " chain_a · 2 running · 1 done · 12.0s")
+    @test endswith(lines[1], "  1/4 done   25%  12.0s")
     @test endswith(lines[2], " tuning_b (missing) 2.0s")
+    # without the map's size, a plain heading
+    lines = footer_lines(display(20; sizes = Dict{Symbol, Int}()), 2.0)
+    @test endswith(lines[1], " chain_a · 2 running · 12.0s")
+end
+
+@testitem "a map's heading shows its progress, and the time left of its slowest target" begin
+    using Archer: LiveDisplay, footer_lines, LIVE_DISPLAY, CURRENT_JOB
+    function display(size)
+        io = IOContext(IOBuffer(), :displaysize => (20, 120))
+        d = LiveDisplay(io, 4; now = 0.0, sizes = Dict(:chain => size))
+        for k in ("chain_1", "chain_2")
+            push!(d.running, (key = k, reason = :missing, started = 0.0))
+            d.expansions[k] = :chain
+        end
+        d.expansion_done[:chain] = 1
+        reporter(k) = Archer.with(
+            () -> tar_reporter(100),
+            LIVE_DISPLAY => d,
+            CURRENT_JOB => k,
+        )
+        fast, slow = reporter("chain_1"), reporter("chain_2")
+        fast(1)
+        slow(1)
+        sleep(0.3) # a rate for each
+        fast(50)
+        slow(25)
+        return d
+    end
+    heading(d) = String(first(footer_lines(d, 1.0)))
+    # 1 done, then halfway and a quarter: (1 + 0.5 + 0.25) / 3 is 58%; all the
+    # rest is running, so the time left is the slowest's: 3 times its time so far
+    d = display(3)
+    m = match(r"  1/3 done   58%  ~([0-9.]+)s left  [0-9.]+s$", heading(d))
+    @test m !== nothing && 0.6 <= parse(Float64, only(m.captures)) < 5
+    # a target not started yet: no time left
+    @test endswith(heading(display(4)), "  1/4 done   44%  1.0s")
+    # the last running target stays under its map's heading
+    filter!(j -> j.key == "chain_2", d.running)
+    d.expansion_done[:chain] = 2
+    lines = String.(footer_lines(d, 1.0))
+    @test occursin(" chain · 1 running  ", lines[1]) &&
+        occursin("  2/3 done   75%  ~", lines[1])
+    @test startswith(lines[2], "    chain_2 ")
 end
 
 @testitem "tar_make groups the running targets of a map" setup = [SourceFixtures] begin
@@ -578,7 +685,7 @@ end
         build_source(code, dir; io, progress = :live, jobs = 2)
         out = String(take!(io))
         @test occursin(
-            r" chain · 2 running · [0-9.]+s\n\e\[2K    chain_1 [0-9.]+s\n\e\[2K    chain_2 ",
+            r" chain · 2 running  [━─]{20}  0/2 done +\d+%  [0-9.]+s\n\e\[2K    chain_1 [0-9.]+s\n\e\[2K    chain_2 ",
             out,
         )
     end

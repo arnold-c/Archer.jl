@@ -23,9 +23,20 @@ historical cache (see [Restoring earlier results](cache.md)), skipped, errored o
 `_targets/default/log/progress.log`: `✔ target 1.2s (reason)` in green, `✖ target: error` in red.
 In a terminal, the targets still running stay pinned below the log with a spinner;
 `progress = :lines` prints a `▶ target (reason)` line at each start instead. Running
-targets made by one `@map` (or [`tar_map`](@ref)) are grouped under a heading such as
-`chain · 3 running · 1 done · 1m 12s`, the time since the map's first target started in
-this build; with nested maps, per branch of the outer map (`chain_bundle_a`).
+targets made by one `@map` (or [`tar_map`](@ref)) are grouped under a heading, with nested
+maps per branch of the outer map (`chain_bundle_a`):
+
+```
+⠧ chain_a · 3 running  ━━━━━━━━━━━━────────  1/4 done   58%  ~4.9s left  12.3s
+    chain_2_a 5.5s  ━━━━━━━━━━──────────  1560/3000   52%  ~4.9s left  acceptance=0.202
+    …
+```
+
+The bar counts each of the map's targets that is done (built, up to date or failed) as
+whole, and each running one by how far it has got, if it reports that with
+[`tar_reporter`](@ref). Once all of the map's remaining targets are running, the time left
+is that of the slowest; until then nothing can be said of those not started. The last
+time is since the map's first target started in this build.
 
 !!! warning "Targets made in a loop or comprehension are not grouped"
     Only targets made by `@map` or [`tar_map`](@ref) record which expansion they belong to.

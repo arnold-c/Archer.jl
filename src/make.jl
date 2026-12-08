@@ -415,7 +415,7 @@ function build_pipeline(p::Pipeline;
             rootdir,
             Symbol[],
             invalidated_targets(s),
-            open_display(progress, io, length(selected)),
+            open_display(progress, io, [get_target(p, n) for n in selected]),
             Discovery(user_roots(rootdir, p.track)),
             selected,
             observe,

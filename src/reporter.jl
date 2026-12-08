@@ -232,6 +232,29 @@ report_lines(reporters, now::UInt64) = [
     for slot in @atomic(:acquire, r.slots)
 ]
 
+"""
+    report_progress(reporters, now) -> Union{Nothing, @NamedTuple{fraction, left}}
+
+How far a job has got, from its `reporters`: the mean fraction done of the runs
+or chains that report a `total`, and the seconds left of the slowest (`nothing`
+while one has not reported a step), or `nothing` if none reports a `total`.
+`now` is a `time_ns()` reading.
+"""
+function report_progress(reporters, now::UInt64)
+    fractions, lefts = Float64[], Union{Nothing, Float64}[]
+    for r in reporters, slot in @atomic(:acquire, r.slots)
+        r.total === nothing && continue
+        position = @atomic :monotonic slot.position
+        fraction = r.total == 0 ? 1.0 : clamp(position / r.total, 0.0, 1.0)
+        seconds = (max(now, slot.started) - slot.started) / 1.0e9
+        push!(fractions, fraction)
+        push!(lefts, fraction <= 0 ? nothing : seconds * (1 - fraction) / fraction)
+    end
+    isempty(fractions) && return nothing
+    left = any(isnothing, lefts) ? nothing : maximum(lefts)
+    return (; fraction = sum(fractions) / length(fractions), left)
+end
+
 "The progress of `slot`: a bar, or the position and time so far, then its diagnostics."
 function slot_text(r::TargetReporter, slot::ReportSlot, now::UInt64)
     position = @atomic :monotonic slot.position
