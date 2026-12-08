@@ -112,7 +112,7 @@ function pattern_elements(
             )
             return nothing
         end
-        file_element_hashes(record)
+        external_element_hashes(resolve_external(up.format), record)
     elseif record.elements_recorded
         record.element_hashes
     else

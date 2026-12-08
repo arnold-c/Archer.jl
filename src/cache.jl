@@ -72,7 +72,7 @@ function cacheable(t::Target, cmd::CommandHash)
     is_external(t) && return false
     cmd.hash === nothing && return false
     t.cue === :always && return false
-    (t.cue isa ForceCue && t.cue.condition) && return false
+    is_forced(t.cue) && return false
     return true
 end
 

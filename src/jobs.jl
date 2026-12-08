@@ -217,31 +217,8 @@ function persist_value(job::Job, value)
             object_hash(value, path),
             (; object_signature = object_signature(path))
     end
-    if t.format == :url
-        urls, scalar = normalize_url_value(t, value)
-        state = url_state(urls)
-        (job.pattern_use === nothing || !scalar) ||
-            error(
-                "target `$(t.name)` is the pattern of `$(job.pattern_use)`, so it must return a vector of URLs",
-            )
-        stored = (; files = urls, file_scalar = scalar, file_hashes = state.hashes)
-        return (scalar ? first(urls) : urls), state.value_hash, stored
-    end
-    if t.format == :file
-        paths, scalar = normalize_file_value(t, value, job.root)
-        state = file_state(job.root, paths)
-        stored = (;
-            files = paths,
-            file_scalar = scalar,
-            file_signatures = state.signatures,
-            file_hashes = state.hashes,
-            import_fields(t.f, job.root)...,
-        )
-        (job.pattern_use === nothing || !scalar) ||
-            error(
-                "target `$(t.name)` is the pattern of `$(job.pattern_use)`, so it must return a vector of paths",
-            )
-        return (scalar ? first(paths) : paths), state.value_hash, stored
+    if is_external(t)
+        return external_persist(resolve_external(t.format), job, value)
     end
     path = write_job_object(job, value)
     stored = (; object_signature = object_signature(path))

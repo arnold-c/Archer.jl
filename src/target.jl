@@ -16,7 +16,7 @@ struct Target
     name::Symbol
     f::Any
     deps::Vector{Symbol}
-    format::Union{Symbol, StorageFormat}
+    format::Union{Symbol, StorageFormat, ExternalFormat}
     pattern::Union{Nothing, Symbol, Pattern}
     cue::Union{Symbol, CueRule}
     source::Union{Nothing, Expr}
@@ -81,7 +81,7 @@ function target(
     # on uncalled functions to apply, hence the explicit `@nospecialize`.
     @nospecialize(f);
     deps::Union{Nothing, AbstractVector{Symbol}} = nothing,
-    format::Union{Symbol, StorageFormat} = :jld2,
+    format::Union{Symbol, StorageFormat, ExternalFormat} = :jld2,
     pattern::Union{Nothing, Symbol, Pattern} = nothing,
     cue::Union{Symbol, CueRule} = :thorough,
     source::Union{Nothing, Expr} = nothing,
@@ -93,7 +93,7 @@ function target(
     retry_delay::Real = 0,
 )
     validate_name(name)
-    format in (:file, :url) || resolve_format(format)
+    is_external_format(format) || resolve_format(format)
     (cue isa CueRule || cue in CUES) ||
         throw(ArgumentError(
             "target `$name`: cue must be one of $CUES or a cue value (cue_age, cue_force, Cue), got `$cue`",

@@ -156,7 +156,8 @@ function stored_kind(s::Store, name::Symbol)
     record = read_meta(s, name)
     record === nothing && return :object
     record.format == "import" && return :import      # from the store it was imported from
-    record.format in ("file", "url") && return :file # paths or URLs, from the record
+    (has_external_format(Symbol(record.format)) || (!isempty(record.files) && !has_object(s, name))) &&
+        return :file # external resource, from the record
     has_object(s, name) && return :object
     # A non-branching target that failed on its first build has a failure record
     # and no object; treat it as :object so `read_object` raises an error rather

@@ -7,8 +7,7 @@
 ## reached, the recorded hash is kept with a warning, so working offline does not
 ## fail or rebuild anything.
 
-"Whether `t` stores references to external data (files or URLs) instead of an object."
-is_external(t) = t.format === :file || t.format === :url
+## URL targets (see ExternalFormat in formats.jl)
 
 """
     normalize_url_value(t, value)
@@ -71,6 +70,21 @@ function url_state(urls::Vector{String}, previous = nothing)
     return FileState(String[], hashes, files_value_hash(urls, hashes))
 end
 url_state(record::Record) = url_state(record.files, record)
+
+external_exists(::URLFormat, root, record::Record) = true
+external_changed(::URLFormat, root, record::Record) =
+    url_state(record).value_hash != record.value_hash
+function external_persist(::URLFormat, job, value)
+    t = job.target
+    urls, scalar = normalize_url_value(t, value)
+    state = url_state(urls)
+    (job.pattern_use === nothing || !scalar) ||
+        error(
+            "target `$(t.name)` is the pattern of `$(job.pattern_use)`, so it must return a vector of URLs",
+        )
+    stored = (; files = urls, file_scalar = scalar, file_hashes = state.hashes)
+    return (scalar ? first(urls) : urls), state.value_hash, stored
+end
 
 @testmodule UrlFixtures begin
     using HTTP, Sockets

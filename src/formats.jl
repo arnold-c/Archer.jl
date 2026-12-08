@@ -25,6 +25,71 @@ format with options that reading needs also defines
 abstract type StorageFormat end
 
 """
+    ExternalFormat
+
+Supertype of external resource formats (targets that track external data rather
+than storing an object in the store, such as [`FileFormat`](@ref) and
+[`URLFormat`](@ref)). A custom format `E <: ExternalFormat` implements:
+
+- `Archer.format_name(::E)::Symbol`
+- `Archer.external_persist(::E, job, value)` -> `(consumer_value, value_hash, stored_namedtuple)`
+- `Archer.external_exists(::E, root, record)::Bool`
+- `Archer.external_changed(::E, root, record)::Bool`
+- `Archer.external_reason(::E)::Symbol` (default `:external_changed`)
+- `Archer.external_value(::E, record)` (default `file_value(record)`)
+- `Archer.external_element_hashes(::E, record)` (default `file_element_hashes(record)`)
+
+and optionally `Archer.external_format(::Val{name}) = E()` so it can be selected
+by symbol (`format = :name`).
+"""
+abstract type ExternalFormat end
+
+"External format for local files and directories (`format = :file`)."
+struct FileFormat <: ExternalFormat end
+format_name(::FileFormat) = :file
+
+"External format for HTTP(S) URLs checked via `HEAD` (`format = :url`)."
+struct URLFormat <: ExternalFormat end
+format_name(::URLFormat) = :url
+
+"The external format named `name`, e.g. `external_format(Val(:file))`."
+function external_format end
+external_format(::Val{:file}) = FileFormat()
+external_format(::Val{:url}) = URLFormat()
+
+has_external_format(name::Symbol) = hasmethod(external_format, Tuple{Val{name}})
+is_external_format(::ExternalFormat) = true
+is_external_format(name::Symbol) = has_external_format(name)
+is_external_format(_) = false
+
+resolve_external(f::ExternalFormat) = f
+resolve_external(name::Symbol) = external_format(Val(name))
+
+"Whether `t` tracks external data (such as `:file`, `:url`, or a custom `ExternalFormat`) instead of storing an object."
+is_external(t) = is_external_format(t.format)
+
+external_reason(::ExternalFormat) = :external_changed
+external_reason(::FileFormat) = :file_changed
+external_reason(::URLFormat) = :url_changed
+external_value(::ExternalFormat, record) = file_value(record)
+external_element_hashes(::ExternalFormat, record) = file_element_hashes(record)
+format_options(::ExternalFormat) = Dict{String, Any}()
+with_options(f::ExternalFormat, options) = f
+
+function available_external_formats()
+    names = Symbol[]
+    for m in methods(external_format)
+        sig = Base.unwrap_unionall(m.sig)
+        sig isa DataType && length(sig.parameters) >= 2 || continue
+        arg = Base.unwrap_unionall(sig.parameters[2])
+        if arg isa DataType && arg <: Val && !isempty(arg.parameters) && arg.parameters[1] isa Symbol
+            push!(names, arg.parameters[1])
+        end
+    end
+    return sort!(unique!(names))
+end
+
+"""
     format_options(format)::Dict{String, Any}
 
 The options of `format` that differ from those of the format its name gives,
@@ -174,16 +239,20 @@ function resolve_format(format::StorageFormat)
 end
 function resolve_format(name::Symbol)
     has_storage_format(name) && return storage_format(Val(name))
-    hint = haskey(FORMAT_PACKAGES, name) ?
-        "`format = :$name` needs `using $(FORMAT_PACKAGES[name])`" :
-        "available formats: :file, :url, " * join((":$f" for f in available_formats()), ", ")
+    hint = if haskey(FORMAT_PACKAGES, name)
+        "`format = :$name` needs `using $(FORMAT_PACKAGES[name])`"
+    else
+        all_fmts = vcat(available_external_formats(), available_formats())
+        "available formats: " * join((":$f" for f in all_fmts), ", ")
+    end
     throw(ArgumentError("unknown storage format `:$name`; $hint"))
 end
 
 "How target `t`'s format is recorded in its metadata."
-record_format(t) = is_external(t) ?
-    string(t.format) :
-    string(format_name(resolve_format(t.format)))
+function record_format(t)
+    is_external(t) && return string(format_name(resolve_external(t.format)))
+    return string(format_name(resolve_format(t.format)))
+end
 
 "Record fields describing format `f`: its name, a hash of it, and its options."
 format_fields(f::StorageFormat) = (
@@ -191,9 +260,14 @@ format_fields(f::StorageFormat) = (
     format_hash = canonical_hash(f),
     format_options = format_options(f),
 )
+format_fields(f::ExternalFormat) = (
+    format = string(format_name(f)),
+    format_hash = f isa Union{FileFormat, URLFormat} ? "" : canonical_hash(f),
+    format_options = format_options(f),
+)
 "Record fields describing target `t`'s format."
 format_fields(t) = is_external(t) ?
-    (format = string(t.format), format_hash = "", format_options = Dict{String, Any}()) :
+    format_fields(resolve_external(t.format)) :
     format_fields(resolve_format(t.format))
 
 """
@@ -457,5 +531,44 @@ end
         @test build(Tagged(1)).built == []
         @test build(Tagged(2)).built == [:y] # options count
         @test tar_read(:y; store) == 3
+    end
+end
+
+
+@testitem "custom ExternalFormat integrates into tar_make, tar_outdated, and tar_read" begin
+    struct MockResourceFormat <: ExternalFormat
+        versions::Dict{String, String}
+    end
+    Archer.format_name(::MockResourceFormat) = :mock_res
+    Archer.canonical_key(::MockResourceFormat) = ()
+    Archer.external_reason(::MockResourceFormat) = :mock_changed
+    Archer.external_exists(f::MockResourceFormat, root, rec) = all(k -> haskey(f.versions, k), rec.files)
+    Archer.external_changed(f::MockResourceFormat, root, rec) =
+        Archer.files_value_hash(rec.files, [f.versions[k] for k in rec.files]) != rec.value_hash
+    function Archer.external_persist(f::MockResourceFormat, job, value)
+        k = String(value)
+        h = f.versions[k]
+        vh = Archer.files_value_hash([k], [h])
+        return k, vh, (; files = [k], file_scalar = true, file_hashes = [h])
+    end
+
+    versions = Dict("table_a" => "v1")
+    fmt = MockResourceFormat(versions)
+    p = tar_pipeline(
+        target(:src, () -> "table_a"; format = fmt),
+        target(:downstream, src -> src * ":" * versions[src]),
+    )
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        @test tar_make(p; store, root = dir, io = devnull).built == [:src, :downstream]
+        @test tar_read(:src; store) == "table_a"
+        @test tar_read(:downstream; store) == "table_a:v1"
+        @test isempty(tar_make(p; store, root = dir, io = devnull).built)
+
+        versions["table_a"] = "v2"
+        out = tar_outdated(p; store, root = dir)
+        @test out == [(name = :src, reason = :mock_changed), (name = :downstream, reason = :upstream_outdated)]
+        @test tar_make(p; store, root = dir, io = devnull).built == [:src, :downstream]
+        @test tar_read(:downstream; store) == "table_a:v2"
     end
 end

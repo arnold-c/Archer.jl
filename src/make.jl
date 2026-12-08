@@ -200,7 +200,13 @@ The stored value of a finished target of `kind`: `:file` gives its path(s),
 """
 function stored_value(s::Store, name::Symbol, kind::Symbol)
     kind === :import && return read_import(s, name)
-    kind === :file && return file_value(read_meta(s, name)::Record)
+    if kind === :file
+        rec = read_meta(s, name)::Record
+        fmt_sym = Symbol(rec.format)
+        return has_external_format(fmt_sym) ?
+            external_value(external_format(Val(fmt_sym)), rec) :
+            file_value(rec)
+    end
     kind === :branches && return load_branches(s, name)
     return read_object(s, name)
 end

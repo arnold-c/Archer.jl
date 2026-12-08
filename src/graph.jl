@@ -269,7 +269,7 @@ function network_data_with_layout(
         [node_label(t, counts) for t in targets],
         [layout.positions[n] for n in nodes],
         [statuses === nothing ? "#ffffff" : STATUS_COLORS[statuses[n]] for n in nodes],
-        [t.format == :file for t in targets],
+        [t.format === :file || t.format isa FileFormat for t in targets],
         [
             (index[d], index[n])
             for n in nodes

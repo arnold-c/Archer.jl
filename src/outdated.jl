@@ -44,13 +44,11 @@ function outdated_reason(
     is_import(t) && return import_reason(store, t, something(root, project_root()))
     forced && return :forced
     t.cue == :always && return :always
-    t.cue isa ForceCue && t.cue.condition && return :condition
+    is_forced(t.cue) && return :condition
     cmd.hash === nothing && return :no_source
     record = read_meta(store, key)
-    stored = if t.format == :url
-        record !== nothing
-    elseif t.format == :file
-        record !== nothing && files_exist(file_root(root), record)
+    stored = if is_external(t)
+        record !== nothing && external_exists(resolve_external(t.format), root, record)
     elseif t.pattern !== nothing && key == t.name
         # a branching target, not one branch
         record !== nothing && all(id -> has_object(store, "$(t.name)/$id"), record.branches)
@@ -93,11 +91,9 @@ function outdated_reason(
         ) && return :import_changed
     end
     checks(t.cue, :file) || return nothing
-    if t.format == :url
-        url_state(record).value_hash == record.value_hash || return :url_changed
-    elseif t.format == :file
-        file_state(file_root(root), record).value_hash ==
-            record.value_hash || return :file_changed
+    if is_external(t)
+        ext_fmt = resolve_external(t.format)
+        external_changed(ext_fmt, root, record) && return external_reason(ext_fmt)
     end
     return nothing
 end

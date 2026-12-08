@@ -323,7 +323,7 @@ record, the format its extension names.
 function object_format(s::Store, key, path::AbstractString)
     record = read_meta(s, key)
     ext = last(split(basename(path), '.'))
-    if record !== nothing && !(record.format in ("file", "url", "import"))
+    if record !== nothing && record.format != "import" && !has_external_format(Symbol(record.format))
         recorded = format_extension(record)
         # a format that is not loaded: let recorded_format say what to load
         (recorded === nothing || recorded == ext) && return recorded_format(record)
