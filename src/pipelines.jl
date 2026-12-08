@@ -29,13 +29,6 @@ stores_dir(root::AbstractString = project_root()) = normpath(joinpath(
     dir_preference("stores_dir", "_targets"),
 ))
 
-function dir_preference(name::AbstractString, default::AbstractString)
-    path = Preferences.load_preference(@__MODULE__, name, default)
-    path isa AbstractString ||
-        error("the `$name` preference of Archer must be a path, got `$(repr(path))`")
-    return expanduser(path)
-end
-
 "The store of pipeline `name`."
 pipeline_store(name::Symbol, root::AbstractString = project_root()) = joinpath(
     stores_dir(root),

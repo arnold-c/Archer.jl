@@ -35,6 +35,7 @@ using TOML: TOML
 using TestItems: @testitem, @testmodule
 
 include("testing.jl")
+include("preferences.jl")
 
 include("formats.jl")
 export StorageFormat, ArrowFormat, ParquetFormat, CSVFormat
@@ -150,5 +151,13 @@ export tar_picker
 include("macros.jl")
 export @pipeline, @targets, @target, @quarto, @map, @rep, Fragment
 export tar_read, @tar_load, tar_manifest, tar_invalidate, tar_delete, tar_prune, tar_destroy
+
+function __init__()
+    # (`forget_file_pipeline`: each run of a file starts without its tar_use_locally!)
+    for callback in (record_include, forget_file_pipeline)
+        filter!(!=(callback), Base.include_callbacks)
+        push!(Base.include_callbacks, callback)
+    end
+end
 
 end

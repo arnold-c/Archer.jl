@@ -272,13 +272,18 @@ without_globalrefs(x) = x
 function method_info(d::Discovery, m::Method)
     get!(d.infos, m) do
         exprs = method_source(m)
-        # what only shows progress is not hashed (`without_display`), nor followed
-        exprs === nothing ||
-            return MethodInfo(method_hash(m), source_refs(m.module, without_display(exprs)))
+        if exprs !== nothing
+            # what only shows progress is not hashed (`without_display`), nor followed
+            stripped = without_display(exprs)
+            return MethodInfo(
+                CommandHash(canonical_hash(stripped), :source),
+                source_refs(m.module, stripped),
+            )
+        end
         refs = Tuple{Module, Symbol}[]
         lowered = lowered_source(m)
         lowered === nothing || collect_lowered_refs!(refs, lowered[1])
-        return MethodInfo(method_hash(m), refs)
+        return MethodInfo(method_hash_from_lowered(m, lowered), refs)
     end
 end
 
@@ -535,14 +540,6 @@ function record_include(::Module, path::String)
         e isa InterruptException && rethrow()
     end
     return nothing
-end
-
-function __init__()
-    # (`forget_file_pipeline`: each run of a file starts without its tar_use_locally!)
-    for callback in (record_include, forget_file_pipeline)
-        filter!(!=(callback), Base.include_callbacks)
-        push!(Base.include_callbacks, callback)
-    end
 end
 
 # Lets tests pretend Revise is (not) loaded: JET, used in the same test processes,

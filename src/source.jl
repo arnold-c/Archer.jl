@@ -67,6 +67,13 @@ function lambda_arg(a::Expr)
 end
 lambda_arg(_) = nothing
 
+"Extract positional argument names from an AST argument list, skipping `:parameters`."
+argnames_from_list(args) = Union{Symbol, Nothing}[
+    lambda_arg(a)
+    for a in args
+    if !(a isa Expr && a.head == :parameters)
+]
+
 "Argument names of an anonymous function expression; `nothing` entries are unnamed or destructured."
 function lambda_argnames(lhs)
     lhs isa Symbol && return Union{Symbol, Nothing}[lhs]
@@ -76,11 +83,7 @@ function lambda_argnames(lhs)
         Nothing,
     }[lambda_arg(lhs)]
     (lhs isa Expr && lhs.head == :tuple) || return nothing
-    return Union{Symbol, Nothing}[
-        lambda_arg(a)
-        for a in lhs.args
-        if !(a isa Expr && a.head == :parameters)
-    ]
+    return argnames_from_list(lhs.args)
 end
 
 function names_match(candidate, actual::Vector{Symbol})
@@ -365,11 +368,7 @@ function definition_argnames(e::Expr)
         sig = sig.args[1]
     end
     (sig isa Expr && sig.head == :call) || return nothing
-    return Union{Symbol, Nothing}[
-        lambda_arg(a)
-        for a in sig.args[2:end]
-        if !(a isa Expr && a.head == :parameters)
-    ]
+    return argnames_from_list(sig.args[2:end])
 end
 
 """

@@ -45,6 +45,13 @@ function event!(
         ),
         '\t',
     )
+    if hasproperty(ctx, :events_io) && ctx.events_io !== nothing
+        lock(ctx.log_lock) do
+            println(ctx.events_io, line)
+            flush(ctx.events_io)
+        end
+        return nothing
+    end
     path = events_path(ctx.store)
     mkpath(dirname(path))
     open(io -> println(io, line), path, "a")
@@ -65,6 +72,8 @@ function read_events(s::Store)
         fields = split(line, '\t')
         length(fields) == 6 || continue # a line being written right now
         run_id, time, key, status, seconds, worker = fields
+        secs = tryparse(Float64, seconds)
+        secs === nothing && continue
         push!(
             events,
             ProgressEvent((
@@ -72,7 +81,7 @@ function read_events(s::Store)
                 time,
                 key,
                 Symbol(status),
-                parse(Float64, seconds),
+                secs,
                 worker,
             )),
         )
@@ -88,11 +97,7 @@ recent status of every target and branch it touched, in the order they first
 appeared. Works while a build runs in another session. The store is
 `pipeline`'s, or `store`, or the current pipeline's.
 """
-function tar_progress(;
-    pipeline::Union{Nothing, Symbol} = nothing,
-    store::Union{Store, AbstractString} = store_of(pipeline),
-)
-    events = read_events(as_store(store))
+function latest_run_rows(events::Vector{ProgressEvent})
     isempty(events) && return NamedTuple{
         (:key, :status, :seconds),
         Tuple{String, Symbol, Float64},
@@ -111,11 +116,17 @@ function tar_progress(;
     ]
 end
 
-"Whether the latest run in the store has finished (or there is none)."
-function run_finished(s::Store)
-    events = read_events(s)
-    return isempty(events) || events[end].status === :run_finished
+function tar_progress(;
+    pipeline::Union{Nothing, Symbol} = nothing,
+    store::Union{Store, AbstractString} = store_of(pipeline),
+)
+    return latest_run_rows(read_events(as_store(store)))
 end
+
+"Whether the latest run in `events` has finished (or there is none)."
+run_finished(events::Vector{ProgressEvent}) = isempty(events) ||
+    events[end].status === :run_finished
+run_finished(s::Store) = run_finished(read_events(s))
 
 """
     tar_poll(; interval = 2, pipeline = nothing, store = nothing, io = stdout, timeout = Inf)
@@ -135,15 +146,16 @@ function tar_poll(;
     s = as_store(store)
     started = time()
     while true
-        println(io, progress_line(s))
-        run_finished(s) && return nothing
+        events = read_events(s)
+        println(io, progress_line(s, latest_run_rows(events)))
+        run_finished(events) && return nothing
         time() - started > timeout && return nothing
         sleep(interval)
     end
 end
 
-function progress_line(s::Store)
-    rows = tar_progress(; store = s)
+progress_line(s::Store) = progress_line(s, tar_progress(; store = s))
+function progress_line(s::Store, rows)
     count(status) = Base.count(r -> r.status === status, rows)
     pending = [r.key for r in rows if r.status in (:queued, :started)]
     eta = sum((something(read_meta(s, k), Record()).seconds for k in pending); init = 0.0)
@@ -157,11 +169,12 @@ end
 
 "Targets running in the latest run, if it has not finished."
 function running_targets(s::Store)
-    run_finished(s) && return Set{Symbol}()
+    events = read_events(s)
+    run_finished(events) && return Set{Symbol}()
     return Set(
-        Symbol(r.key)
-        for r in tar_progress(; store = s)
-        if r.status === :started && !occursin('/', r.key)
+        target_of(r.key)
+        for r in latest_run_rows(events)
+        if r.status === :started
     )
 end
 

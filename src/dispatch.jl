@@ -34,23 +34,6 @@ function resolve_jobs(jobs)
     return Int(jobs)
 end
 
-"""
-    jobs_preference()
-
-The `jobs` of a [`tar_make`](@ref) without one: the `jobs` preference of
-Archer (e.g. in `LocalPreferences.toml`), a positive integer or `"auto"`, else
-`1`.
-"""
-function jobs_preference()
-    jobs = Preferences.load_preference(@__MODULE__, "jobs", 1)
-    jobs == "auto" && return :auto
-    (jobs isa Integer && jobs >= 1) && return Int(jobs)
-    throw(ArgumentError(
-        "the `jobs` preference of Archer must be a positive integer or \"auto\", " *
-            "got `$(repr(jobs))`",
-    ))
-end
-
 "`jobs` as given to `tar_make`, or the preference when it is `nothing` (only then is the preference read)."
 chosen_jobs(jobs) = jobs === nothing ? jobs_preference() : jobs
 

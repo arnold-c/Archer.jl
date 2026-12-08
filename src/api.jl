@@ -144,49 +144,11 @@ function stored_kind(s::Store, name::Symbol)
     return :branches
 end
 
-const ON_OUTDATED = (:warn, :error, :ignore)
-const ON_CACHE = (:ask, :restore, :warn, :error)
-
-"""
-    outdated_preference()
-
-The default `on_outdated` of [`tar_read`](@ref) and [`@tar_load`](@ref): the
-`on_outdated` preference of Archer (e.g. in `LocalPreferences.toml`), or `:warn`.
-"""
-outdated_preference() = check_on_outdated(Symbol(Preferences.load_preference(
-    @__MODULE__,
-    "on_outdated",
-    "warn",
-)))
-
 "The `on_outdated` of a read without one: `:ignore` in a notebook `tar_make` is rendering, else the preference."
 default_on_outdated() = rendered_by_make() ? :ignore : outdated_preference()
 
-check_on_outdated(mode::Symbol) = mode in ON_OUTDATED ?
-    mode :
-    throw(ArgumentError("on_outdated must be one of $ON_OUTDATED, got `$mode`"))
-
-"""
-    cache_read_preference()
-
-The default `on_cache` of [`tar_read`](@ref) and [`@tar_load`](@ref): the
-`on_cache` preference of Archer (e.g. in `LocalPreferences.toml`), or `:ask`.
-"""
-function cache_read_preference()
-    val = Preferences.load_preference(@__MODULE__, "on_cache", "ask")
-    val isa AbstractString ||
-        throw(ArgumentError(
-            "the `on_cache` preference of Archer must be one of $ON_CACHE, got `$(repr(val))`",
-        ))
-    return check_on_cache(Symbol(val))
-end
-
 "The `on_cache` of a read without one."
 default_on_cache() = rendered_by_make() ? :warn : cache_read_preference()
-
-check_on_cache(mode::Symbol) = mode in ON_CACHE ?
-    mode :
-    throw(ArgumentError("on_cache must be one of $ON_CACHE, got `$mode`"))
 
 # The pipeline to check reads against, and its project root: `script` (whose
 # directory is the root), else the script of the pipeline that built the store

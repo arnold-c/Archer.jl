@@ -87,8 +87,18 @@ The elements of pattern target `up` that branching target `t` maps over, as
 its value. If `up` is itself branching, its elements are its branches: each
 keeps the upstream branch's id, and its hash is that branch's value hash.
 """
-function pattern_elements(ctx::BuildContext, up::Target, t::Target)
-    record = read_meta(ctx.store, up.name)::Record
+function pattern_elements(
+    store::Store,
+    up::Target,
+    t::Target,
+    load_value;
+    strict::Bool = true,
+)
+    record = read_meta(store, up.name)
+    if record === nothing
+        strict && error("no metadata record for pattern target `$(up.name)`")
+        return nothing
+    end
     if up.pattern !== nothing
         return [
             PatternElement(id, h)
@@ -96,18 +106,22 @@ function pattern_elements(ctx::BuildContext, up::Target, t::Target)
         ]
     end
     hashes = if is_external(up)
-        record.file_scalar &&
-            error(
+        if record.file_scalar
+            strict && error(
                 "target `$(up.name)` is the pattern of `$(t.name)`, so it must return a vector of paths",
             )
+            return nothing
+        end
         file_element_hashes(record)
     elseif record.elements_recorded
         record.element_hashes
     else
         # built before it was a pattern: work the hashes out now, and keep them
-        hs = element_hashes(get_value!(ctx, up.name))::Vector{String}
+        val = load_value(up.name)
+        val === nothing && !strict && return nothing
+        hs = element_hashes(val)::Vector{String}
         write_meta(
-            ctx.store,
+            store,
             up.name,
             update(record; element_hashes = hs, elements_recorded = true),
         )
@@ -115,26 +129,52 @@ function pattern_elements(ctx::BuildContext, up::Target, t::Target)
     end
     return [PatternElement(id, h) for (id, h) in zip(branch_ids(hashes), hashes)]
 end
+pattern_elements(ctx::BuildContext, up::Target, t::Target) = pattern_elements(
+    ctx.store,
+    up,
+    t,
+    name -> get_value!(ctx, name);
+    strict = true,
+)
 
 """
+    pattern_branches(p, store, t, load_value; strict = true)
     pattern_branches(ctx, t)
 
 The branches of branching target `t`, in pattern order. A branch over a single
 pattern target keeps that element's id and hash; a branch combining several
 elements is identified by the hash of their hashes, in pattern order.
 """
-function pattern_branches(ctx::BuildContext, t::Target)
-    elements_of(name) = pattern_elements(ctx, get_target(ctx.pipeline, name), t)
-    combos = select_combinations(t.pattern, elements_of, resolve_seed(ctx.pipeline, t))
+function pattern_branches(
+    p::Pipeline,
+    store::Store,
+    t::Target,
+    load_value;
+    strict::Bool = true,
+)
+    cached_els = Dict{Symbol, Vector{PatternElement}}()
+    for name in pattern_names(t.pattern)
+        els = pattern_elements(store, get_target(p, name), t, load_value; strict)
+        els === nothing && return nothing
+        cached_els[name] = els
+    end
+    combos = select_combinations(t.pattern, name -> cached_els[name], resolve_seed(p, t))
     if all(c -> length(c) == 1, combos)
         return [Branch(only(c).element.id, only(c).element.hash, c) for c in combos]
     end
     hashes = disambiguate([
-        canonical_hash(Tuple(p.element.hash for p in c))
+        canonical_hash(Tuple(pick.element.hash for pick in c))
         for c in combos
     ])
     return [Branch(id, h, c) for (id, h, c) in zip(branch_ids(hashes), hashes, combos)]
 end
+pattern_branches(ctx::BuildContext, t::Target) = pattern_branches(
+    ctx.pipeline,
+    ctx.store,
+    t,
+    name -> get_value!(ctx, name);
+    strict = true,
+)
 
 "The value of one pick of a branch, loaded only when the branch has to be built."
 function pick_value(ctx::BuildContext, pick::Pick)
@@ -170,14 +210,23 @@ end
 
 combined_hash(hashes::Vector{String}) = bytes2hex(SHA.sha256(join(hashes, "\n")::String))
 
-function branch_dep_hashes(ctx::BuildContext, t::Target, b::Branch)
+function branch_dep_hashes(
+    t::Target,
+    b::Branch,
+    upstream_hashes::AbstractDict{Symbol, String},
+)
     function dep_hash(d)
         hashes = [p.element.hash for p in b.picks if p.name == d]
-        isempty(hashes) && return ctx.value_hashes[d]
+        isempty(hashes) && return upstream_hashes[d]
         return length(hashes) == 1 ? only(hashes) : canonical_hash(Tuple(hashes))
     end
     return Dict{Symbol, String}(d => dep_hash(d) for d in t.deps)
 end
+branch_dep_hashes(ctx::BuildContext, t::Target, b::Branch) = branch_dep_hashes(
+    t,
+    b,
+    ctx.value_hashes,
+)
 
 """
     plan_branching!(ctx, t, cmd, code) -> Vector{Job}
@@ -278,17 +327,7 @@ function commit_branch!(ctx::BuildContext, r::JobResult; keep_going::Bool)
         fault_point(:before_record, job.key)
         rec = job_record(r)
         write_meta(ctx.store, job.key, rec)
-        if ctx.cache !== nothing && cacheable(t, job.cmd)
-            ah = action_hash(
-                t,
-                job.cmd,
-                job.code,
-                job.dep_hashes;
-                seed = seed_string(job.seed),
-                key = job.key,
-            )
-            cache_store_object!(ctx.store, ctx.cache, job.key, ah, rec)
-        end
+        cache_if_enabled!(ctx, t, job.key, job.cmd, job.code, job.dep_hashes, job.seed, rec)
         event!(ctx, job.key, :built; r.seconds)
     end
     log!(ctx, done_line(r))
@@ -356,10 +395,7 @@ function finish_branching!(ctx::BuildContext, progress::BranchProgress)
     )
     fault_point(:before_parent_record, t.name)
     write_meta(ctx.store, t.name, parent_rec)
-    if t.name in ctx.invalidated
-        delete!(ctx.invalidated, t.name)
-        clear_invalidated!(ctx.store, (t.name,))
-    end
+    clear_if_invalidated!(ctx, t.name)
     if ctx.cache !== nothing && isempty(trimmed) && cacheable(t, progress.cmd)
         dep_syms = Dict{Symbol, String}(d => ctx.value_hashes[d] for d in t.deps)
         parent_ah = action_hash(

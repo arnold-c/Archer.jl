@@ -224,17 +224,6 @@ function Level(ds::Vector{Declaration}, path, parent)
     return level
 end
 
-"Every target name in the pipeline, for references that use a full name."
-struct Assembly
-    names::Set{Symbol}
-end
-
-"A reference to a `@map` template: the targets of each branch, keyed by suffix."
-struct Group
-    keys::Vector{Symbol}
-    parts::Vector{Any}
-end
-
 "The names a declaration's targets have before the suffixes of enclosing maps."
 template_names(d::PlainDeclaration) = [d.target.name]
 template_names(d::TargetDeclaration) = [d.name]
@@ -282,22 +271,22 @@ end
 "The targets that `ds` declare, ordered as [`tar_map`](@ref) orders branches."
 function assemble(ds::Vector{Declaration})
     root = Level(ds, Tuple{String, Bool}[], nothing)
-    asm = Assembly(Set(keys(all_names!(Dict{Symbol, Any}(), root))))
-    return Target[t for (_, t) in level_targets(root, asm)]
+    known = Set{Symbol}(keys(all_names!(Dict{Symbol, Any}(), root)))
+    return Target[t for (_, t) in level_targets(root, known)]
 end
 
 """
 The targets declared at `level` and in its `@map`s, each with the name it has
 within the level (before the suffixes of enclosing maps).
 """
-function level_targets(level::Level, asm::Assembly)
+function level_targets(level::Level, known::Set{Symbol})
     out = Pair{Symbol, Target}[]
     maps = Iterators.Stateful(level.branches)
     for d in level.declarations
         if d isa MapDeclaration
-            append!(out, map_targets(d, popfirst!(maps), asm))
+            append!(out, map_targets(d, popfirst!(maps), known))
         else
-            append!(out, declared_targets(d, level, asm))
+            append!(out, declared_targets(d, level, known))
         end
     end
     return out
@@ -307,36 +296,44 @@ end
 declared_targets(
     d::Union{PlainDeclaration, TargetDeclaration},
     level::Level,
-    asm::Assembly,
-) = [only(template_names(d)) => assemble(d, level, asm)]
+    known::Set{Symbol},
+) = [only(template_names(d)) => assemble(d, level, known)]
 
 # As `tar_map`: grouped by template (in order of first appearance), each
 # target's `group` is its name before this map's suffix. Its `expansion` is set
 # by the innermost map, as its `group`, and renamed by each map around it.
-function map_targets(m::MapDeclaration, branches::Vector{Level}, asm::Assembly)
-    pairs = Pair{Symbol, Pair{Symbol, Target}}[]
-    for ((suffix, _), b) in zip(m.branches, branches), (n, t) in level_targets(b, asm)
+function map_targets(m::MapDeclaration, branches::Vector{Level}, known::Set{Symbol})
+    templates = Symbol[]
+    by_template = Dict{Symbol, Vector{Pair{Symbol, Target}}}()
+    for ((suffix, _), b) in zip(m.branches, branches), (n, t) in level_targets(b, known)
         path = [(suffix, m.prefix)]
         renamed = final_name(n, path)
         expansion = t.expansion === nothing ? n : final_name(t.expansion, path)
-        push!(pairs, n => (renamed => with_fields(t; group = n, expansion)))
+        if !haskey(by_template, n)
+            push!(templates, n)
+            by_template[n] = Pair{Symbol, Target}[]
+        end
+        push!(by_template[n], renamed => with_fields(t; group = n, expansion))
     end
-    templates = unique(first.(pairs))
-    return [last(p) for n in templates for p in pairs if first(p) == n]
+    out = Pair{Symbol, Target}[]
+    for n in templates
+        append!(out, by_template[n])
+    end
+    return out
 end
 
 """
-    resolve(level, name, asm)
+    resolve(level, name, known)
 
-The target or [`Group`](@ref Archer.Group) `name` refers to at `level`: the
+The target or [`GroupInput`](@ref Archer.GroupInput) `name` refers to at `level`: the
 innermost declaration of that name from `level` outwards, else a target with
 that full name, else `nothing`.
 """
-function resolve(level::Level, name::Symbol, asm::Assembly)
+function resolve(level::Level, name::Symbol, known::Set{Symbol})
     found = local_target(level, name)
     found === nothing || return found
-    level.parent === nothing || return resolve(level.parent, name, asm)
-    return name in asm.names ? name : nothing
+    level.parent === nothing || return resolve(level.parent, name, known)
+    return name in known ? name : nothing
 end
 
 """
@@ -402,16 +399,16 @@ function map_group(m::MapDeclaration, branches::Vector{Level}, name::Symbol)
         push!(keys, Symbol(suffix))
         push!(parts, found)
     end
-    return isempty(keys) ? nothing : Group(keys, parts)
+    return isempty(keys) ? nothing : GroupInput(keys, parts)
 end
 
 # A plain target's dependencies (and pattern) name the innermost targets of
 # those names, as with `tar_map`; other names are left alone.
-function assemble(d::PlainDeclaration, level::Level, asm::Assembly)
+function assemble(d::PlainDeclaration, level::Level, known::Set{Symbol})
     t = d.target
     isempty(level.path) && return t
     function rename(n)
-        found = resolve(level, n, asm)
+        found = resolve(level, n, known)
         return found isa Symbol ? found : n
     end
     return with_fields(
@@ -422,9 +419,9 @@ function assemble(d::PlainDeclaration, level::Level, asm::Assembly)
     )
 end
 
-function assemble(d::TargetDeclaration, level::Level, asm::Assembly)
-    command, deps = resolve_command(d, level, asm)
-    pattern = map_names(n -> pattern_target(d, level, n, asm), d.pattern)
+function assemble(d::TargetDeclaration, level::Level, known::Set{Symbol})
+    command, deps = resolve_command(d, level, known)
+    pattern = map_names(n -> pattern_target(d, level, n, known), d.pattern)
     return target(
         final_name(d.name, level.path),
         command;
@@ -436,9 +433,9 @@ function assemble(d::TargetDeclaration, level::Level, asm::Assembly)
 end
 
 # The batch, branching and combined targets, suffixed as `tar_map_rep` suffixes them.
-function declared_targets(d::RepDeclaration, level::Level, asm::Assembly)
+function declared_targets(d::RepDeclaration, level::Level, known::Set{Symbol})
     d.reps >= 1 || throw(ArgumentError("tar_rep: batches and reps must be positive"))
-    command, deps = resolve_command(d, level, asm)
+    command, deps = resolve_command(d, level, known)
     own = template_names(d)
     rename(n) = n in own ? final_name(n, level.path) : n
     ts = batch_targets(
@@ -464,15 +461,15 @@ end
 The command of declaration `d` with its references resolved at `level`, and
 the dependencies they name.
 """
-function resolve_command(d, level::Level, asm::Assembly)
+function resolve_command(d, level::Level, known::Set{Symbol})
     c = d.command
     scope = scope_values(c)
     deps = Symbol[]
     inputs = Any[]
     for name in c.refs
-        found = resolve(level, name, asm)
+        found = resolve(level, name, known)
         if found === nothing
-            getfield(scope, name) isa Undefined && throw(undefined_name(d, name, asm))
+            getfield(scope, name) isa Undefined && throw(undefined_name(d, name, known))
             push!(inputs, nothing)
         else
             (name in d.called && getfield(scope, name) isa Function) &&
@@ -489,26 +486,26 @@ function add_dependency!(deps::Vector{Symbol}, name::Symbol)
     push!(deps, name)
     return length(deps)
 end
-add_dependency!(deps::Vector{Symbol}, g::Group) = GroupInput(
+add_dependency!(deps::Vector{Symbol}, g::GroupInput) = GroupInput(
     g.keys,
     Any[add_dependency!(deps, p) for p in g.parts]
 )
 
-function pattern_target(d, level::Level, name::Symbol, asm::Assembly)
-    found = resolve(level, name, asm)
+function pattern_target(d, level::Level, name::Symbol, known::Set{Symbol})
+    found = resolve(level, name, known)
     found isa Symbol && return found
     throw(PipelineError(
         "$(location(d.line)): target `$(d.name)` branches over `$name`, which is not a target" *
-            hint_suffix(name, asm.names),
+            hint_suffix(name, known),
     ))
 end
 
 location(line::LineNumberNode) = "$(something(line.file, :none)):$(line.line)"
 
-undefined_name(d, name::Symbol, asm::Assembly) = PipelineError(
+undefined_name(d, name::Symbol, known::Set{Symbol}) = PipelineError(
     "$(location(d.line)): target `$(d.name)` uses `$name`, which is neither a target " *
         "nor defined where the target is declared" *
-        hint_suffix(name, asm.names),
+        hint_suffix(name, known),
 )
 
 called_target(d, name::Symbol) = PipelineError(

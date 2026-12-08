@@ -83,6 +83,9 @@ struct BuildContext
     run_id::String # identifies this run's progress events
     summary::BuildSummary
     observe::Function
+    log_io::Union{Nothing, IOStream}
+    events_io::Union{Nothing, IOStream}
+    log_lock::ReentrantLock
 end
 
 """
@@ -140,12 +143,29 @@ function BuildContext(
         new_run_id(),
         BuildSummary(),
         observe,
+        nothing,
+        nothing,
+        ReentrantLock(),
     )
+end
+
+function open_build_logs(s::Store)
+    lp = log_path(s)
+    ep = events_path(s)
+    mkpath(dirname(lp))
+    mkpath(dirname(ep))
+    return open(lp, "a"), open(ep, "a")
+end
+
+function close_build_logs!(ctx::BuildContext)
+    ctx.log_io === nothing || close(ctx.log_io)
+    ctx.events_io === nothing || close(ctx.events_io)
+    return nothing
 end
 
 function log!(ctx::BuildContext, message::AbstractString)
     show_line(ctx.display, message)
-    write_log(ctx.store, message)
+    write_log(ctx, message)
     return nothing
 end
 
@@ -156,6 +176,16 @@ worker process.
 """
 const BUILD_LOG = ScopedValue{Union{Nothing, Function}}(nothing)
 
+function write_log(ctx::BuildContext, message::AbstractString)
+    if ctx.log_io !== nothing
+        lock(ctx.log_lock) do
+            println(ctx.log_io, message)
+            flush(ctx.log_io)
+        end
+        return nothing
+    end
+    return write_log(ctx.store, message)
+end
 write_log(s::Store, message::AbstractString) = open(
     io -> println(io, message),
     log_path(s),
@@ -259,23 +289,6 @@ function manifest_forced(store::Store, root::AbstractString, selected, track_man
     @warn "the Manifest changed since the last build ($summary); results may be stale. " *
         "Rebuild with tar_make(force = true), tar_invalidate(), or set track_manifest = true."
     return Symbol[]
-end
-
-const ON_ERROR = ("stop", "continue")
-
-"""
-    on_error_preference()
-
-What a failure does in a [`tar_make`](@ref) without `keep_going`: the
-`on_error` preference of Archer (e.g. in `LocalPreferences.toml`), `:stop`
-(the default) or `:continue`.
-"""
-function on_error_preference()
-    mode = Preferences.load_preference(@__MODULE__, "on_error", "stop")
-    mode in ON_ERROR && return Symbol(mode)
-    throw(ArgumentError(
-        "the `on_error` preference of Archer must be one of $ON_ERROR, got `$(repr(mode))`",
-    ))
 end
 
 "`keep_going` as given to `tar_make`, or from the `on_error` preference when it is `nothing` (only then is the preference read)."
@@ -408,69 +421,87 @@ function build_pipeline(p::Pipeline;
         selected = selected_order(p, names)
         record_groups!(s, p.groups)
         check_supported(p, selected)
+        log_io, events_io = open_build_logs(s)
         ctx = BuildContext(
             p,
             s,
             c,
             rootdir,
-            Symbol[],
+            Set{Symbol}(),
             invalidated_targets(s),
             open_display(progress, io, [get_target(p, n) for n in selected]),
             Discovery(user_roots(rootdir, p.track)),
-            selected,
+            Dict{Symbol, CommandHash}(),
+            Dict{Symbol, String}(),
+            Dict{Symbol, Any}(),
+            Dict{Symbol, String}(),
+            consumer_counts(p, selected),
+            Dict{Symbol, BranchProgress}(),
+            Dict{Symbol, Decision}(),
+            Set{Symbol}(),
+            Set{String}(),
+            new_run_id(),
+            BuildSummary(),
             observe,
+            log_io,
+            events_io,
+            ReentrantLock(),
         )
-        prepare!(ctx, selected; check_stale)
-        union!(
-            ctx.forced,
-            force ? selected : manifest_forced(s, rootdir, selected, track_manifest),
-        )
-        # Relative paths in file targets are relative to the project root.
-        priority = slots == 1 ?
-            Dict{Symbol, Float64}() :
-            critical_path(p, selected, last_seconds(s, selected))
-        queue = ReadyQueue(p, selected; priority)
-        event!(ctx, "", :run_started)
         try
-            with(
-                CHECK_MUTATION => check_mutation,
-                BUILD_JOBS => slots,
-                BUILD_LOG => (line -> log!(ctx, line)),
-            ) do
-                cd(rootdir) do
-                    start!(exec, ctx)
-                    try
-                        showing(
-                            () -> run_jobs!(ctx, queue, exec; keep_going = continues),
-                            ctx.display,
-                        )
-                    finally
-                        stop!(exec)
+            prepare!(ctx, selected; check_stale)
+            union!(
+                ctx.forced,
+                force ? selected : manifest_forced(s, rootdir, selected, track_manifest),
+            )
+            # Relative paths in file targets are relative to the project root.
+            priority = slots == 1 ?
+                Dict{Symbol, Float64}() :
+                critical_path(p, selected, last_seconds(s, selected))
+            queue = ReadyQueue(p, selected; priority)
+            event!(ctx, "", :run_started)
+            try
+                with(
+                    CHECK_MUTATION => check_mutation,
+                    BUILD_JOBS => slots,
+                    BUILD_LOG => (line -> log!(ctx, line)),
+                ) do
+                    cd(rootdir) do
+                        start!(exec, ctx)
+                        try
+                            showing(
+                                () -> run_jobs!(ctx, queue, exec; keep_going = continues),
+                                ctx.display,
+                            )
+                        finally
+                            stop!(exec)
+                        end
                     end
                 end
+            finally
+                event!(ctx, "", :run_finished)
             end
+            sm = sort_summary!(ctx.summary, p)
+            if isempty(sm.errored)
+                record_manifest!(s, rootdir)
+                if c !== nothing
+                    keep_last = cache_keep_last_preference()
+                    keep_last === nothing ||
+                        cache_prune(c; keep_last, protected_blobs = active_store_blobs(s))
+                end
+            end
+            log_errors!(ctx)
+            log!(
+                ctx,
+                "summary: $(length(sm.built)) built" *
+                    (isempty(sm.restored) ? "" : ", $(length(sm.restored)) restored") *
+                    ", $(length(sm.skipped)) up to date, " *
+                    "$(length(sm.errored)) errored, $(length(sm.blocked)) blocked" *
+                    (isempty(ctx.warned) ? "" : ", $(length(ctx.warned)) with warnings"),
+            )
+            return sm
         finally
-            event!(ctx, "", :run_finished)
+            close_build_logs!(ctx)
         end
-        sm = sort_summary!(ctx.summary, p)
-        if isempty(sm.errored)
-            record_manifest!(s, rootdir)
-            if c !== nothing
-                keep_last = cache_keep_last_preference()
-                keep_last === nothing ||
-                    cache_prune(c; keep_last, protected_blobs = active_store_blobs(s))
-            end
-        end
-        log_errors!(ctx)
-        log!(
-            ctx,
-            "summary: $(length(sm.built)) built" *
-                (isempty(sm.restored) ? "" : ", $(length(sm.restored)) restored") *
-                ", $(length(sm.skipped)) up to date, " *
-                "$(length(sm.errored)) errored, $(length(sm.blocked)) blocked" *
-                (isempty(ctx.warned) ? "" : ", $(length(ctx.warned)) with warnings"),
-        )
-        return sm
     end
 end
 
@@ -789,14 +820,8 @@ function commit!(ctx::BuildContext, r::JobResult; keep_going::Bool)
     fault_point(:before_record, job.key)
     rec = job_record(r)
     write_meta(ctx.store, t.name, rec)
-    if t.name in ctx.invalidated
-        delete!(ctx.invalidated, t.name)
-        clear_invalidated!(ctx.store, (t.name,))
-    end
-    if ctx.cache !== nothing && cacheable(t, job.cmd)
-        ah = action_hash(t, job.cmd, job.code, job.dep_hashes; seed = seed_string(job.seed))
-        cache_store_object!(ctx.store, ctx.cache, t.name, ah, rec)
-    end
+    clear_if_invalidated!(ctx, t.name)
+    cache_if_enabled!(ctx, t, t.name, job.cmd, job.code, job.dep_hashes, job.seed, rec)
     # a value computed on another process is loaded from the store when needed
     ctx.remaining[t.name] > 0 && !(r.value isa Unloaded) && (ctx.values[t.name] = r.value)
     ctx.value_hashes[t.name] = r.value_hash
@@ -804,6 +829,31 @@ function commit!(ctx::BuildContext, r::JobResult; keep_going::Bool)
     event!(ctx, t.name, :built; r.seconds)
     log!(ctx, done_line(r))
     return true
+end
+
+function clear_if_invalidated!(ctx::BuildContext, name::Symbol)
+    if name in ctx.invalidated
+        delete!(ctx.invalidated, name)
+        clear_invalidated!(ctx.store, (name,))
+    end
+    return nothing
+end
+
+function cache_if_enabled!(
+    ctx::BuildContext,
+    t::Target,
+    key,
+    cmd::CommandHash,
+    code::AbstractString,
+    dep_hashes::AbstractDict{Symbol, String},
+    seed::Union{Nothing, UInt64},
+    rec::Record,
+)
+    if ctx.cache !== nothing && cacheable(t, cmd)
+        ah = action_hash(t, cmd, code, dep_hashes; seed = seed_string(seed), key)
+        cache_store_object!(ctx.store, ctx.cache, key, ah, rec)
+    end
+    return nothing
 end
 
 "Whether a failure of `t` stops the build (see the `error` option of [`target`](@ref))."
@@ -821,7 +871,7 @@ end
 
 function log_start!(ctx::BuildContext, job::Job)
     event!(ctx, job.key, :started)
-    write_log(ctx.store, start_line(job))
+    write_log(ctx, start_line(job))
     started!(ctx.display, job)
     return nothing
 end

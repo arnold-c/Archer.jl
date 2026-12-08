@@ -141,7 +141,21 @@ struct Block
     targets::Set{Symbol}
 end
 
-location_prefix(line::LineNumberNode) = "$(something(line.file, :none)):$(line.line): "
+location_prefix(line::LineNumberNode) = location(line) * ": "
+
+function parse_macro_options(opts, allowed, line::LineNumberNode, describe_bad)
+    options = Pair{Symbol, Any}[]
+    seen = Set{Symbol}()
+    for opt in opts
+        (Meta.isexpr(opt, :(=)) && opt.args[1] isa Symbol && (allowed === nothing || is_option(opt.args[1], allowed))) ||
+            error(location_prefix(line) * describe_bad(opt))
+        k = opt.args[1]::Symbol
+        k in seen && error(location_prefix(line) * "duplicate option `$k`")
+        push!(seen, k)
+        push!(options, k => opt.args[2])
+    end
+    return options
+end
 
 function parse_quarto_line(ex, line::LineNumberNode)
     args = Any[a for a in ex.args[3:end] if !(a isa LineNumberNode)]
@@ -157,16 +171,12 @@ function parse_quarto_line(ex, line::LineNumberNode)
                 "`@quarto \"path.qmd\"`, got `$(ex)`",
         )
     end
-    options = Pair{Symbol, Any}[]
-    for opt in args[2:end]
-        (Meta.isexpr(opt, :(=)) && opt.args[1] isa Symbol) ||
-            error(
-                location_prefix(line) *
-                    "in `@quarto $name`, expected an option like " *
-                    "`quarto_args = [\"--to\", \"pdf\"]`, got `$opt`",
-            )
-        push!(options, opt.args[1] => opt.args[2])
-    end
+    options = parse_macro_options(
+        args[2:end],
+        nothing,
+        line,
+        opt -> "in `@quarto $name`, expected an option like `quarto_args = [\"--to\", \"pdf\"]`, got `$opt`",
+    )
     return QuartoLine(name, path, options, line)
 end
 
@@ -204,16 +214,12 @@ function parse_target_line(ex, line::LineNumberNode; kind::Symbol = :target)
         error(location_prefix(line) * "$usage, got `$(ex)`")
     name, body = args[1].args
     allowed = kind === :rep ? REP_OPTIONS : TARGET_OPTIONS
-    options = Pair{Symbol, Any}[]
-    for opt in args[2:end]
-        (Meta.isexpr(opt, :(=)) && is_option(opt.args[1], allowed)) ||
-            error(
-                location_prefix(line) *
-                    "in `@$kind $name`, expected an option like " *
-                    "`format = :file`, `pattern = other` or `cue = :always`, got `$opt`",
-            )
-        push!(options, opt.args[1] => opt.args[2])
-    end
+    options = parse_macro_options(
+        args[2:end],
+        allowed,
+        line,
+        opt -> "in `@$kind $name`, expected an option like `format = :file`, `pattern = other` or `cue = :always`, got `$opt`",
+    )
     kind === :rep &&
         !issubset((:batches, :reps), first.(options)) &&
         error(location_prefix(line) * "`@rep $name` needs `batches = ...` and `reps = ...`")
@@ -222,16 +228,12 @@ end
 
 function parse_import_line(args, line::LineNumberNode, usage, ex)
     name = args[1]
-    options = Pair{Symbol, Any}[]
-    for opt in args[2:end]
-        (Meta.isexpr(opt, :(=)) && is_option(opt.args[1], IMPORT_OPTIONS)) ||
-            error(
-                location_prefix(line) *
-                    "in `@target $name`, an import takes only `from = ...` and " *
-                    "`check = ...`, got `$opt`",
-            )
-        push!(options, opt.args[1] => opt.args[2])
-    end
+    options = parse_macro_options(
+        args[2:end],
+        IMPORT_OPTIONS,
+        line,
+        opt -> "in `@target $name`, an import takes only `from = ...` and `check = ...`, got `$opt`",
+    )
     :from in first.(options) || error(location_prefix(line) * "$usage, got `$(ex)`")
     return ImportLine(name, options, line)
 end
@@ -252,8 +254,16 @@ function parse_map_line(ex, line::LineNumberNode)
     positional = Any[]
     for a in args
         if Meta.isexpr(a, :parameters)
-            append!(options, (kw.args[1] => kw.args[2] for kw in a.args))
-        elseif Meta.isexpr(a, (:(=), :kw))
+            for kw in a.args
+                if kw isa Symbol
+                    push!(options, kw => kw)
+                elseif Meta.isexpr(kw, (:kw, :(=))) && kw.args[1] isa Symbol
+                    push!(options, kw.args[1] => kw.args[2])
+                else
+                    error(location_prefix(line) * "@map accepts `names` and `prefix`, got `$kw`")
+                end
+            end
+        elseif Meta.isexpr(a, (:(=), :kw)) && a.args[1] isa Symbol
             push!(options, a.args[1] => a.args[2])
         else
             push!(positional, a)
@@ -261,7 +271,7 @@ function parse_map_line(ex, line::LineNumberNode)
     end
     length(positional) == 1 || error(location_prefix(line) * usage * ", got `$call`")
     for (k, _) in options
-        k in MAP_OPTIONS ||
+        is_option(k, MAP_OPTIONS) ||
             error(
                 location_prefix(line) *
                     "@map accepts the options `names` and `prefix`, got `$k`",
@@ -758,6 +768,8 @@ function split_block(block, mod::Module)
         push!(code, item.line, line_code(item, names, bindings, context))
         append!(defined, names)
     end
+    # Release block-local references from the top-level dict once all closures captured them.
+    push!(code, Expr(:call, GlobalRef(Base, :empty!), variables))
     fragment = Expr(:call, GlobalRef(@__MODULE__, :Fragment), declarations)
     return code, fragment
 end

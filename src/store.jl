@@ -257,6 +257,14 @@ fault_point(point::Symbol, key) = (f = FAULT[]; f === nothing || f(point, key); 
 
 ## Objects
 
+"Remove any stored object files of `key` other than `keep_path`."
+function remove_other_formats!(s::Store, key, keep_path::AbstractString; fault::Bool = false)
+    others = filter(!=(keep_path), object_files(s, key))
+    fault && !isempty(others) && fault_point(:formats_pending, key)
+    foreach(f -> rm(f; force = true), others)
+    return nothing
+end
+
 """
     write_object(s, key, value; format = JLD2Format())
 
@@ -266,9 +274,7 @@ in other formats are removed afterwards.
 function write_object(s::Store, key, value; format::StorageFormat = DEFAULT_FORMAT)
     path = object_path(s, key, format)
     atomic_write(tmp -> write_value(format, tmp, value), path)
-    others = filter(!=(path), object_files(s, key))
-    isempty(others) || fault_point(:formats_pending, key)
-    foreach(f -> rm(f; force = true), others)
+    remove_other_formats!(s, key, path; fault = true)
     return path
 end
 

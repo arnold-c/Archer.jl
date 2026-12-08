@@ -110,15 +110,23 @@ function quarto_sources(
     found = String[];
     dynamic::Vector{String} = String[],
     root::AbstractString = dirname(normpath(abspath(path))),
+    code_cache::Union{Nothing, Dict{String, Vector{String}}} = nothing,
 )
     file = normpath(abspath(path))
     file in found && return found
     isfile(file) || error("Quarto document `$file` does not exist")
     push!(found, file)
-    linked = is_julia_file(file) ?
-        String[] :
-        quarto_includes(quarto_text(read(file, String)).prose)
-    for code in source_code(file)
+    text = read(file, String)
+    if is_julia_file(file)
+        linked = String[]
+        codes = [text]
+    else
+        parts = quarto_text(text)
+        linked = quarto_includes(parts.prose)
+        codes = vcat(parts.cells, parts.inline)
+    end
+    code_cache === nothing || (code_cache[file] = codes)
+    for code in codes
         paths, dyn = code_includes(code; file)
         append!(linked, paths)
         append!(dynamic, dyn)
@@ -127,7 +135,7 @@ function quarto_sources(
     for inc in linked
         target = normpath(joinpath(base, inc))
         isfile(target) || error("`$file` includes `$inc`, which does not exist")
-        quarto_sources(target, found; dynamic, root)
+        quarto_sources(target, found; dynamic, root, code_cache)
     end
     return found
 end
@@ -289,8 +297,9 @@ function quarto_reads(
     imports::Vector{Tuple{Symbol, Symbol}} = Tuple{Symbol, Symbol}[],
 )
     found, dynamic = Symbol[], String[]
-    for file in quarto_sources(path; dynamic)
-        for code in source_code(file)
+    code_cache = Dict{String, Vector{String}}()
+    for file in quarto_sources(path; dynamic, code_cache)
+        for code in get(code_cache, file, String[])
             names, dyn = code_reads(code; file, imports)
             append!(found, names)
             append!(dynamic, dyn)

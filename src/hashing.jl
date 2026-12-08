@@ -20,10 +20,11 @@ functions do (`stable_lowered`).
 """
 method_hash(m::Method) = method_hash(m, Set{Method}())
 
-function method_hash(m::Method, visiting::Set{Method})
-    exprs = method_source(m)
-    exprs === nothing || return CommandHash(canonical_hash(without_display(exprs)), :source)
-    lowered = lowered_source(m)
+function method_hash_from_source(exprs)
+    return CommandHash(canonical_hash(without_display(exprs)), :source)
+end
+
+function method_hash_from_lowered(m::Method, lowered, visiting::Set{Method} = Set{Method}())
     lowered === nothing && return CommandHash(nothing, :unknown)
     push!(visiting, m)
     try
@@ -34,6 +35,12 @@ function method_hash(m::Method, visiting::Set{Method})
     finally
         delete!(visiting, m)
     end
+end
+
+function method_hash(m::Method, visiting::Set{Method})
+    exprs = method_source(m)
+    exprs === nothing || return method_hash_from_source(exprs)
+    return method_hash_from_lowered(m, lowered_source(m), visiting)
 end
 
 """
@@ -241,24 +248,6 @@ function display_names(extra = display_only_preference())
     )
 end
 
-"""
-The `display_only` preference of Archer: names of more functions, and of macros
-(starting with `@`), that only show progress, so that a build leaves them out of
-hashes as it does `tar_reporter` and `@showprogress`.
-"""
-display_only_preference() =
-    check_display_only(Preferences.load_preference(@__MODULE__, "display_only", String[]))
-
-function check_display_only(names)
-    names isa AbstractVector &&
-        all(n -> n isa AbstractString && !isempty(n), names) &&
-        return String.(names)
-    throw(ArgumentError(
-        "the `display_only` preference of Archer must be a list of function or macro " *
-            "names, such as [\"lab_progress\", \"@lab_showprogress\"], got `$(repr(names))`",
-    ))
-end
-
 "`x` without the code in it that only shows progress."
 without_display(x, names::DisplayNames = display_names()) = x
 without_display(xs::AbstractVector, names::DisplayNames = display_names()) = map(
@@ -290,16 +279,7 @@ function without_display(x::Expr, names::DisplayNames = display_names())
 end
 
 "The name of the macro `x` calls, qualified or not (`@showprogress`), if it can tell."
-function macro_name(x::Expr)::Union{Nothing, Symbol}
-    name = x.args[1]
-    name isa Symbol && return name
-    name isa GlobalRef && return name.name
-    if name isa Expr && name.head === :. && last(name.args) isa QuoteNode
-        value = last(name.args).value
-        value isa Symbol && return value
-    end
-    return nothing
-end
+macro_name(x::Expr)::Union{Nothing, Symbol} = called_name(x.args[1])
 
 """
 The code a progress macro wraps: its last argument, so that

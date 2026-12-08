@@ -201,26 +201,20 @@ function tar_dot(
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
 )
-    nodes = graph_nodes(p, names, descendants)
-    layout = graph_layout(p, nodes)
-    statuses = status ? node_statuses(p, nodes; store, root) : nothing
-    counts = status ? branch_counts(p, nodes, store) : Dict{Symbol, Int}()
+    data, layout = network_data_with_layout(p; names, descendants, status, store, root)
     io = IOBuffer()
     println(io, "digraph targets {")
     println(io, "  rankdir=LR;")
     println(io, "  node [style=filled, fontname=\"Helvetica\"];")
-    for n in nodes
-        t = get_target(p, n)
-        color = statuses === nothing ? "#ffffff" : STATUS_COLORS[statuses[n]]
-        shape = t.format == :file ? "box" : "ellipse"
+    for i in eachindex(data.nodes)
+        shape = data.is_file[i] ? "box" : "ellipse"
         println(
             io,
-            "  \"$n\" [label=\"$(node_label(t, counts))\", shape=$shape, fillcolor=\"$color\"];",
+            "  \"$(data.nodes[i])\" [label=\"$(data.labels[i])\", shape=$shape, fillcolor=\"$(data.colors[i])\"];",
         )
     end
-    shown = Set(nodes)
-    for n in nodes, d in get_target(p, n).deps
-        d in shown && println(io, "  \"$d\" -> \"$n\";")
+    for (u, v) in data.edges
+        println(io, "  \"$(data.nodes[u])\" -> \"$(data.nodes[v])\";")
     end
     for layer in layout.layers
         println(io, "  { rank=same; ", join(("\"$n\";" for n in layer), " "), " }")
@@ -256,14 +250,21 @@ struct NetworkData
     statuses::Union{Nothing, Vector{Symbol}}
 end
 
-function network_data(p::Pipeline; names, descendants::Bool, status::Bool, store, root)
+function network_data_with_layout(
+    p::Pipeline;
+    names,
+    descendants::Bool,
+    status::Bool,
+    store,
+    root,
+)
     nodes = graph_nodes(p, names, descendants)
     layout = graph_layout(p, nodes)
     index = Dict(n => i for (i, n) in enumerate(nodes))
     statuses = status ? node_statuses(p, nodes; store, root) : nothing
     counts = status ? branch_counts(p, nodes, store) : Dict{Symbol, Int}()
     targets = [get_target(p, n) for n in nodes]
-    return NetworkData(
+    data = NetworkData(
         nodes,
         [node_label(t, counts) for t in targets],
         [layout.positions[n] for n in nodes],
@@ -278,7 +279,12 @@ function network_data(p::Pipeline; names, descendants::Bool, status::Bool, store
         [list_section(t) for t in targets],
         statuses === nothing ? nothing : [statuses[n] for n in nodes],
     )
+    return data, layout
 end
+
+network_data(p::Pipeline; names, descendants::Bool, status::Bool, store, root) = first(
+    network_data_with_layout(p; names, descendants, status, store, root),
+)
 
 const MAKIE_ID = Base.PkgId(Base.UUID("ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"), "Makie")
 
@@ -360,7 +366,7 @@ function tar_visnetwork(
         error(
             "tar_visnetwork needs a Makie backend; load one first, e.g. `using CairoMakie`",
         )
-    hasmethod(network_figure, Tuple{NetworkData}) ||
+    Base.get_extension(@__MODULE__, :ArcherMakieExt) !== nothing ||
         error(
             "Makie is loaded but Archer's plotting extension is not. The active environment's " *
                 "Manifest.toml may record out-of-date extension information for Archer (common when " *

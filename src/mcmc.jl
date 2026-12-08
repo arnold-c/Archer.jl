@@ -6,8 +6,6 @@
 ## another backend anywhere else. `tar_mcmc_reporter` builds it, by default from
 ## Archer's preferences.
 
-const MCMC_REPORTER_FALLBACKS = ("plain", "term", "logging", "none")
-
 """
     tar_mcmc_reporter(; footer = true, fallback = "plain")
 
@@ -51,26 +49,6 @@ function tar_mcmc_reporter(;
     ext === nothing &&
         error("tar_mcmc_reporter needs MCMCProgress.jl: run `using MCMCProgress` first")
     return ext.reporter_backend(footer, fallback)
-end
-
-"The `mcmc_reporter` preference of Archer: how MCMC runs are shown outside the live footer."
-function mcmc_reporter_preference()
-    name = Preferences.load_preference(@__MODULE__, "mcmc_reporter", "plain")
-    name in MCMC_REPORTER_FALLBACKS && return name
-    throw(ArgumentError(
-        "the `mcmc_reporter` preference of Archer must be one of " *
-            "$(join(repr.(MCMC_REPORTER_FALLBACKS), ", ")), got `$(repr(name))`",
-    ))
-end
-
-"The `mcmc_reporter_footer` preference of Archer: whether MCMC runs are drawn in the live footer."
-function mcmc_reporter_footer_preference()
-    footer = Preferences.load_preference(@__MODULE__, "mcmc_reporter_footer", true)
-    footer isa Bool && return footer
-    throw(ArgumentError(
-        "the `mcmc_reporter_footer` preference of Archer must be `true` or `false`, " *
-            "got `$(repr(footer))`",
-    ))
 end
 
 @testitem "tar_mcmc_reporter draws a run under its target in the live footer" begin

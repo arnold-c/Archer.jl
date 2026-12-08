@@ -126,6 +126,54 @@ function stored_value_hash(store::Store, key)
     return hash_file(something(find_object(store, key), object_path(store, key)))
 end
 
+"Shared target evaluation used by both `tar_outdated` and `tar_restore`."
+function evaluate_target_status(
+    p::Pipeline,
+    s::Store,
+    c::Union{Nothing, Cache},
+    discovery::Discovery,
+    invalidated::AbstractSet{Symbol},
+    rootdir::AbstractString,
+    t::Target,
+    known_hashes::AbstractDict{Symbol, String};
+    refresh_signatures::Bool = false,
+)
+    dep_hashes = Dict{Symbol, String}(
+        d => get(known_hashes, d, stored_value_hash(s, d))
+        for d in t.deps
+    )
+    cmd = command_hash(t)
+    code = code_hash(discovery, t)
+    seed_str = seed_string(resolve_seed(p, t))
+    reason = outdated_reason(
+        s,
+        t,
+        cmd,
+        code,
+        dep_hashes;
+        seed = seed_str,
+        root = rootdir,
+        refresh_signatures,
+    )
+    if reason === nothing
+        return (;
+            reason = nothing,
+            value_hash = stored_value_hash(s, t.name),
+            cached = nothing,
+            cmd,
+            code,
+            dep_hashes,
+        )
+    end
+    cached = nothing
+    if c !== nothing && !(t.name in invalidated) && can_read_cache(t, cmd, reason)
+        ah = action_hash(t, cmd, code, dep_hashes; seed = seed_str)
+        rec = lookup_cached(c, t, ah)
+        rec === nothing || (cached = (ah, rec))
+    end
+    return (; reason, value_hash = "", cached, cmd, code, dep_hashes)
+end
+
 """
     tar_outdated(p::Pipeline; names = nothing, store = default_store_path(), root = nothing,
                  cache = nothing, cache_dir = nothing)
@@ -159,28 +207,24 @@ function tar_outdated(
         reason = if any(d -> haskey(outdated, d) && !haskey(known_hashes, d), t.deps)
             :upstream_outdated
         else
-            dep_hashes = Dict{Symbol, String}(
-                d => get(known_hashes, d, stored_value_hash(s, d))
-                for d in t.deps
+            status = evaluate_target_status(
+                p,
+                s,
+                c,
+                discovery,
+                invalidated,
+                rootdir,
+                t,
+                known_hashes,
             )
-            cmd = command_hash(t)
-            code = code_hash(discovery, t)
-            seed = seed_string(resolve_seed(p, t))
-            r = outdated_reason(s, t, cmd, code, dep_hashes; seed, root = rootdir)
-            if r === nothing
-                known_hashes[name] = stored_value_hash(s, name)
+            if status.reason === nothing
+                known_hashes[name] = status.value_hash
                 nothing
-            elseif c !== nothing && !(name in invalidated) && can_read_cache(t, cmd, r)
-                ah = action_hash(t, cmd, code, dep_hashes; seed)
-                cached = lookup_cached(c, t, ah)
-                if cached !== nothing
-                    known_hashes[name] = cached.value_hash
-                    :cached
-                else
-                    r
-                end
+            elseif status.cached !== nothing
+                known_hashes[name] = status.cached[2].value_hash
+                :cached
             else
-                r
+                status.reason
             end
         end
         reason === nothing && continue
@@ -197,16 +241,7 @@ end
 and without either it is the current pipeline (see [`tar_make`](@ref)); its
 store is the pipeline's unless `store` is given.
 """
-function tar_outdated(;
-    pipeline::Union{Nothing, Symbol} = nothing,
-    script::Union{Nothing, AbstractString} = nothing,
-    store::Union{Nothing, Store, AbstractString} = nothing,
-    root::Union{Nothing, AbstractString} = nothing,
-    kwargs...,
-)
-    chosen = load_chosen(; pipeline, script, store, root)
-    return tar_outdated(chosen.pipeline; store = chosen.store, root, kwargs...)
-end
+tar_outdated(; kwargs...) = on_chosen(tar_outdated; kwargs...)
 
 @testitem "a record that no longer describes its object is :object_changed" begin
     using Archer:

@@ -1,3 +1,12 @@
+function plain_targets(ts)
+    ds = declarations(ts)
+    all(d -> d isa PlainDeclaration, ds) ||
+        throw(ArgumentError(
+            "tar_map/tar_combine expects plain `target()` values (inside `@targets`, use `@map`)",
+        ))
+    return Target[(d::PlainDeclaration).target for d in ds]
+end
+
 """
     tar_map(template, values; names = nothing)
 
@@ -33,7 +42,7 @@ function tar_map(template, values; names = nothing)
     elements = map_elements(values)
     suffixes = map_suffixes(values, elements, names)
     branches = map(
-        (v, s) -> suffix_branch(flatten_targets(template(v)), s),
+        (v, s) -> suffix_branch(plain_targets(template(v)), s),
         elements,
         suffixes,
     )
@@ -50,7 +59,7 @@ collections, such as a group from [`tar_map`](@ref)) and passes their values to
 tar_combine(name::Symbol, f, ts...; kwargs...) = target(
     name,
     f;
-    deps = [t.name for t in flatten_targets(ts)],
+    deps = [t.name for t in plain_targets(ts)],
     kwargs...,
 )
 
@@ -89,7 +98,6 @@ default_suffix(v, i) = i
 function suffix_branch(ts::Vector{Target}, suffix::AbstractString)
     local_names = Set(t.name for t in ts)
     rename(n) = n in local_names ? branch_name(n, suffix) : n
-    rename(::Nothing) = nothing
     return [
         t.name => with_fields(
             t;
@@ -110,6 +118,20 @@ function branch_name(name::Symbol, suffix::AbstractString)
             "tar_map: suffix `$suffix` gives `$new`, which is not a valid target name; pass `names = ...`",
         ))
     return new
+end
+
+# `branches` holds `template name => generated target` pairs, one vector per value.
+function group_by_template(branches)
+    bases = Symbol[]
+    by_base = Dict{Symbol, Vector{Target}}()
+    for branch in branches, (base, t) in branch
+        if !haskey(by_base, base)
+            push!(bases, base)
+            by_base[base] = Target[]
+        end
+        push!(by_base[base], t)
+    end
+    return NamedTuple{Tuple(bases)}(Tuple(by_base[b] for b in bases))
 end
 
 @testitem "mapped targets record the expansion they belong to, nested or not" begin
@@ -206,12 +228,4 @@ end
         @test s.built == [:fit_lasso, :summary_lasso, :all]
         @test read_values(dir, :all) == (42,)
     end
-end
-
-# `branches` holds `template name => generated target` pairs, one vector per value.
-function group_by_template(branches)
-    pairs = reduce(vcat, branches; init = Pair{Symbol, Target}[])
-    bases = unique(first.(pairs))
-    groups = map(b -> Target[last(p) for p in pairs if first(p) == b], bases)
-    return NamedTuple{Tuple(bases)}(Tuple(groups))
 end

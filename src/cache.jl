@@ -36,62 +36,8 @@ struct LocalCache <: Cache
 end
 LocalCache(root::AbstractString) = LocalCache(abspath(String(root)))
 
-## Preferences
-
-"""
-    cache_preference() -> Bool
-
-Whether the historical cache is enabled by default: the `cache` preference of
-Archer (e.g. in `LocalPreferences.toml`), or `false`.
-"""
-function cache_preference()
-    val = Preferences.load_preference(@__MODULE__, "cache", false)
-    val isa Bool && return val
-    throw(ArgumentError(
-        "the `cache` preference of Archer must be a boolean, got `$(repr(val))`",
-    ))
-end
-
-"""
-    cache_dir_preference(store) -> String
-
-Directory of the local cache for `store`: the `cache_dir` preference of Archer
-(relative to the project root if not absolute), or `<store>/cache` when unset.
-"""
-function cache_dir_preference(store::Store)
-    path = Preferences.load_preference(@__MODULE__, "cache_dir", "")
-    (path === nothing || path == "") && return joinpath(store.root, "cache")
-    path isa AbstractString ||
-        throw(ArgumentError(
-            "the `cache_dir` preference of Archer must be a path, got `$(repr(path))`",
-        ))
-    expanded = expanduser(String(path))::String
-    isabspath(expanded) && return normpath(expanded)
-    return normpath(joinpath(project_root(), expanded))
-end
-
-"""
-    cache_keep_last_preference() -> Union{Nothing, Int}
-
-How many cached versions per target to keep automatically after `tar_make`:
-the `cache_keep_last` preference of Archer (a non-negative integer), or
-`nothing` (no automatic pruning).
-"""
-function cache_keep_last_preference()
-    val = Preferences.load_preference(@__MODULE__, "cache_keep_last", nothing)
-    val === nothing && return nothing
-    (val isa Integer && !(val isa Bool) && val >= 0) && return Int(val)
-    throw(ArgumentError(
-        "the `cache_keep_last` preference of Archer must be a non-negative integer, got `$(repr(val))`",
-    ))
-end
-
-function resolve_cache_dir(store::Store, cache_dir::Union{Nothing, AbstractString})
-    cache_dir === nothing && return cache_dir_preference(store)
-    expanded = expanduser(String(cache_dir))::String
-    isabspath(expanded) && return normpath(expanded)
-    return normpath(joinpath(project_root(), expanded))
-end
+resolve_cache_dir(store::Store, cache_dir::Nothing) = cache_dir_preference(store)
+resolve_cache_dir(::Store, cache_dir::AbstractString) = expand_relative_dir(cache_dir)
 
 """
     open_cache(store; cache = nothing, cache_dir = nothing) -> Union{Nothing, Cache}
@@ -201,20 +147,14 @@ extra disk space, safe because objects are never mutated in place), falling
 back to a copy across filesystems.
 """
 function link_or_copy_atomic(src::AbstractString, dest::AbstractString)
-    mkpath(dirname(dest))
-    tmp = dest * ".tmp-" * string(rand(UInt32); base = 16)
-    try
+    return atomic_write(dest) do tmp
         try
             Base.Filesystem.hardlink(src, tmp)
         catch e
             e isa Base.IOError || rethrow()
             cp(src, tmp; force = true)
         end
-        mv(tmp, dest; force = true)
-    finally
-        rm(tmp; force = true)
     end
-    return dest
 end
 
 cache_has_blob(c::LocalCache, value_hash::AbstractString, ext::AbstractString) = !isempty(
@@ -370,8 +310,7 @@ function restore_object_from_cache!(
     fmt = recorded_format(record)
     dest = object_path(store, key, fmt)
     cache_fetch_blob(cache, record.value_hash, ext, dest) || return false
-    others = filter(!=(dest), object_files(store, key))
-    foreach(f -> rm(f; force = true), others)
+    remove_other_formats!(store, key, dest)
     sig = object_signature(dest)
     write_meta(store, key, update(record; object_signature = sig))
     cache_touch(cache, key, ahash; now)
@@ -383,16 +322,7 @@ function active_store_blobs(store::Store)
     blobs = Set{Tuple{String, String}}()
     for key in meta_keys(store)
         record = read_meta(store, key)
-        record === nothing && continue
-        ext = format_extension(record)
-        ext === nothing && continue
-        if !isempty(record.branches)
-            for bh in record.branch_hashes
-                isempty(bh) || push!(blobs, (bh, ext))
-            end
-        elseif !isempty(record.value_hash)
-            push!(blobs, (record.value_hash, ext))
-        end
+        record === nothing || union!(blobs, record_blobs(record))
     end
     return blobs
 end
@@ -699,64 +629,6 @@ function Base.show(io::IO, s::RestoreSummary)
     )
 end
 
-function restore_pattern_elements(store::Store, up::Target, t::Target)
-    record = read_meta(store, up.name)
-    record === nothing && return nothing
-    if up.pattern !== nothing
-        return [
-            PatternElement(id, h)
-            for (id, h) in zip(record.branches, record.branch_hashes)
-        ]
-    end
-    hashes = if is_external(up)
-        record.file_scalar && return nothing
-        file_element_hashes(record)
-    elseif record.elements_recorded
-        record.element_hashes
-    else
-        has_object(store, up.name) || return nothing
-        hs = element_hashes(read_object(store, up.name))::Vector{String}
-        write_meta(
-            store,
-            up.name,
-            update(record; element_hashes = hs, elements_recorded = true),
-        )
-        hs
-    end
-    return [PatternElement(id, h) for (id, h) in zip(branch_ids(hashes), hashes)]
-end
-
-function restore_pattern_branches(p::Pipeline, store::Store, t::Target)
-    cache_els = Dict{Symbol, Vector{PatternElement}}()
-    for name in pattern_names(t.pattern)
-        els = restore_pattern_elements(store, get_target(p, name), t)
-        els === nothing && return nothing
-        cache_els[name] = els
-    end
-    combos = select_combinations(t.pattern, name -> cache_els[name], resolve_seed(p, t))
-    if all(c -> length(c) == 1, combos)
-        return [Branch(only(c).element.id, only(c).element.hash, c) for c in combos]
-    end
-    hashes = disambiguate([
-        canonical_hash(Tuple(pick.element.hash for pick in c))
-        for c in combos
-    ])
-    return [Branch(id, h, c) for (id, h, c) in zip(branch_ids(hashes), hashes, combos)]
-end
-
-function restore_branch_dep_hashes(
-    t::Target,
-    b::Branch,
-    dep_hashes::AbstractDict{Symbol, String},
-)
-    function dep_hash(d)
-        hashes = [pick.element.hash for pick in b.picks if pick.name == d]
-        isempty(hashes) && return dep_hashes[d]
-        return length(hashes) == 1 ? only(hashes) : canonical_hash(Tuple(hashes))
-    end
-    return Dict{Symbol, String}(d => dep_hash(d) for d in t.deps)
-end
-
 function restore_branching_from_cache!(
     p::Pipeline,
     store::Store,
@@ -769,13 +641,19 @@ function restore_branching_from_cache!(
     parent_rec::Record;
     now::Dates.DateTime = Dates.now(Dates.UTC),
 )
-    elements = restore_pattern_branches(p, store, t)
+    elements = pattern_branches(
+        p,
+        store,
+        t,
+        name -> has_object(store, name) ? read_object(store, name) : nothing;
+        strict = false,
+    )
     elements === nothing && return false
     [el.id for el in elements] == parent_rec.branches || return false
     branch_plans = Tuple{String, String, Record}[]
     for (el, expected_hash) in zip(elements, parent_rec.branch_hashes)
         key = "$(t.name)/$(el.id)"
-        b_deps = restore_branch_dep_hashes(t, el, dep_hashes)
+        b_deps = branch_dep_hashes(t, el, dep_hashes)
         b_seed = seed_string(resolve_seed(p, t, key))
         b_ah = action_hash(t, cmd, code, b_deps; seed = b_seed, key)
         b_rec = lookup_cached(cache, t, b_ah; key, now)
@@ -842,58 +720,49 @@ function restore_pipeline(
                 push!(summary.uncached, (; name, reason = :upstream_outdated))
                 continue
             end
-            dep_hashes = Dict{Symbol, String}(
-                d => get(known_hashes, d, stored_value_hash(s, d))
-                for d in t.deps
-            )
-            cmd = command_hash(t)
-            code = code_hash(discovery, t)
-            seed_str = seed_string(resolve_seed(p, t))
-            reason = outdated_reason(
+            status = evaluate_target_status(
+                p,
                 s,
+                c,
+                discovery,
+                invalidated,
+                rootdir,
                 t,
-                cmd,
-                code,
-                dep_hashes;
-                seed = seed_str,
-                root = rootdir,
+                known_hashes;
                 refresh_signatures = true,
             )
-            if reason === nothing
-                known_hashes[name] = stored_value_hash(s, name)
+            if status.reason === nothing
+                known_hashes[name] = status.value_hash
                 push!(summary.skipped, name)
                 continue
             end
             restored_ok = false
-            if c !== nothing && !(name in invalidated) && can_read_cache(t, cmd, reason)
-                ah = action_hash(t, cmd, code, dep_hashes; seed = seed_str)
-                cached = lookup_cached(c, t, ah)
-                if cached !== nothing
-                    restored_ok = if t.pattern !== nothing
-                        restore_branching_from_cache!(
-                            p,
-                            s,
-                            c,
-                            t,
-                            cmd,
-                            code,
-                            dep_hashes,
-                            ah,
-                            cached,
-                        )
-                    else
-                        restore_object_from_cache!(s, c, name, ah, cached)
-                    end
-                    if restored_ok
-                        known_hashes[name] = cached.value_hash
-                        push!(summary.restored, name)
-                        println(io, styled"{info:↺ $name (cached)}")
-                    end
+            if status.cached !== nothing && c !== nothing
+                ah, cached = status.cached
+                restored_ok = if t.pattern !== nothing
+                    restore_branching_from_cache!(
+                        p,
+                        s,
+                        c,
+                        t,
+                        status.cmd,
+                        status.code,
+                        status.dep_hashes,
+                        ah,
+                        cached,
+                    )
+                else
+                    restore_object_from_cache!(s, c, name, ah, cached)
+                end
+                if restored_ok
+                    known_hashes[name] = cached.value_hash
+                    push!(summary.restored, name)
+                    println(io, styled"{info:↺ $name (cached)}")
                 end
             end
             if !restored_ok
                 push!(uncached_set, name)
-                push!(summary.uncached, (; name, reason))
+                push!(summary.uncached, (; name, reason = status.reason))
             end
         end
         return summary
@@ -907,16 +776,7 @@ end
 Restore cached targets for a pipeline loaded from its script: `pipeline` names
 it, `script` gives its script, and without either it is the current pipeline.
 """
-function tar_restore(;
-    pipeline::Union{Nothing, Symbol} = nothing,
-    script::Union{Nothing, AbstractString} = nothing,
-    store::Union{Nothing, Store, AbstractString} = nothing,
-    root::Union{Nothing, AbstractString} = nothing,
-    kwargs...,
-)
-    chosen = load_chosen(; pipeline, script, store, root)
-    return tar_restore(chosen.pipeline; store = chosen.store, root, kwargs...)
-end
+tar_restore(; kwargs...) = on_chosen(tar_restore; kwargs...)
 
 ## Tests
 

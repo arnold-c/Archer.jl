@@ -41,17 +41,6 @@ tar_pipeline(ts...; track = [], seed::Integer = 0) = Pipeline(
     Int(seed),
 )
 
-flatten_targets(t::Target) = Target[t]
-flatten_targets(ts::Union{AbstractVector, Tuple}) = reduce(
-    vcat,
-    (flatten_targets(t) for t in ts);
-    init = Target[],
-)
-flatten_targets(ts::NamedTuple) = flatten_targets(Tuple(ts))
-flatten_targets(x) = throw(ArgumentError(
-    "tar_pipeline() accepts targets or collections of targets, got `$(typeof(x))`",
-))
-
 function Pipeline(targets::Vector{Target}, track::Vector{Any} = Any[], seed::Int = 0)
     index = build_index(targets)
     check_dependencies(targets, index)

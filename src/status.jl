@@ -58,16 +58,7 @@ end
 without either it is the current pipeline (see [`tar_make`](@ref)); its store
 is the pipeline's unless `store` is given.
 """
-function tar_status(;
-    pipeline::Union{Nothing, Symbol} = nothing,
-    script::Union{Nothing, AbstractString} = nothing,
-    store::Union{Nothing, Store, AbstractString} = nothing,
-    root::Union{Nothing, AbstractString} = nothing,
-    kwargs...,
-)
-    chosen = load_chosen(; pipeline, script, store, root)
-    return tar_status(chosen.pipeline; store = chosen.store, root, kwargs...)
-end
+tar_status(; kwargs...) = on_chosen(tar_status; kwargs...)
 
 listed_names(l::TargetList) = Symbol[n for c in l.components for s in c for n in s]
 
