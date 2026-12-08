@@ -238,7 +238,7 @@ end
 function format_extension(record)
     name = Symbol(record.format)
     any(f -> f === name, available_formats()) || return nothing
-    return extension(storage_format(Val(name)))
+    return String(extension(storage_format(Val(name))))
 end
 
 meta_path(s::Store, key) = key_path(s, "meta", key, ".toml")
@@ -297,7 +297,7 @@ Write `value` into the store's content-addressed blob store in `format` and
 atomically point `key` to that blob. Returns the blob's path.
 """
 function write_object(s::Store, key, value; format::StorageFormat = DEFAULT_FORMAT)
-    ext = extension(format)
+    ext = String(extension(format))::String
     blobs_dir = s.blobs isa LocalBlobStore ? s.blobs.root : joinpath(s.root, "blobs")
     mkpath(blobs_dir)
     tmp = joinpath(blobs_dir, ".tmp-" * string(rand(UInt64); base = 16) * "." * ext)

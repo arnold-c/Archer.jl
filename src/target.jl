@@ -93,7 +93,7 @@ function target(
     retry_delay::Real = 0,
 )
     validate_name(name)
-    is_external_format(format) || resolve_format(format)
+    resolve_target_format(format)
     (cue isa CueRule || cue in CUES) ||
         throw(ArgumentError(
             "target `$name`: cue must be one of $CUES or a cue value (cue_age, cue_force, Cue), got `$cue`",

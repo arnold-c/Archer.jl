@@ -47,8 +47,9 @@ function outdated_reason(
     is_forced(t.cue) && return :condition
     cmd.hash === nothing && return :no_source
     record = read_meta(store, key)
-    stored = if is_external(t)
-        record !== nothing && external_exists(resolve_external(t.format), root, record)
+    fmt = resolve_target_format(t.format)
+    stored = if fmt isa ExternalFormat
+        record !== nothing && external_exists(fmt, root, record)
     elseif t.pattern !== nothing && key == t.name
         # a branching target, not one branch
         record !== nothing && all(id -> has_object(store, "$(t.name)/$id"), record.branches)
@@ -57,7 +58,7 @@ function outdated_reason(
     end
     # objects in a format tied to the Julia version cannot be read after an
     # upgrade; without a record (e.g. after tar_invalidate) the version is unknown
-    if stored && !is_external(t) && version_bound(resolve_format(t.format))
+    if stored && fmt isa StorageFormat && version_bound(fmt)
         stored = record !== nothing && record.julia_version == string(VERSION)
     end
     t.cue == :never && stored && return nothing
@@ -91,9 +92,8 @@ function outdated_reason(
         ) && return :import_changed
     end
     checks(t.cue, :file) || return nothing
-    if is_external(t)
-        ext_fmt = resolve_external(t.format)
-        external_changed(ext_fmt, root, record) && return external_reason(ext_fmt)
+    if fmt isa ExternalFormat
+        external_changed(fmt, root, record) && return external_reason(fmt)
     end
     return nothing
 end
@@ -213,11 +213,12 @@ function tar_outdated(
                 t,
                 known_hashes,
             )
+            cached = status.cached
             if status.reason === nothing
                 known_hashes[name] = status.value_hash
                 nothing
-            elseif status.cached !== nothing
-                known_hashes[name] = status.cached[2].value_hash
+            elseif cached !== nothing
+                known_hashes[name] = cached[2].value_hash
                 :cached
             else
                 status.reason

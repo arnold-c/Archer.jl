@@ -508,4 +508,10 @@ function Archer.open_interactive(fig::Figure)
     return fig
 end
 
+function visnetwork(data::NetworkData; figure_size, interactive::Union{Nothing, Bool})
+    interactive = something(interactive, Archer.interactive_backend())
+    fig, _ = Archer.network_figure(data; figure_size, interactive)
+    return interactive ? Archer.open_interactive(fig) : fig
+end
+
 end

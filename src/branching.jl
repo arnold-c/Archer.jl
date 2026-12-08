@@ -105,14 +105,15 @@ function pattern_elements(
             for (id, h) in zip(record.branches, record.branch_hashes)
         ]
     end
-    hashes = if is_external(up)
+    up_fmt = resolve_target_format(up.format)
+    hashes = if up_fmt isa ExternalFormat
         if record.file_scalar
             strict && error(
                 "target `$(up.name)` is the pattern of `$(t.name)`, so it must return a vector of paths",
             )
             return nothing
         end
-        external_element_hashes(resolve_external(up.format), record)
+        external_element_hashes(up_fmt, record)
     elseif record.elements_recorded
         record.element_hashes
     else
@@ -152,13 +153,15 @@ function pattern_branches(
     load_value;
     strict::Bool = true,
 )
+    pat = t.pattern
+    pat === nothing && return Branch[]
     cached_els = Dict{Symbol, Vector{PatternElement}}()
-    for name in pattern_names(t.pattern)
+    for name in pattern_names(pat)
         els = pattern_elements(store, get_target(p, name), t, load_value; strict)
         els === nothing && return nothing
         cached_els[name] = els
     end
-    combos = select_combinations(t.pattern, name -> cached_els[name], resolve_seed(p, t))
+    combos = select_combinations(pat, name -> cached_els[name], resolve_seed(p, t))
     if all(c -> length(c) == 1, combos)
         return [Branch(only(c).element.id, only(c).element.hash, c) for c in combos]
     end

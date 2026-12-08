@@ -248,11 +248,15 @@ function resolve_format(name::Symbol)
     throw(ArgumentError("unknown storage format `:$name`; $hint"))
 end
 
+"Resolve a target's `format` (symbol, `StorageFormat`, or `ExternalFormat`) to its concrete format struct."
+resolve_target_format(f::StorageFormat) = resolve_format(f)
+resolve_target_format(f::ExternalFormat) = f
+resolve_target_format(name::Symbol) = has_external_format(name) ?
+    external_format(Val(name)) :
+    resolve_format(name)
+
 "How target `t`'s format is recorded in its metadata."
-function record_format(t)
-    is_external(t) && return string(format_name(resolve_external(t.format)))
-    return string(format_name(resolve_format(t.format)))
-end
+record_format(t) = string(format_name(resolve_target_format(t.format)))
 
 "Record fields describing format `f`: its name, a hash of it, and its options."
 format_fields(f::StorageFormat) = (
@@ -266,9 +270,7 @@ format_fields(f::ExternalFormat) = (
     format_options = format_options(f),
 )
 "Record fields describing target `t`'s format."
-format_fields(t) = is_external(t) ?
-    format_fields(resolve_external(t.format)) :
-    format_fields(resolve_format(t.format))
+format_fields(t) = format_fields(resolve_target_format(t.format))
 
 """
     same_format(record, t)

@@ -366,16 +366,15 @@ function tar_visnetwork(
         error(
             "tar_visnetwork needs a Makie backend; load one first, e.g. `using CairoMakie`",
         )
-    Base.get_extension(@__MODULE__, :ArcherMakieExt) !== nothing ||
+    ext = Base.get_extension(@__MODULE__, :ArcherMakieExt)
+    ext === nothing &&
         error(
             "Makie is loaded but Archer's plotting extension is not. The active environment's " *
                 "Manifest.toml may record out-of-date extension information for Archer (common when " *
                 "Archer is `dev`ed by path): run `import Pkg; Pkg.resolve()` and restart Julia.",
         )
     data = network_data(p; names, descendants, status, store, root)
-    interactive = something(interactive, interactive_backend())
-    fig, _ = network_figure(data; figure_size, interactive)
-    return interactive ? open_interactive(fig) : fig
+    return ext.visnetwork(data; figure_size, interactive)
 end
 """
     tar_visnetwork(; pipeline = nothing, script = nothing, store = nothing, kwargs...)

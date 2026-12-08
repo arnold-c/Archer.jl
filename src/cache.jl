@@ -125,8 +125,9 @@ function action_hash(
             by = first,
         ) :
         Pair{String, String}[]
+    fmt = resolve_target_format(t.format)
     version_dependent = cmd.kind === :lowered ||
-        (!is_external(t) && version_bound(resolve_format(t.format)))
+        (fmt isa StorageFormat && version_bound(fmt))
     pattern_hash = t.pattern === nothing ? "" : canonical_hash(t.pattern)
     payload = (
         version = 1,

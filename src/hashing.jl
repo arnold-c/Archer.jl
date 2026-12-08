@@ -172,7 +172,10 @@ closure_captures(r::RepCommand) = (closure_captures(r.command), r.reps)
 # Whether a target stores files or an object. (Recorded as `:jld2` for objects so
 # that hashes from before storage formats existed stay valid; the storage format
 # itself is tracked separately, as `:format_changed`.)
-target_kind(t::Target) = is_external(t) ? format_name(resolve_external(t.format)) : :jld2
+function target_kind(t::Target)
+    fmt = resolve_target_format(t.format)
+    return fmt isa ExternalFormat ? format_name(fmt) : :jld2
+end
 
 """
     command_hash(t::Target)

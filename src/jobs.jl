@@ -252,17 +252,20 @@ value hash, and any extra record fields (a file target keeps no object).
 """
 function persist_value(job::Job, value)
     t = job.target
+    fmt = resolve_target_format(t.format)
     if job.branch > 0
-        path = write_job_object(job, value)
+        fmt isa ExternalFormat &&
+            error("branching target `$(t.name)` cannot use external format `$(format_name(fmt))`")
+        path = write_job_object(job, value, fmt)
         bh = first(split(basename(path), '.'))
         return value,
             object_hash(value, path; content_hash = bh),
             (; object_signature = object_signature(path), blob_hash = String(bh))
     end
-    if is_external(t)
-        return external_persist(resolve_external(t.format), job, value)
+    if fmt isa ExternalFormat
+        return external_persist(fmt, job, value)
     end
-    path = write_job_object(job, value)
+    path = write_job_object(job, value, fmt)
     bh = String(first(split(basename(path), '.')))
     stored = (; object_signature = object_signature(path), blob_hash = bh)
     if job.pattern_use !== nothing && t.pattern === nothing
@@ -280,13 +283,8 @@ function persist_value(job::Job, value)
     return value, object_hash(value, path; content_hash = bh), stored
 end
 
-function write_job_object(job::Job, value)
-    path = write_object(
-        job.store,
-        job.key,
-        value;
-        format = resolve_format(job.target.format),
-    )
+function write_job_object(job::Job, value, fmt::StorageFormat)
+    path = write_object(job.store, job.key, value; format = fmt)
     fault_point(:object_written, job.key)
     return path
 end
