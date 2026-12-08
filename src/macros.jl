@@ -192,7 +192,7 @@ const TARGET_OPTIONS = (
     :retry_delay,
 )
 const REP_OPTIONS = (:batches, :reps, filter(!=(:pattern), TARGET_OPTIONS)...)
-const PIPELINE_OPTIONS = (:track, :seed)
+const PIPELINE_OPTIONS = (:track, :seed, :ignore)
 
 # Dispatch: `in` compares with `==`, which inference allows to be `missing` for
 # the untyped left side of an option
@@ -647,7 +647,7 @@ pipeline_keywords(options) = Expr(
     map(options) do opt
         (Meta.isexpr(opt, :(=)) && is_option(opt.args[1], PIPELINE_OPTIONS)) ||
             error(
-                "@pipeline accepts only `track = [...]` and `seed = ...` options before its block, got `$opt`",
+                "@pipeline accepts only `track = [...]`, `seed = ...` and `ignore = [...]` options before its block, got `$opt`",
             )
         return Expr(:kw, opt.args[1], opt.args[2])
     end...,

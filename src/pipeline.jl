@@ -25,30 +25,48 @@ struct Pipeline
     track::Vector{Any}
     groups::Dict{Symbol, Vector{Symbol}}
     seed::Int
+    ignore::Vector{Any}
 end
 
 """
-    tar_pipeline(targets...; track = [], seed = 0)
+    tar_pipeline(targets...; track = [], seed = 0, ignore = [])
 
 Build a [`Pipeline`](@ref). Arguments may be targets, [`@targets`](@ref)
 fragments or (nested) collections of them, so comprehensions and
 [`tar_map`](@ref) results can be passed directly. `seed` is the pipeline seed:
-changing it rebuilds every target with `seed = :auto`.
+changing it rebuilds every target with `seed = :auto`. `ignore` lists globals,
+modules, functions, or `(Module, :name)` pairs to exclude from code dependency
+hashing (such as loggers or runtime caches).
 """
-tar_pipeline(ts...; track = [], seed::Integer = 0) = Pipeline(
+tar_pipeline(ts...; track = [], seed::Integer = 0, ignore = []) = Pipeline(
     assemble(declarations(ts)),
     collect(Any, track),
     Int(seed),
+    collect(Any, ignore),
 )
 
-function Pipeline(targets::Vector{Target}, track::Vector{Any} = Any[], seed::Int = 0)
+function Pipeline(
+    targets::Vector{Target},
+    track::Vector{Any} = Any[],
+    seed::Int = 0,
+    ignore::Vector{Any} = Any[],
+)
     index = build_index(targets)
     check_dependencies(targets, index)
     check_patterns(targets)
     check_reports(targets)
     graph = build_graph(targets, index)
     order = build_order(targets, graph)
-    return Pipeline(targets, index, graph, order, track, build_groups(targets, index), seed)
+    return Pipeline(
+        targets,
+        index,
+        graph,
+        order,
+        track,
+        build_groups(targets, index),
+        seed,
+        ignore,
+    )
 end
 
 function build_groups(targets, index)

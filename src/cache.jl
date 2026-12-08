@@ -709,7 +709,7 @@ function restore_pipeline(
     return with_store_lock(s, "tar_restore") do
         selected = selected_order(p, names)
         invalidated = invalidated_targets(s)
-        discovery = Discovery(user_roots(rootdir, p.track))
+        discovery = pipeline_discovery(p, rootdir)
         summary = RestoreSummary()
         known_hashes = Dict{Symbol, String}()
         uncached_set = Set{Symbol}()

@@ -79,7 +79,55 @@ struct MethodInfo
 end
 
 """
-    Discovery(roots)
+    Archer.ignore_dep(mod::Module, name::Symbol) -> Bool
+
+Extension point: return `true` to exclude binding `(mod, name)` (for example a
+logger or runtime cache) from code dependency hashing.
+"""
+ignore_dep(::Module, ::Symbol) = false
+
+struct IgnoreSpec
+    modules::Set{Module}
+    names::Set{Symbol}
+    bindings::Set{Tuple{Module, Symbol}}
+    values::Base.IdSet{Any}
+end
+function IgnoreSpec(entries)
+    modules = Set{Module}()
+    names = Set{Symbol}()
+    bindings = Set{Tuple{Module, Symbol}}()
+    values = Base.IdSet{Any}()
+    for e in entries
+        if e isa Module
+            push!(modules, e)
+        elseif e isa Symbol
+            push!(names, e)
+        elseif e isa Tuple{Module, Symbol}
+            push!(bindings, e)
+        elseif e isa Pair{Module, Symbol}
+            push!(bindings, (e.first, e.second))
+        else
+            push!(values, e)
+        end
+    end
+    return IgnoreSpec(modules, names, bindings, values)
+end
+
+function is_ignored_binding(spec::IgnoreSpec, mod::Module, name::Symbol)
+    ignore_dep(mod, name) && return true
+    name in spec.names && return true
+    (mod, name) in spec.bindings && return true
+    m = mod
+    while true
+        m in spec.modules && return true
+        parent = parentmodule(m)
+        parent === m && return false
+        m = parent
+    end
+end
+
+"""
+    Discovery(roots, ignore = Any[])
 
 Per-run memo for code discovery: parsed methods are shared by all targets, and
 `files` collects every user source file reached (for the stale-session check).
@@ -88,11 +136,17 @@ struct Discovery
     roots::Vector{String}
     infos::Dict{Method, MethodInfo}
     files::Set{String}
+    ignore::IgnoreSpec
 end
-Discovery(roots::Vector{String}) = Discovery(
+Discovery(roots::Vector{String}, ignore = Any[]) = Discovery(
     roots,
     Dict{Method, MethodInfo}(),
     Set{String}(),
+    ignore isa IgnoreSpec ? ignore : IgnoreSpec(ignore),
+)
+pipeline_discovery(p::Pipeline, root::AbstractString) = Discovery(
+    user_roots(root, p.track),
+    p.ignore,
 )
 
 ## Collecting the names an expression refers to
@@ -302,6 +356,7 @@ end
 function enqueue!(w::Walk, m::Method)
     m in w.seen_methods && return nothing
     is_user_method(m, w.d.roots) || return nothing
+    is_ignored_binding(w.d.ignore, m.module, m.name) && return nothing
     push!(w.seen_methods, m)
     push!(w.queue, m)
     return nothing
@@ -354,16 +409,19 @@ end
 function consider_binding!(w::Walk, mod::Module, name::Symbol)
     (mod, name) in w.seen_bindings && return nothing
     push!(w.seen_bindings, (mod, name))
+    is_ignored_binding(w.d.ignore, mod, name) && return nothing
     latest_isdefined(mod, name) || return nothing
     v = latest_getglobal(mod, name)
+    v in w.d.ignore.values && return nothing
     v isa Module && return nothing
     if v isa Type
         consider_type!(w, v)
         return nothing
     end
+    owner = Base.invokelatest(Base.binding_module, mod, name)
+    is_ignored_binding(w.d.ignore, owner, name) && return nothing
     enqueue_user_methods!(w, v)
     v isa Function && consider_captures!(w, v)
-    owner = Base.invokelatest(Base.binding_module, mod, name)
     if !(v isa Function) && is_user_module(owner, w.d.roots)
         push!(w.entries, "value:$owner.$name=$(canonical_hash(v))")
         consider_type!(w, typeof(v))
@@ -966,5 +1024,21 @@ end
         d = Discovery(user_roots(dir, Any[]))
         @test code_hash(d, Base.invokelatest(getproperty, m1, :t)) !=
             code_hash(d, Base.invokelatest(getproperty, m2, :t))
+    end
+end
+
+
+@testitem "pipeline ignore excludes noisy globals and functions from code_hash" setup = [
+    SourceFixtures,
+] begin
+    mktempdir() do dir
+        code(cache_val) = """
+        const NOISE = $cache_val
+        p = @pipeline ignore = [:NOISE] begin
+            @target a = (NOISE; 42)
+        end
+        """
+        @test build_source(code(1), dir).built == [:a]
+        @test isempty(build_source(code(2), dir).built)
     end
 end

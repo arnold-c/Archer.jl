@@ -198,7 +198,7 @@ function tar_outdated(
     c = open_cache(s; cache, cache_dir)
     invalidated = invalidated_targets(s)
     rootdir = something(root, project_root())
-    discovery = Discovery(user_roots(rootdir, p.track))
+    discovery = pipeline_discovery(p, rootdir)
     outdated = Dict{Symbol, Symbol}()
     known_hashes = Dict{Symbol, String}()
     result = NamedTuple{(:name, :reason), Tuple{Symbol, Symbol}}[]

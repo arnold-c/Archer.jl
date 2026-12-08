@@ -168,7 +168,7 @@ end
 function worker_hashes(script::AbstractString, root::AbstractString)
     cd(root)
     p = worker_pipeline(script)
-    discovery = Discovery(user_roots(root, p.track))
+    discovery = pipeline_discovery(p, root)
     return Dict(
         t.name => (something(command_hash(t).hash, ""), code_hash(discovery, t))
         for t in p.targets

@@ -430,7 +430,7 @@ function build_pipeline(p::Pipeline;
             Set{Symbol}(),
             invalidated_targets(s),
             open_display(progress, io, [get_target(p, n) for n in selected]),
-            Discovery(user_roots(rootdir, p.track)),
+            pipeline_discovery(p, rootdir),
             Dict{Symbol, CommandHash}(),
             Dict{Symbol, String}(),
             Dict{Symbol, Any}(),
