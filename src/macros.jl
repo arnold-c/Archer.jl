@@ -240,6 +240,27 @@ end
 
 is_macro_line(ex, name) = Meta.isexpr(ex, :macrocall) && ex.args[1] === Symbol(name)
 
+const BLOCK_MACROS = (
+    Symbol("@target"),
+    Symbol("@rep"),
+    Symbol("@quarto"),
+    Symbol("@map"),
+)
+
+function qualified_block_macro(ex)
+    call = Meta.isexpr(ex, :do) ? ex.args[1] : ex
+    Meta.isexpr(call, :macrocall) || return nothing
+    head = call.args[1]
+    if Meta.isexpr(head, :.) &&
+            length(head.args) == 2 &&
+            head.args[1] === :Archer &&
+            head.args[2] isa QuoteNode
+        name = head.args[2].value
+        name isa Symbol && name in BLOCK_MACROS && return name
+    end
+    return nothing
+end
+
 # `f(x) = ...` defines a function, which belongs outside the block.
 is_assignment(ex) = Meta.isexpr(ex, :(=)) && !Meta.isexpr(ex.args[1], (:call, :where))
 
@@ -295,6 +316,11 @@ function parse_map_body(body, arguments::Expr)
 end
 
 function parse_line(ex, line::LineNumberNode)
+    q = qualified_block_macro(ex)
+    q !== nothing && error(
+        location_prefix(line) *
+            "write `$q`, not `Archer.$q`, inside @pipeline/@targets",
+    )
     is_macro_line(ex, "@target") && return parse_target_line(ex, line)
     is_macro_line(ex, "@rep") && return parse_target_line(ex, line; kind = :rep)
     is_macro_line(ex, "@quarto") && return parse_quarto_line(ex, line)
@@ -1131,6 +1157,22 @@ end
     )
     @test_throws "begin ... end" Core.eval(m, :(@pipeline 5))
     @test_throws "begin ... end" Core.eval(m, :(@targets 5))
+    @test_throws "write `@target`, not `Archer.@target`, inside @pipeline/@targets" Core.eval(
+        m,
+        Meta.parse("@pipeline begin\n    Archer.@target a = 1\nend"),
+    )
+    @test_throws "write `@rep`, not `Archer.@rep`, inside @pipeline/@targets" Core.eval(
+        m,
+        Meta.parse("@pipeline begin\n    Archer.@rep a = 1 batches = 1 reps = 1\nend"),
+    )
+    @test_throws "write `@quarto`, not `Archer.@quarto`, inside @pipeline/@targets" Core.eval(
+        m,
+        Meta.parse("@pipeline begin\n    Archer.@quarto \"report.qmd\"\nend"),
+    )
+    @test_throws "write `@map`, not `Archer.@map`, inside @pipeline/@targets" Core.eval(
+        m,
+        Meta.parse("@targets begin\n    Archer.@map([1, 2]) do x\n        @target a = x\n    end\nend"),
+    )
 end
 
 @testitem "macro pipelines build, and editing one line rebuilds only its descendants" setup = [
