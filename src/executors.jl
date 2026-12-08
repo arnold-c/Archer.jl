@@ -150,15 +150,23 @@ Base.showerror(io::IO, e::RemoteTargetError) = print(io, e.msg)
 struct Unloaded end
 
 const WORKER_PIPELINES = Dict{String, Pipeline}()
+const WORKER_SCRIPT_HASHES = Dict{String, UInt}()
 
-worker_pipeline(script::AbstractString) = get!(
-    () -> load_pipeline(script),
-    WORKER_PIPELINES,
-    script,
-)
+function worker_pipeline(script::AbstractString)
+    key = String(script)
+    digest = isfile(key) ? hash(read(key)) : UInt(0)
+    if haskey(WORKER_PIPELINES, key) && get(WORKER_SCRIPT_HASHES, key, digest) == digest
+        return WORKER_PIPELINES[key]
+    end
+    p = load_pipeline(key)
+    WORKER_PIPELINES[key] = p
+    WORKER_SCRIPT_HASHES[key] = digest
+    return p
+end
 
 "Command and code hashes of every target, as a worker computes them."
 function worker_hashes(script::AbstractString, root::AbstractString)
+    cd(root)
     p = worker_pipeline(script)
     discovery = Discovery(user_roots(root, p.track))
     return Dict(
@@ -183,6 +191,7 @@ function run_remote(
     dep_hashes,
     pattern_use,
     slots,
+    target_seed = seed,
 )
     t = get_target(worker_pipeline(script), name)
     job = Job(
@@ -199,10 +208,11 @@ function run_remote(
         pattern_use,
         Store(store_root),
         root,
+        target_seed,
     )
     # the worker loaded the script after this function was compiled; a worker's
     # output is not the user's terminal, so its jobs count as concurrent (quiet)
-    run() = cd(() -> Base.invokelatest(execute_granted, job, slots), root)
+    run() = Base.invokelatest(execute_granted, job, slots)
     r = with(run, BUILD_JOBS => 2)
     failed(r) || return RemoteResult(
         r.value_hash,
@@ -241,7 +251,7 @@ function from_remote(job::Job, rr::RemoteResult)
         (;),
         rr.seconds,
         RemoteTargetError(rr.error),
-        nothing,
+        rr.traceback,
         rr.retried,
     )
 end

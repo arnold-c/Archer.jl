@@ -204,6 +204,7 @@ function plan_branching!(ctx::BuildContext, t::Target, cmd, code)
     )
     forced = t.name in ctx.forced
     bypass_cache = forced || (t.name in ctx.invalidated)
+    parent_seed = resolve_seed(ctx.pipeline, t)
     jobs = Job[]
     for (i, el) in enumerate(elements)
         key = "$(t.name)/$(el.id)"
@@ -256,6 +257,7 @@ function plan_branching!(ctx::BuildContext, t::Target, cmd, code)
                 nothing,
                 ctx.store,
                 ctx.root,
+                parent_seed,
             ),
         )
     end

@@ -12,6 +12,7 @@ inside the call Archer made, without Archer's or the `invokelatest` frames.
 """
 function user_frames(backtrace)
     backtrace === nothing && return String[]
+    backtrace isa Vector{String} && return backtrace
     frames = stacktrace(backtrace)
     # every target is called through `call_target`; what lies inside it is the user's
     ours(fr) = occursin("call_target", string(fr.func))
@@ -147,22 +148,43 @@ function save_workspace!(s::Store, r::JobResult)
     names = job.target.deps
     args = Any[job.args...]
     length(args) == length(names) || (args = Any[nothing for _ in names]) # not loaded
+    bt_str = r.backtrace === nothing ?
+        "" :
+        r.backtrace isa Vector{String} ?
+        join(r.backtrace, "\n") :
+        sprint(Base.show_backtrace, r.backtrace)
+    err_str = error_message(r.exception)
+    path = workspace_path(s, job.key)
+    # Fast path: save all arguments in a single JLD2 write without pre-testing each one.
+    try
+        atomic_write(path) do tmp
+            JLD2.jldsave(
+                tmp;
+                args = NamedTuple{Tuple(names)}(Tuple(args)),
+                seed = job.seed,
+                error = err_str,
+                backtrace = bt_str,
+                unsaved = String[],
+            )
+        end
+        return path
+    catch e
+        e isa InterruptException && rethrow()
+    end
+    # Fallback: identify individual unserializable arguments and replace with `nothing`.
     unsaved = String[]
     for (i, value) in enumerate(args)
         savable(value) && continue
         push!(unsaved, string(names[i]))
         args[i] = nothing
     end
-    path = workspace_path(s, job.key)
     atomic_write(path) do tmp
         JLD2.jldsave(
             tmp;
             args = NamedTuple{Tuple(names)}(Tuple(args)),
             seed = job.seed,
-            error = error_message(r.exception),
-            backtrace = r.backtrace === nothing ?
-                "" :
-                sprint(Base.show_backtrace, r.backtrace),
+            error = err_str,
+            backtrace = bt_str,
             unsaved,
         )
     end

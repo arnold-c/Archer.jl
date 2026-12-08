@@ -49,10 +49,11 @@ const SCRIPTS_LOCK = ReentrantLock()
 
 "Record that `m` holds the latest load of the pipeline script at `path`."
 function register_script!(path::AbstractString, m::Module)
+    key = normpath(abspath(path))
     lock(SCRIPTS_LOCK) do
-        old = get(LATEST_SCRIPTS, abspath(path), nothing)
+        old = get(LATEST_SCRIPTS, key, nothing)
         old === nothing || push!(SUPERSEDED_SCRIPTS, old)
-        LATEST_SCRIPTS[abspath(path)] = m
+        LATEST_SCRIPTS[key] = m
     end
     return m
 end
@@ -120,8 +121,21 @@ collect_refs!(refs, mod::Module, x::Symbol) = push!(refs, (mod, x))
 collect_refs!(refs, ::Module, x::GlobalRef) = push!(refs, (x.mod, x.name))
 collect_refs!(refs, ::Module, ::QuoteNode) = refs
 collect_refs!(refs, ::Module, _) = refs
+function collect_quote_interpolations!(collect_fn, refs, mod::Module, x)
+    x isa Expr || return refs
+    if x.head == :$
+        foreach(a -> collect_fn(refs, mod, a), x.args)
+    elseif x.head != :quote
+        foreach(a -> collect_quote_interpolations!(collect_fn, refs, mod, a), x.args)
+    end
+    return refs
+end
+
 function collect_refs!(refs, mod::Module, x::Expr)
-    x.head == :quote && return refs
+    if x.head == :quote
+        foreach(a -> collect_quote_interpolations!(collect_refs!, refs, mod, a), x.args)
+        return refs
+    end
     if x.head == :. && length(x.args) == 2
         lhs, rhs = x.args
         owner = resolve_module(mod, lhs)
@@ -166,7 +180,10 @@ expanded code no longer names.
 """
 collect_macro_refs!(refs, ::Module, _) = refs
 function collect_macro_refs!(refs, mod::Module, x::Expr)
-    x.head == :quote && return refs
+    if x.head == :quote
+        foreach(a -> collect_quote_interpolations!(collect_macro_refs!, refs, mod, a), x.args)
+        return refs
+    end
     x.head == :macrocall && collect_refs!(refs, mod, x.args[1]) # `@m` or `A.@m`
     foreach(a -> collect_macro_refs!(refs, mod, a), x.args)
     return refs
@@ -176,7 +193,7 @@ end
 # unexpanded source, because Base macros may expand differently across versions.
 function expand_for_refs(mod::Module, expr)
     try
-        return macroexpand(mod, expr)
+        return Base.invokelatest(macroexpand, mod, expr)
     catch e
         e isa InterruptException && rethrow()
         return expr
@@ -300,7 +317,7 @@ function type_hash(T::DataType)
     names = Base.datatype_fieldcount(T) === nothing ? Symbol[] : collect(fieldnames(T))
     return canonical_hash((
         stable_name(nameof(T)),
-        nameof(supertype(T)),
+        type_string(supertype(T)),
         names,
         [type_string(ft) for ft in T.types],
         [p isa Type ? type_string(p) : string(p) for p in T.parameters],
@@ -342,10 +359,53 @@ function consider_binding!(w::Walk, mod::Module, name::Symbol)
     enqueue_user_methods!(w, v)
     v isa Function && consider_captures!(w, v)
     owner = Base.invokelatest(Base.binding_module, mod, name)
-    if !(v isa Function) && is_user_module(owner, w.d.roots) && !(v in w.seen_values)
-        push!(w.seen_values, v)
+    if !(v isa Function) && is_user_module(owner, w.d.roots)
         push!(w.entries, "value:$owner.$name=$(canonical_hash(v))")
         consider_type!(w, typeof(v))
+        consider_nested_code!(w, v)
+    end
+    return nothing
+end
+
+# Walk functions/types nested inside global containers (tuples, named tuples,
+# dicts, vectors, user structs) so editing `helper` in `const STEPS = (a = helper,)`
+# invalidates targets that read `STEPS`.
+function consider_nested_code!(w::Walk, v)
+    (v isa Number || v isa AbstractString || v isa Symbol || v isa Char || v === nothing || v === missing) && return nothing
+    if v isa Type
+        consider_type!(w, v)
+        return nothing
+    elseif v isa Function
+        enqueue_user_methods!(w, v)
+        consider_captures!(w, v)
+        return nothing
+    elseif v isa Module
+        return nothing
+    end
+    # Only cycle-track mutable or composite containers; plain immutables can share values safely.
+    v in w.seen_values && return nothing
+    push!(w.seen_values, v)
+    if v isa Union{Tuple, NamedTuple}
+        foreach(x -> consider_nested_code!(w, x), v)
+    elseif v isa Pair
+        consider_nested_code!(w, v.first)
+        consider_nested_code!(w, v.second)
+    elseif v isa AbstractDict
+        for (k, val) in v
+            consider_nested_code!(w, k)
+            consider_nested_code!(w, val)
+        end
+    elseif v isa AbstractSet
+        foreach(x -> consider_nested_code!(w, x), v)
+    elseif v isa AbstractArray
+        eltype(v) <: Union{Number, AbstractString, Symbol, Char} && return nothing
+        for i in eachindex(v)
+            isassigned(v, i) && consider_nested_code!(w, v[i])
+        end
+    elseif isstructtype(typeof(v))
+        for i in 1:nfields(v)
+            isdefined(v, i) && consider_nested_code!(w, getfield(v, i))
+        end
     end
     return nothing
 end
@@ -394,7 +454,7 @@ end
 start_walk!(w::Walk, r::RepCommand, source) = start_walk!(w, r.command, source)
 function start_walk!(w::Walk, c::MacroCommand, source)
     foreach(m -> push!(w.d.files, String(m.file)), methods(c.body))
-    for (mod, name) in source_refs(c.mod, [source])
+    for (mod, name) in source_refs(c.mod, without_display([source]))
         # names the target takes as dependencies or from its scope: see below
         (mod === c.mod && name in c.refs) || consider_binding!(w, mod, name)
     end
@@ -463,11 +523,14 @@ end
 ## Sessions that run old code
 
 const LOADED_FILES = Dict{String, UInt}()
+const LOADED_FILES_LOCK = ReentrantLock()
 
 # Remember what each included file looked like when it was loaded.
 function record_include(::Module, path::String)
     try
-        LOADED_FILES[abspath(path)] = hash(read(path))
+        key = normpath(abspath(path))
+        digest = hash(read(path))
+        lock(() -> LOADED_FILES[key] = digest, LOADED_FILES_LOCK)
     catch e
         e isa InterruptException && rethrow()
     end
@@ -484,7 +547,7 @@ end
 
 # Lets tests pretend Revise is (not) loaded: JET, used in the same test processes,
 # loads Revise, which would otherwise switch the stale-session check off.
-const REVISE_OVERRIDE = Ref{Union{Nothing, Bool}}(nothing)
+const REVISE_OVERRIDE = ScopedValue{Union{Nothing, Bool}}(nothing)
 
 function revise_loaded()
     override = REVISE_OVERRIDE[]
@@ -493,15 +556,7 @@ function revise_loaded()
 end
 
 "Run `f()` as if Revise were (`assumed = true`) or were not loaded. For tests."
-function with_revise_assumed(f, assumed::Bool)
-    previous = REVISE_OVERRIDE[]
-    REVISE_OVERRIDE[] = assumed
-    try
-        return f()
-    finally
-        REVISE_OVERRIDE[] = previous
-    end
-end
+with_revise_assumed(f, assumed::Bool) = with(f, REVISE_OVERRIDE => assumed)
 
 "Bring a loaded Revise up to date so that loaded code matches the files on disk."
 function maybe_revise()
@@ -523,7 +578,7 @@ function stale_files(files)
     revise_loaded() && return String[]
     stale = String[]
     for f in sort!(collect(files))
-        loaded = get(LOADED_FILES, abspath(f), nothing)
+        loaded = lock(() -> get(LOADED_FILES, normpath(abspath(f)), nothing), LOADED_FILES_LOCK)
         loaded === nothing && continue
         (isfile(f) && hash(read(f)) != loaded) && push!(stale, f)
     end
@@ -895,5 +950,24 @@ end
         first_load = hash_of(load_pipeline(script))
         @test hash_of(load_pipeline(script)) == first_load
         @test hash_of(load_pipeline(script)) == first_load
+    end
+end
+
+
+@testitem "code_hash follows functions nested in global containers and keeps identical globals" setup = [
+    SourceFixtures,
+] begin
+    using Archer: Discovery, user_roots, code_hash
+    mktempdir() do dir
+        src(body) = """
+        helper(x) = $body
+        const STEPS = (step = helper,)
+        t = target(:a, () -> STEPS.step(1))
+        """
+        m1, _ = load_source(src("x + 1"); dir, name = "a.jl")
+        m2, _ = load_source(src("x + 2"); dir, name = "b.jl")
+        d = Discovery(user_roots(dir, Any[]))
+        @test code_hash(d, Base.invokelatest(getproperty, m1, :t)) !=
+            code_hash(d, Base.invokelatest(getproperty, m2, :t))
     end
 end

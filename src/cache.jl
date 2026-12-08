@@ -574,6 +574,14 @@ function maintenance_cache(
     return LocalCache(resolve_cache_dir(store, cache_dir))
 end
 
+"Human-readable location/name of cache `c` (for prompts and messages)."
+cache_description(c::LocalCache) = c.root
+cache_description(c::Cache) = string(typeof(c))
+
+"Hold a lock on `c` while running `f()` when `c` is a local cache."
+with_cache_lock(f, c::LocalCache, command::AbstractString) = with_dir_lock(f, c.root, command)
+with_cache_lock(f, ::Cache, ::AbstractString) = f()
+
 """
     tar_cache_prune(; keep_last = cache_keep_last_preference(), pipeline = nothing,
                     store = nothing, cache = nothing, cache_dir = nothing,
@@ -604,17 +612,16 @@ function tar_cache_prune(;
         ))
     s = as_store(store === nothing ? store_of(pipeline) : store)
     c = maintenance_cache(s; cache, cache_dir)
-    if isdir(s.root)
-        return with_store_lock(s, "tar_cache_prune") do
+    return with_store_lock(s, "tar_cache_prune") do
+        with_cache_lock(c, "tar_cache_prune") do
             cache_prune(
                 c;
                 keep_last = Int(keep_last),
-                protected_blobs = active_store_blobs(s),
+                protected_blobs = isdir(s.root) ? active_store_blobs(s) : Set{Tuple{String, String}}(),
                 dry_run,
             )
         end
     end
-    return cache_prune(c; keep_last = Int(keep_last), dry_run)
 end
 
 """
@@ -653,12 +660,13 @@ function tar_cache_clear(;
 )
     s = as_store(store === nothing ? store_of(pipeline) : store)
     c = maintenance_cache(s; cache, cache_dir)
-    run() = begin
-        (!ask || confirm("Clear the cache at $(c.root)?"; input, io)) || return false
-        cache_clear(c)
-        return true
+    return with_store_lock(s, "tar_cache_clear") do
+        with_cache_lock(c, "tar_cache_clear") do
+            (!ask || confirm("Clear the cache at $(cache_description(c))?"; input, io)) || return false
+            cache_clear(c)
+            return true
+        end
     end
-    return isdir(s.root) ? with_store_lock(run, s, "tar_cache_clear") : run()
 end
 
 """

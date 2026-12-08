@@ -7,12 +7,11 @@
 ## and 0.5 ms per up-to-date branch, so batching, not a cheaper record format,
 ## is what pays off.
 
-"The seed of replication `rep` within the running batch (see [`tar_rep`](@ref))."
-rep_seed(rep::Integer) = parse(
-    UInt64,
-    canonical_hash((:rep, tar_seed(), Int(rep)))[1:16];
-    base = 16,
-)
+"The seed of global replication index `rep` (see [`tar_rep`](@ref))."
+function rep_seed(rep::Integer, base::Union{Nothing, UInt64} = something(CURRENT_TARGET_SEED[], CURRENT_SEED[], Some(nothing)))
+    base === nothing && return nothing
+    return parse(UInt64, canonical_hash((:rep, base, Int(rep)))[1:16]; base = 16)
+end
 
 """
     tar_rep(name, f; batches, reps, deps = nothing, kwargs...)
@@ -53,7 +52,7 @@ function rep_targets(
     n = Int(reps)
     return batch_targets(
         name,
-        (b, args...) -> run_reps(f, n, (leading..., args...)),
+        (b, args...) -> run_reps(b, f, n, (leading..., args...)),
         dependencies;
         batches,
         kwargs...,
@@ -68,29 +67,69 @@ function batch_targets(name::Symbol, run, dependencies; batches, kwargs...)
     return [
         target(batch, () -> collect(1:Int(batches))),
         target(runs, run; deps = [batch; dependencies], pattern = batch, kwargs...),
-        target(name, xs -> reduce(vcat, xs; init = Any[]); deps = [runs]),
+        target(name, xs -> isempty(xs) ? Any[] : reduce(vcat, xs); deps = [runs]),
     ]
 end
 
-"Run `f(args...)` `reps` times, each replication with its own seed."
-function run_reps(f, reps::Int, args)
+"Run `f(args...)` `reps` times for `batch`, each replication with a seed derived from its global index."
+function run_reps(batch::Integer, f, reps::Int, args)
+    offset = (Int(batch) - 1) * reps
+    base = something(CURRENT_TARGET_SEED[], CURRENT_SEED[], Some(nothing))
+    # For a MacroCommand, resolve scope and argument vector once per batch rather
+    # than invoking `c.scope` and allocating `args` on every replication.
+    if f isa MacroCommand
+        scope = Base.invokelatest(f.scope)
+        resolved = Vector{Any}(undef, length(f.refs))
+        for i in eachindex(resolved, f.refs, f.inputs)
+            resolved[i] = input_value(f.inputs[i], args, scope, f.refs[i])
+        end
+        return _run_reps_loop(offset, base, f.body, reps, resolved)
+    end
+    return _run_reps_loop(offset, base, f, reps, args)
+end
+# Backward-compatible 3-arg form (for any direct callers/tests).
+run_reps(f, reps::Int, args) = run_reps(1, f, reps, args)
+
+function _run_reps_loop(offset::Int, base::Union{Nothing, UInt64}, f, reps::Int, args)
     return map(1:reps) do r
-        Random.seed!(rep_seed(r))
-        Base.invokelatest(f, args...)
+        s = rep_seed(offset + r, base)
+        if s === nothing
+            return Base.invokelatest(f, args...)
+        end
+        Random.seed!(s)
+        return with(() -> Base.invokelatest(f, args...), CURRENT_SEED => s)
     end
 end
 
 """
-    tar_map_rep(name, f, values; batches, reps, names = nothing, kwargs...)
+    tar_map_rep(name, f, values; batches, reps, names = nothing, deps = nothing, kwargs...)
 
 [`tar_rep`](@ref) for each element of `values`, as with [`tar_map`](@ref): `f`
 receives the element first, then its dependencies. Returns the `tar_map` groups,
 so `m.name` lists each element's vector of replications.
 """
-function tar_map_rep(name::Symbol, f, values; batches, reps, names = nothing, kwargs...)
-    deps = arg_names(f, name)[2:end]
+function tar_map_rep(
+    name::Symbol,
+    f,
+    values;
+    batches,
+    reps,
+    names = nothing,
+    deps::Union{Nothing, AbstractVector{Symbol}} = nothing,
+    kwargs...,
+)
+    dependencies = if deps === nothing
+        all_args = arg_names(f, name)
+        isempty(all_args) &&
+            throw(ArgumentError(
+                "tar_map_rep `$name`: function must take at least one argument (the mapped value)",
+            ))
+        all_args[2:end]
+    else
+        collect(Symbol, deps)
+    end
     return tar_map(values; names) do v
-        rep_targets(name, f, (v,), deps; batches, reps, kwargs...)
+        rep_targets(name, f, (v,), dependencies; batches, reps, kwargs...)
     end
 end
 
@@ -159,5 +198,27 @@ end
         tar_make(p; store, root = dir, io = devnull)
         @test tar_read(:sim_a; store) == fill(1.5, 4)
         @test tar_read(:sim_b; store) == fill(100.5, 4)
+    end
+end
+
+
+@testitem "tar_rep seeds do not depend on batching and keep concrete element type" setup = [
+    SourceFixtures,
+] begin
+    code(batches, reps) = """
+    p = tar_pipeline(
+        tar_rep(:draws, () -> rand(); batches = $batches, reps = $reps),
+    )
+    """
+    mktempdir() do d1
+        mktempdir() do d2
+            build_source(code(2, 6), d1)
+            build_source(code(4, 3), d2)
+            v1 = only(read_values(d1, :draws))
+            v2 = only(read_values(d2, :draws))
+            @test v1 == v2
+            @test v1 isa Vector{Float64}
+            @test length(v1) == 12
+        end
     end
 end

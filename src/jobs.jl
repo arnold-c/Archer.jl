@@ -27,7 +27,38 @@ struct Job
     pattern_use::Union{Nothing, Symbol} # a target that uses this one as its pattern
     store::Store
     root::String
+    target_seed::Union{Nothing, UInt64}
 end
+Job(
+    target::Target,
+    key::String,
+    branch::Int,
+    args::Vector{Any},
+    load_error,
+    seed::Union{Nothing, UInt64},
+    reason::Symbol,
+    cmd::CommandHash,
+    code::String,
+    dep_hashes::Dict{Symbol, String},
+    pattern_use::Union{Nothing, Symbol},
+    store::Store,
+    root::String,
+) = Job(
+    target,
+    key,
+    branch,
+    args,
+    load_error,
+    seed,
+    reason,
+    cmd,
+    code,
+    dep_hashes,
+    pattern_use,
+    store,
+    root,
+    seed,
+)
 
 """
     JobResult
@@ -147,7 +178,7 @@ const RUNNING_PLACE = ScopedValue{Union{Nothing, @NamedTuple{store::String, root
 function run_target(job::Job)
     place = (store = job.store.root, root = job.root)
     call() = collecting_warnings(() -> call_target(job.target.f, job.args, job.seed))
-    return with(call, RUNNING_PLACE => place)
+    return with(call, RUNNING_PLACE => place, CURRENT_TARGET_SEED => job.target_seed)
 end
 
 "Whether `execute` checks that targets leave their arguments unchanged (`tar_make(; check_mutation)`)."

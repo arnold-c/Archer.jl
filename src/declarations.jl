@@ -152,7 +152,7 @@ struct RepCommand
     command::MacroCommand
     reps::Int
 end
-(r::RepCommand)(batch, values...) = run_reps(r.command, r.reps, values)
+(r::RepCommand)(batch, values...) = run_reps(batch, r.command, r.reps, values)
 
 """
 Targets declared once for each element of a collection by [`@map`](@ref): one

@@ -8,6 +8,8 @@
 ## interfere.
 
 const CURRENT_SEED = ScopedValue{Union{Nothing, UInt64}}(nothing)
+"The parent target's seed (for branching targets, independent of branch id)."
+const CURRENT_TARGET_SEED = ScopedValue{Union{Nothing, UInt64}}(nothing)
 
 """
     target_seed(pipeline_seed, key)
@@ -18,7 +20,7 @@ pattern is reordered or extended.
 """
 target_seed(pipeline_seed::Integer, key) = parse(
     UInt64,
-    canonical_hash((:seed, Int(pipeline_seed), string(key)))[1:16];
+    canonical_hash((:seed, Int(pipeline_seed % Int), string(key)))[1:16];
     base = 16,
 )
 

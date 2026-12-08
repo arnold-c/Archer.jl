@@ -146,11 +146,18 @@ const FORMAT_PACKAGES = Dict(:arrow => "Arrow", :parquet => "Parquet2", :csv => 
 has_storage_format(name::Symbol) = hasmethod(storage_format, Tuple{Val{name}})
 
 "Names of the storage formats currently available."
-available_formats() = sort!([
-    m.sig.parameters[2].parameters[1]
+function available_formats()
+    names = Symbol[]
     for m in methods(storage_format)
-    if m.sig.parameters[2] isa DataType && m.sig.parameters[2] <: Val
-])
+        sig = Base.unwrap_unionall(m.sig)
+        sig isa DataType && length(sig.parameters) >= 2 || continue
+        arg = Base.unwrap_unionall(sig.parameters[2])
+        if arg isa DataType && arg <: Val && !isempty(arg.parameters) && arg.parameters[1] isa Symbol
+            push!(names, arg.parameters[1])
+        end
+    end
+    return sort!(unique!(names))
+end
 
 """
     resolve_format(format)
@@ -159,7 +166,7 @@ The `StorageFormat` for a target's `format` option (a name or a format value),
 with an error naming the formats available, or the package to load.
 """
 function resolve_format(format::StorageFormat)
-    hasmethod(write_value, Tuple{typeof(format), String, Any}) && return format
+    !isempty(methods(write_value, Tuple{typeof(format), AbstractString, Any})) && return format
     name = format_name(format)
     throw(ArgumentError(
         "storage format `:$name` needs `using $(get(FORMAT_PACKAGES, name, "the package that defines it"))`",
@@ -169,7 +176,7 @@ function resolve_format(name::Symbol)
     has_storage_format(name) && return storage_format(Val(name))
     hint = haskey(FORMAT_PACKAGES, name) ?
         "`format = :$name` needs `using $(FORMAT_PACKAGES[name])`" :
-        "available formats: :file, " * join((":$f" for f in available_formats()), ", ")
+        "available formats: :file, :url, " * join((":$f" for f in available_formats()), ", ")
     throw(ArgumentError("unknown storage format `:$name`; $hint"))
 end
 

@@ -87,6 +87,7 @@ function Archer.distributed_submit!(e::DistributedExecutor, job::Job, slots::Int
                 job.dep_hashes,
                 job.pattern_use,
                 slots,
+                job.target_seed,
             )
             Archer.from_remote(job, rr)
         catch err

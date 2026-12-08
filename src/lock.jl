@@ -43,11 +43,30 @@ function Base.showerror(io::IO, e::StoreLocked)
     )
 end
 
-"A held store lock: release it with [`unlock_store`](@ref)."
+"A held directory lock: release it with [`unlock_store`](@ref)."
 struct StoreLock
     root::String
     token::String
     heartbeat::Timer
+    lock::ReentrantLock
+    released::Base.RefValue{Bool}
+end
+
+"""
+    with_dir_lock(f, root, command)
+
+Call `f()` holding a directory lock at `joinpath(root, "lock")`, as `command`.
+Throws [`StoreLocked`](@ref) if another process holds it. If `root` does not
+exist, runs `f()` without locking.
+"""
+function with_dir_lock(f, root::AbstractString, command::AbstractString)
+    isdir(root) || return f()
+    held = lock_dir(String(root), command)
+    try
+        return f()
+    finally
+        unlock_store(held)
+    end
 end
 
 """
@@ -57,25 +76,51 @@ Call `f()` holding `store`'s lock, as `command` (shown to whoever finds the
 store locked). Throws [`StoreLocked`](@ref) if another process holds it.
 Without a store there is nothing to protect, and none is created.
 """
-function with_store_lock(f, s::Store, command::AbstractString)
-    isdir(s.root) || return f()
-    held = lock_store(s, command)
-    try
-        return f()
-    finally
-        unlock_store(held)
-    end
-end
+with_store_lock(f, s::Store, command::AbstractString) = with_dir_lock(f, s.root, command)
 
-function lock_store(s::Store, command::AbstractString)
+lock_store(s::Store, command::AbstractString) = lock_dir(s.root, command)
+
+function lock_dir(root::String, command::AbstractString)
     for _ in 1:2
-        try_mkdir(lock_path(s.root)) && return hold_lock(s.root, command)
-        owner = read_owner(s.root)
-        stale_lock(s.root, owner) || throw(StoreLocked(s.root, owner))
-        rm(lock_path(s.root); recursive = true, force = true)
+        try_mkdir(lock_path(root)) && return hold_lock(root, command)
+        owner = read_owner(root)
+        stale_lock(root, owner) || throw(StoreLocked(root, owner))
+        # Atomically move the stale lock aside only if it still holds the same
+        # stale owner, so two contenders never delete each other's fresh lock.
+        reap_stale_lock(root, get(owner, "token", ""))
     end
     # another process took the stale lock over first
-    throw(StoreLocked(s.root, read_owner(s.root)))
+    throw(StoreLocked(root, read_owner(root)))
+end
+
+function reap_stale_lock(root::AbstractString, stale_token::AbstractString)
+    lp = lock_path(root)
+    stale_dir = lp * ".stale-" * string(rand(UInt64); base = 16)
+    try
+        # Move the directory atomically: at most one contender can move `lp`.
+        mv(lp, stale_dir)
+    catch e
+        e isa Base.IOError && return nothing
+        rethrow()
+    end
+    # Verify we didn't just move a fresh lock created by another process between
+    # `read_owner` and `mv`. If we did, restore it immediately!
+    moved_owner = try
+        p = joinpath(stale_dir, "owner.toml")
+        isfile(p) ? TOML.parsefile(p) : Dict{String, Any}()
+    catch
+        Dict{String, Any}()
+    end
+    moved_token = get(moved_owner, "token", "")
+    if !isempty(moved_token) && moved_token != stale_token
+        try
+            mv(stale_dir, lp)
+        catch
+        end
+        return nothing
+    end
+    rm(stale_dir; recursive = true, force = true)
+    return nothing
 end
 
 "Create directory `path`; false if it already exists (atomic: only one creator wins)."
@@ -100,23 +145,33 @@ function hold_lock(root::String, command::AbstractString)
         "token" => token,
     )
     write_owner(root, owner)
+    lck = ReentrantLock()
+    released = Ref(false)
     beat = Timer(LOCK_HEARTBEAT_SECONDS; interval = LOCK_HEARTBEAT_SECONDS) do _
-        try
-            # never recreate a lock that was taken over or released
-            get(read_owner(root), "token", "") == token &&
-                write_owner(root, merge(owner, Dict{String, Any}("heartbeat" => utc_now())))
-        catch e
-            e isa InterruptException && rethrow()
+        lock(lck) do
+            released[] && return nothing
+            try
+                # never recreate a lock that was taken over or released
+                get(read_owner(root), "token", "") == token &&
+                    write_owner(root, merge(owner, Dict{String, Any}("heartbeat" => utc_now())))
+            catch e
+                e isa InterruptException && rethrow()
+            end
         end
     end
-    return StoreLock(root, token, beat)
+    return StoreLock(root, token, beat, lck, released)
 end
 
 "Release a lock, unless another process has taken it over in the meantime."
 function unlock_store(l::StoreLock)
-    close(l.heartbeat)
-    get(read_owner(l.root), "token", "") == l.token &&
-        rm(lock_path(l.root); recursive = true, force = true)
+    lock(l.lock) do
+        l.released[] && return nothing
+        l.released[] = true
+        close(l.heartbeat)
+        if get(read_owner(l.root), "token", "") == l.token
+            reap_stale_lock(l.root, l.token)
+        end
+    end
     return nothing
 end
 
@@ -126,8 +181,12 @@ function write_owner(root::String, owner::AbstractDict)
     dir = lock_path(root)
     isdir(dir) || return nothing
     tmp = joinpath(dir, "owner.toml.tmp-" * string(rand(UInt32); base = 16))
-    open(io -> TOML.print(io, owner), tmp, "w")
-    mv(tmp, owner_path(root); force = true)
+    try
+        open(io -> TOML.print(io, owner), tmp, "w")
+        mv(tmp, owner_path(root); force = true)
+    finally
+        rm(tmp; force = true)
+    end
     return nothing
 end
 

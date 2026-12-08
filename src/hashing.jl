@@ -119,11 +119,12 @@ stable_lowered(x::QuoteNode, visiting, ::typeof(lowered_hashes)) = QuoteNode(sta
 ))
 
 """
-Methods of the generated function or closure type `ref` names, as
-`generated_methods`, but also for closure types with parameters (closures whose
-captured variables have concrete types), which `generated_methods` leaves out.
+Methods of the generated function or closure type `ref` names: a keyword body or
+anonymous function (a function object), or a closure type (including parametric
+closure types whose captured variables have concrete types). Empty if the name
+is no longer defined.
 """
-function closure_methods(ref::GlobalRef)
+function generated_methods(ref::GlobalRef)
     latest_isdefined(ref.mod, ref.name) || return Method[]
     f = latest_getglobal(ref.mod, ref.name)
     f isa Function && return collect(methods(f))
@@ -132,29 +133,16 @@ function closure_methods(ref::GlobalRef)
     matches isa AbstractVector || return Method[]
     return Method[match.method for match in matches]
 end
-
-"""
-Methods of the generated function `ref` names: a keyword body or anonymous
-function (a function object), or a closure type (its call methods). Empty if
-the name is no longer defined.
-"""
-function generated_methods(ref::GlobalRef)
-    latest_isdefined(ref.mod, ref.name) || return Method[]
-    f = latest_getglobal(ref.mod, ref.name)
-    f isa Function && return collect(methods(f))
-    is_generated_function_type(f) || return Method[]
-    matches = Base._methods_by_ftype(Tuple{f, Vararg{Any}}, -1, Base.get_world_counter())
-    matches isa AbstractVector || return Method[]
-    return Method[match.method for match in matches]
-end
+const closure_methods = generated_methods
 
 # A closure is an object whose fields are its captured variables. Named
-# functions are followed by recursive discovery, so only their type is recorded;
-# generated ones are recorded by what they do (see `write_closure`).
-captured_value(x::Core.Box) = captured_value(x.contents)
-captured_value(x::Function) = is_generated_function_type(typeof(x)) ?
-    x :
-    type_string(typeof(x))
+# singleton functions are followed by recursive discovery, so only their type is
+# recorded; generated functions and non-singleton callables (such as `Base.Fix1`
+# or callable structs) are recorded by their fields/content too.
+captured_value(x::Core.Box) = isdefined(x, :contents) ? captured_value(x.contents) : :__undef__
+captured_value(x::Function) = (!is_generated_function_type(typeof(x)) && Base.issingletontype(typeof(x))) ?
+    type_string(typeof(x)) :
+    x
 captured_value(x) = x
 
 # By name: the order of a closure's fields is up to lowering, and differs, for
@@ -163,7 +151,10 @@ captured_value(x) = x
 function closure_captures(f)
     nfields(f) == 0 && return ()
     names = sort!(collect(fieldnames(typeof(f))))
-    return Tuple(n => captured_value(getfield(f, n)) for n in names)
+    return Tuple(
+        n => (isdefined(f, n) ? captured_value(getfield(f, n)) : :__undef__)
+        for n in names
+    )
 end
 # A `@target`'s variables from enclosing scopes (such as a `@map` argument) are
 # captured by its body or, when the target might have named a target instead,
@@ -657,4 +648,14 @@ end
         @test h(:a, Wrapped(1)) != h(:a, Wrapped(2))
         @test_call object_hash([1, 2, 3], object_path(s, :a))
     end
+end
+
+
+@testitem "captured non-singleton Functions (e.g. Base.Fix1) are hashed by fields" begin
+    using Archer: command_hash, target
+    f1 = Base.Fix1(+, 1)
+    f2 = Base.Fix1(+, 2)
+    t1 = target(:a, () -> f1(10))
+    t2 = target(:a, () -> f2(10))
+    @test command_hash(t1).hash != command_hash(t2).hash
 end

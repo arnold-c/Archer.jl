@@ -136,8 +136,12 @@ function stored_kind(s::Store, name::Symbol)
     record === nothing && return :object
     record.format == "import" && return :import      # from the store it was imported from
     record.format in ("file", "url") && return :file # paths or URLs, from the record
-    # a branching target has a record but no object of its own: its value is its branches
-    return has_object(s, name) ? :object : :branches
+    has_object(s, name) && return :object
+    # A non-branching target that failed on its first build has a failure record
+    # and no object; treat it as :object so `read_object` raises an error rather
+    # than returning `Any[]` from `load_branches`.
+    (!isempty(record.error) && isempty(record.branches)) && return :object
+    return :branches
 end
 
 const ON_OUTDATED = (:warn, :error, :ignore)
@@ -188,9 +192,16 @@ check_on_cache(mode::Symbol) = mode in ON_CACHE ?
 # directory is the root), else the script of the pipeline that built the store
 # (recorded in it, relative to the project root).
 function read_script(s::Store, script)
-    script === nothing || return (; path = String(script), root = dirname(abspath(String(
-        script,
-    ))))
+    if script !== nothing
+        abs = normpath(abspath(String(script)))
+        root = if Base.active_project() !== nothing &&
+                script_pipeline(abs, project_root()) !== nothing
+            project_root()
+        else
+            dirname(abs)
+        end
+        return (; path = abs, root)
+    end
     Base.active_project() === nothing && return nothing
     info = isfile(joinpath(s.root, "store.toml")) ? read_store_info(s) : Dict()
     recorded = get(info, "script", nothing)
@@ -439,7 +450,9 @@ function tar_delete(;
 )
     s = as_store(store)
     with_store_lock(s, "tar_delete") do
-        foreach(name -> remove_target_files!(s, name), stored_target_names(s, names))
+        targets = stored_target_names(s, names)
+        foreach(name -> remove_target_files!(s, name), targets)
+        clear_invalidated!(s, targets)
     end
     return nothing
 end
@@ -470,6 +483,7 @@ function tar_prune(p::Pipeline; store::Union{Store, AbstractString} = default_st
     return with_store_lock(s, "tar_prune") do
         stale = filter(name -> !haskey(p.index, name), stored_names(s))
         foreach(name -> remove_target_files!(s, name), stale)
+        clear_invalidated!(s, stale)
         return stale
     end
 end
@@ -953,5 +967,15 @@ end
         # model was restored before plot errored
         @test tar_read(:model; store, script, cache = true) == 22
         @test_call tar_read(:model; store, script, cache = true, on_cache = :restore)
+    end
+end
+
+
+@testitem "tar_read on a target that failed its first build throws instead of returning empty" begin
+    p = tar_pipeline(target(:bad, () -> error("boom"); error = :continue))
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        tar_make(p; store, root = dir, io = devnull)
+        @test_throws "no stored object" tar_read(:bad; store, on_outdated = :ignore)
     end
 end
