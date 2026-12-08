@@ -1898,5 +1898,49 @@ end
             m,
             Meta.parse("@pipeline begin\n    Archer.@quarto \"report.qmd\"\nend"),
         )
+
+        # Top-level split block in a script warns once per deprecated keyword
+        split_script = joinpath(dir, "_split.jl")
+        write(
+            split_script,
+            """
+            @pipeline begin
+                @target a = 1
+                @map((x = 1, y = 2)) do v
+                    @target doubled = a + v
+                end
+                @rep draws = rand() batches = 1 reps = 2
+                @quarto report = $(repr(report))
+            end
+            """,
+        )
+        p_split = @test_logs(
+            (:warn, r"@map.*@map_targets"),
+            (:warn, r"@rep.*@replicate_targets"),
+            (:warn, r"@quarto.*@quarto_target"),
+            Archer.load_pipeline(split_script),
+        )
+        @test same_graph(p_split, p_new)
+
+        # Unsplit top-level block (reassigned variable) still warns only once (not twice)
+        unsplit_script = joinpath(dir, "_unsplit.jl")
+        write(
+            unsplit_script,
+            """
+            @pipeline begin
+                d = 1
+                @target a = d
+                d = 2
+                @map((x = 1, y = 2)) do v
+                    @target doubled = a + v + d
+                end
+            end
+            """,
+        )
+        p_unsplit = @test_logs(
+            (:warn, r"@map.*@map_targets"),
+            Archer.load_pipeline(unsplit_script),
+        )
+        @test length(p_unsplit.targets) == 3
     end
 end
