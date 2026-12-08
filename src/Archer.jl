@@ -169,6 +169,8 @@ include("macros.jl")
 export @pipeline, @targets, @target, @quarto_target, @map_targets, @replicate_targets, Fragment
 export read_target, @load_targets, target_manifest, invalidate_targets, delete_targets, prune_targets, destroy_target_store
 
+include("deprecated.jl")
+
 function __init__()
     # (`forget_file_pipeline`: each run of a file starts without its use_pipeline_locally!)
     for callback in (record_include, forget_file_pipeline)
