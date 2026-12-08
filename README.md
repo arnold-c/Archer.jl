@@ -10,7 +10,7 @@ A pipeline toolkit for Julia in the spirit of R's
 flowing in, or the input files. Independent targets and branches can run in
 parallel, as Julia tasks or on `Distributed` worker processes.
 
-The full documentation is at <https://targets.callumarnold.com>.
+The full documentation is at <https://archer.callumarnold.com>.
 
 ## A first pipeline
 
