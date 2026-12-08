@@ -2,12 +2,12 @@
 # of another target (a branch each), and consumers receive the vector of branch
 # values. The macro form is in ../branching_macros/_targets.jl.
 #
-#     tar_make(pipeline = :branching_functions)
+#     make_targets(pipeline = :branching_functions)
 
 using Archer
 using ArcherExamples
 
-tar_pipeline(
+assemble_pipeline(
     target(:sizes, () -> [10, 100, 1000]),
     target(:rates, () -> [0.5, 2.0]),
     # one branch per size; each receives one element of `sizes`

@@ -1,29 +1,29 @@
 # Running builds
 
-[`tar_make`](@ref) loads `_targets.jl` and builds the targets that are outdated, in
+[`make_targets`](@ref) loads `_targets.jl` and builds the targets that are outdated, in
 dependency order:
 
 ```julia
-tar_make()                          # everything that is outdated
-tar_make(names = [:model])          # model and everything it depends on
-tar_make(force = true)              # rebuild the selection whatever its status
-tar_make(keep_going = true)         # carry on with independent targets after a failure
-tar_make(fresh = true)              # build in a new Julia process
+make_targets()                          # everything that is outdated
+make_targets(names = [:model])          # model and everything it depends on
+make_targets(force = true)              # rebuild the selection whatever its status
+make_targets(keep_going = true)         # carry on with independent targets after a failure
+make_targets(fresh = true)              # build in a new Julia process
 ```
 
-- `names` takes target names; a [`tar_map`](@ref) template name stands for all of its
+- `names` takes target names; a [`map_targets`](@ref) template name stands for all of its
   targets.
 - `fresh = true` builds in a new Julia process, so nothing from your session can affect
   the results (see [Fresh builds](#Fresh-builds)). Use it for final and CI runs.
-- To see what a build would do without building, call [`tar_outdated`](@ref) with the same
+- To see what a build would do without building, call [`outdated_targets`](@ref) with the same
   `names`.
 
-`tar_make` returns a [`BuildSummary`](@ref) listing what was built, restored from the
+`make_targets` returns a [`BuildSummary`](@ref) listing what was built, restored from the
 historical cache (see [Restoring earlier results](cache.md)), skipped, errored or blocked. It logs one line per finished target to the terminal and to
 `_targets/default/log/progress.log`: `✔ target 1.2s (reason)` in green, `✖ target: error` in red.
 In a terminal, the targets still running stay pinned below the log with a spinner;
 `progress = :lines` prints a `▶ target (reason)` line at each start instead. Running
-targets made by one `@map` (or [`tar_map`](@ref)) are grouped under a heading, with nested
+targets made by one `@map_targets` (or [`map_targets`](@ref)) are grouped under a heading, with nested
 maps per branch of the outer map (`chain_bundle_a`):
 
 ```
@@ -34,16 +34,16 @@ maps per branch of the outer map (`chain_bundle_a`):
 
 The bar counts each of the map's targets that is done (built, up to date or failed) as
 whole, and each running one by how far it has got, if it reports that with
-[`tar_reporter`](@ref). Once all of the map's remaining targets are running, the time left
+[`progress_reporter`](@ref). Once all of the map's remaining targets are running, the time left
 is that of the slowest; until then nothing can be said of those not started. The last
 time is since the map's first target started in this build.
 
 !!! warning "Targets made in a loop or comprehension are not grouped"
-    Only targets made by `@map` or [`tar_map`](@ref) record which expansion they belong to.
+    Only targets made by `@map_targets` or [`map_targets`](@ref) record which expansion they belong to.
     Targets generated any other way, such as
     `[target(Symbol(:chain_, k), () -> run_chain(k)) for k in 1:4]`, each show on their own
     line in the footer, and `names = [:chain]` cannot select them together either. Make
-    them with `tar_map(k -> target(:chain, () -> run_chain(k)), 1:4)` instead: the targets
+    them with `map_targets(k -> target(:chain, () -> run_chain(k)), 1:4)` instead: the targets
     get the same names, `chain_1` to `chain_4`.
 
 Values are held in memory only while a later target in the run still needs them, so memory
@@ -51,20 +51,20 @@ use follows the width of the pipeline rather than its length.
 
 !!! warning "Editing code without Revise"
     If you edit a source file without Revise and without restarting, the session still runs
-    the old code while the files on disk have changed. `tar_make` then stops with an
+    the old code while the files on disk have changed. `make_targets` then stops with an
     explanation rather than record the wrong hashes. Load Revise, restart, or use
     `fresh = true`.
 
 ## Fresh builds
 
-`tar_make()` already loads `_targets.jl` into a new module on every call, so variables
+`make_targets()` already loads `_targets.jl` into a new module on every call, so variables
 left over from an earlier load of the script cannot leak in. Everything else in your
 session is shared with the build, though, and some of it can change results without
 changing anything on disk:
 
 - **Packages are loaded once per session.** `using MyAnalysis` in `_targets.jl` reuses the
   copy your session already loaded. Without Revise, edits made since then are not running.
-  `tar_make` notices edited files that its targets' code reaches, and stops (see the
+  `make_targets` notices edited files that its targets' code reaches, and stops (see the
   warning above), but not every way session code can differ from the files.
 - **Session state.** Global variables you changed at the REPL
   (`MyAnalysis.SETTINGS[:n] = 10`), methods you defined or overwrote there, the working
@@ -74,12 +74,12 @@ changing anything on disk:
   `_targets.jl`, can still change what targets do, by adding methods or enabling a package
   extension. The build then works in your session but not anywhere else.
 
-`tar_make(fresh = true)` avoids all three. It starts a new Julia process with the same
+`make_targets(fresh = true)` avoids all three. It starts a new Julia process with the same
 project and the same number of default threads, without your `startup.jl` file, and runs
-`tar_make` there with the same options. The new process loads everything from the files on
+`make_targets` there with the same options. The new process loads everything from the files on
 disk, so the results depend only on the project. Its log is printed as usual, and the
 [`BuildSummary`](@ref) is returned to your session. Values go to the same store, so
-`tar_read` in your session sees them.
+`read_target` in your session sees them.
 
 The price is starting Julia and loading and compiling your packages on every call, from
 seconds to minutes, so use it for final and CI runs rather than while iterating. It also
@@ -89,9 +89,9 @@ combined with `executor`, since workers belong to the session that started them.
 ## Parallel builds
 
 ```julia
-tar_make(jobs = 4)                  # up to 4 targets and branches at once, as Julia tasks
-tar_make(jobs = :auto)              # one job per thread of the default threadpool
-tar_make(executor = DistributedExecutor(workers()))   # on worker processes
+make_targets(jobs = 4)                  # up to 4 targets and branches at once, as Julia tasks
+make_targets(jobs = :auto)              # one job per thread of the default threadpool
+make_targets(executor = DistributedExecutor(workers()))   # on worker processes
 ```
 
 `jobs` counts tasks, not threads: CPU-bound targets only run in parallel when Julia has
@@ -126,7 +126,7 @@ does:
 
 | `error` | A failure |
 | --- | --- |
-| `:stop` (default) | stops the build, unless `tar_make(keep_going = true)` |
+| `:stop` (default) | stops the build, unless `make_targets(keep_going = true)` |
 | `:continue` | never stops the build, but blocks the target's descendants |
 | `:null` | gives consumers `nothing`, so they still run |
 | `:trim` | (branching targets) leaves the failed branches out of the target's value |
@@ -138,11 +138,11 @@ attempts, for flaky I/O.
 To investigate a failure:
 
 ```julia
-tar_errored()               # what failed, with the error and when
-tar_traceback(:model)       # the stack frames of its last failure, from its own code inward
-tar_workspace(:model)       # the arguments it failed with, as a NamedTuple
-@tar_workspace model        # the same, assigned to variables named after them
-tar_rerun(:model)           # call its current function on those arguments, in this session
+errored_targets()               # what failed, with the error and when
+target_traceback(:model)       # the stack frames of its last failure, from its own code inward
+target_workspace(:model)       # the arguments it failed with, as a NamedTuple
+@target_workspace model        # the same, assigned to variables named after them
+rerun_target(:model)           # call its current function on those arguments, in this session
 ```
 
 The [errors example](../examples/errors.md) fails in each mode, retries, and debugs a
@@ -152,21 +152,21 @@ failure.
 
 Every target runs with its own seed, derived from the pipeline seed and the target's name,
 so results are the same whatever the order or parallelism of the build. Set the pipeline
-seed with `@pipeline seed = 2026 begin ... end` or `tar_pipeline(...; seed = 2026)`;
+seed with `@pipeline seed = 2026 begin ... end` or `assemble_pipeline(...; seed = 2026)`;
 changing it rebuilds every seeded target. A target's `seed` option pins its seed to an
 integer, or `nothing` leaves the session's random number generator alone.
-[`tar_seed`](@ref) returns the running target's seed, for creating your own random stream
-(e.g. `StableRNG(tar_seed())`). The [replication example](../examples/replication.md) and
+[`target_seed`](@ref) returns the running target's seed, for creating your own random stream
+(e.g. `StableRNG(target_seed())`). The [replication example](../examples/replication.md) and
 [MCMC chains with progress](../examples/mcmc_chains.md) rely on these seeds.
 
 ## Progress of a target
 
 Code that reports how far it has got through a callback, such as a sampler's `progress`
 keyword, can show that on its target's line in the live footer. Give it
-[`tar_reporter`](@ref)`(total)`:
+[`progress_reporter`](@ref)`(total)`:
 
 ```julia
-@target chain = run_chain(problem, priors, k; iterations, progress = tar_reporter(iterations))
+@target chain = run_chain(problem, priors, k; iterations, progress = progress_reporter(iterations))
 ```
 
 ```
@@ -175,8 +175,8 @@ keyword, can show that on its target's line in the live footer. Give it
 
 The callback takes a position, or a `NamedTuple` with `iteration` (or `position`), and
 optionally `accepted_count` (shown as the acceptance rate), `chain` (a line per chain under
-the target) and other fields (shown as `name=value`). `tar_reporter(f, total)` maps events
-of another shape with `f` first. Adding `progress = tar_reporter(...)` to a target rebuilds
+the target) and other fields (shown as `name=value`). `progress_reporter(f, total)` maps events
+of another shape with `f` first. Adding `progress = progress_reporter(...)` to a target rebuilds
 nothing (see [Showing progress rebuilds nothing](#Showing-progress-rebuilds-nothing)).
 Recording an event takes no lock and allocates nothing, so it can be called on every
 iteration. Without a live footer (with `progress = :lines`, or outside a terminal), it logs
@@ -185,17 +185,17 @@ a line every tenth of the run instead, among the build's own lines: to its `io` 
 them with `@info`.
 
 [MCMC chains with progress](../examples/mcmc_chains.md) runs four chains of a sampler that
-reports through `tar_reporter`, as the targets of a map.
+reports through `progress_reporter`, as the targets of a map.
 
 ## Progress of MCMC samplers
 
 A target that samples with a sampler reporting through
 [MCMCProgress.jl](https://github.com/JuliaBayes/MCMCProgress.jl) can show the run under
-itself in the live footer. Give the sampler [`tar_mcmc_reporter`](@ref)`()` as its backend
+itself in the live footer. Give the sampler [`mcmc_progress_reporter`](@ref)`()` as its backend
 (with `using MCMCProgress`):
 
 ```julia
-progress(; label = "model A", nchains = 4, backend = tar_mcmc_reporter()) do run
+progress(; label = "model A", nchains = 4, backend = mcmc_progress_reporter()) do run
     # ... open_phase!, advance!, close_phase! for each chain
 end
 ```
@@ -232,8 +232,8 @@ alongside targets that log and print, with each of these backends.
 Code that only shows progress is left out of what Archer hashes, both in a target's own
 code and in the functions it calls, so adding, removing or changing it rebuilds nothing:
 
-- a keyword argument whose value makes a progress display: `progress = tar_reporter(n)`,
-  `backend = tar_mcmc_reporter()`, or one of MCMCProgress.jl's backends
+- a keyword argument whose value makes a progress display: `progress = progress_reporter(n)`,
+  `backend = mcmc_progress_reporter()`, or one of MCMCProgress.jl's backends
   (`TermBackend(...)`, `PlainTextBackend(...)`, `ProgressLoggingBackend()`), alone or in a
   tuple;
 - a progress macro, hashed as the code it wraps: ProgressMeter.jl's `@showprogress`,
@@ -248,7 +248,7 @@ happens only when its source file cannot be found.
 !!! warning "Progress flags still rebuild"
     A plain value that switches progress on or off, such as Turing.jl's
     `sample(model, NUTS(), 1000; progress = false)`, is part of the hash, so changing it
-    rebuilds the target. Archer can tell that `tar_reporter(n)` or `TermBackend()` only makes
+    rebuilds the target. Archer can tell that `progress_reporter(n)` or `TermBackend()` only makes
     a display, but not what a `true`, `false` or `:auto` does once it is passed to someone
     else's function: in another function, a keyword called `progress` may well change the
     result, and ignoring it there would keep a stale result without warning. Set such flags
@@ -267,7 +267,7 @@ display_only = ["lab_progress", "Progress", "@lab_showprogress"]
 ```
 
 A call to a named function passed as a keyword argument is then left out of hashes like
-`tar_reporter` (`meter = lab_progress(n)`, `meter = ProgressMeter.Progress(n)`), and a named
+`progress_reporter` (`meter = lab_progress(n)`, `meter = ProgressMeter.Progress(n)`), and a named
 macro (starting with `@`) is hashed as the code it wraps, like `@showprogress`. Names match
 qualified calls too (`MyLab.lab_progress`), and every function or macro with that name, in
 any module.
@@ -285,17 +285,17 @@ any module.
 ## Following a build from another session
 
 ```julia
-tar_progress()      # the latest status of every target and branch of the latest run
-tar_poll()          # print a one-line summary every few seconds until the run finishes
+target_progress()      # the latest status of every target and branch of the latest run
+poll_targets()          # print a one-line summary every few seconds until the run finishes
 ```
 
 ## One build per store
 
-A store holds one build at a time. While `tar_make` runs, a second `tar_make` on the same
+A store holds one build at a time. While `make_targets` runs, a second `make_targets` on the same
 store, from any session or machine, stops at once with an error naming the build that holds
-it (its process, host and start time). So do [`tar_delete`](@ref), [`tar_invalidate`](@ref),
-[`tar_prune`](@ref) and [`tar_destroy`](@ref), which would otherwise remove what the build
-is using. Reading never waits: `tar_read`, `tar_progress` and `tar_poll` work during a
+it (its process, host and start time). So do [`delete_targets`](@ref), [`invalidate_targets`](@ref),
+[`prune_targets`](@ref) and [`destroy_target_store`](@ref), which would otherwise remove what the build
+is using. Reading never waits: `read_target`, `target_progress` and `poll_targets` work during a
 build.
 
 The build marks the store as its own with a `lock` directory, made when it starts and

@@ -1,8 +1,8 @@
 # Examples
 
 A small project with one pipeline per feature of Archer, each written twice:
-once with functions (`target`, `tar_map`, ...) and once with macros
-(`@target`, `@map`, ...). The two forms of a pipeline declare the same targets
+once with functions (`target`, `map_targets`, ...) and once with macros
+(`@target`, `@map_targets`, ...). The two forms of a pipeline declare the same targets
 and store the same values, so you can read them side by side and pick the
 style you prefer. The Examples section of the documentation
 ([`docs/src/examples/`](../docs/src/examples/index.md)) walks through each one.
@@ -40,7 +40,7 @@ On Julia 1.10, which does not read the `[sources]` entry of `Project.toml`, run
 ```julia
 julia> using Revise   # first, so edits to src/ reach the session
 julia> using Archer
-julia> tar_pipelines()
+julia> pipeline_list()
 18-element Vector{Symbol}:
  :basics_functions
  :basics_macros
@@ -52,12 +52,12 @@ write files put them in `output/`. Both are git-ignored: delete them to start
 over. Name the pipeline in each call, or make one current for the session:
 
 ```julia
-tar_make(pipeline = :basics_macros)
-tar_read(:summary; pipeline = :basics_macros)
+make_targets(pipeline = :basics_macros)
+read_target(:summary; pipeline = :basics_macros)
 
-tar_use_globally!(:basics_macros)   # from now on, calls without `pipeline` mean basics_macros
-tar_make()
-tar_read(:summary)
+use_pipeline_globally!(:basics_macros)   # from now on, calls without `pipeline` mean basics_macros
+make_targets()
+read_target(:summary)
 ```
 
 ## Functions or macros
@@ -67,7 +67,7 @@ function; with macros, they are the targets its expression refers to:
 
 ```julia
 # pipelines/basics_functions/_targets.jl
-tar_pipeline(
+assemble_pipeline(
     target(:numbers_file, () -> "data/numbers.txt"; format = :file),
     target(:numbers, numbers_file -> read_numbers(numbers_file)),
     target(:clean, numbers -> drop_missing(numbers)),
@@ -92,17 +92,17 @@ expression with macros: `@target name = expression option = value`.
 | --- | --- | --- |
 | [Basics](#basics) | `basics_*` | targets and dependencies, input and output files, what rebuilds after an edit, early cutoff |
 | [Dynamic branching](#dynamic-branching) | `branching_*` | `pattern`, branching over branches, `Cross`/`cross`, `Map`/`map`, `Head`/`head`, `Sample`/`sample` |
-| [Static branching](#static-branching-and-fragments) | `mapping_*` | `tar_map` and `tar_combine` / `@map`; targets declared apart from the pipeline (`@targets`) |
-| [Replication and seeds](#replication-and-seeds) | `replication_*` | `tar_rep` / `@rep`, `tar_map_rep` / `@rep` in `@map`, the pipeline seed |
+| [Static branching](#static-branching-and-fragments) | `mapping_*` | `map_targets` and `combine_targets` / `@map_targets`; targets declared apart from the pipeline (`@targets`) |
+| [Replication and seeds](#replication-and-seeds) | `replication_*` | `replicate_targets` / `@replicate_targets`, `map_replicate_targets` / `@replicate_targets` in `@map_targets`, the pipeline seed |
 | [Errors](#errors) | `errors_*` | error modes (`:trim`, `:null`, `:continue`), `retries`, and debugging a failure |
 | [Parallel builds](#parallel-builds) | `parallel_*` | `jobs`, `slots`, `deployment`, seeds across jobs, `Distributed` workers |
-| [Progress](#progress) | `progress_*` | the live footer, `tar_reporter`, targets finishing one after another |
+| [Progress](#progress) | `progress_*` | the live footer, `progress_reporter`, targets finishing one after another |
 | [Storage and cues](#storage-and-cues) | `storage_*` | `format = :jls` and `:file`, `Cue`, `cue_age`, `cue = :always` |
 | [Several pipelines](#several-pipelines) | `imports_*` | importing a target from another pipeline, reading pipelines from a script |
 
 The sections below use the macro pipelines; the function ones behave the same
 (swap `_macros` for `_functions`). Calls without `pipeline` assume you have
-made the section's pipeline current, e.g. `tar_use_globally!(:errors_macros)`.
+made the section's pipeline current, e.g. `use_pipeline_globally!(:errors_macros)`.
 
 ### Any pipeline
 
@@ -110,16 +110,16 @@ These work on every pipeline:
 
 | Call | Gives |
 | --- | --- |
-| `tar_make()` | builds what is outdated; a second call builds nothing |
-| `tar_outdated()` | what would rebuild, and why |
-| `tar_read(:name)`, `@tar_load name` | a stored value; `@tar_load` assigns it to a variable of the same name |
-| `tar_status()`, `tar_list()` | the targets in build order, with their status |
-| `tar_manifest()`, `tar_meta()` | the declared targets, and what the store records about them |
-| `print(tar_dot())` | the pipeline as Graphviz DOT, coloured by status |
-| `tar_visnetwork()` | the pipeline as a figure; needs a Makie backend (`Pkg.add("GLMakie")`, then `using GLMakie`), and is interactive with GLMakie or WGLMakie |
-| `tar_invalidate(names = [:name])`, `tar_delete(names = [:name])` | make a target rebuild (keeping or deleting its value) |
-| `tar_picker()` | pick targets in a fuzzy finder, then build, invalidate or show them |
-| `tar_make(fresh = true)` | builds in a new Julia process, so nothing from your session leaks in |
+| `make_targets()` | builds what is outdated; a second call builds nothing |
+| `outdated_targets()` | what would rebuild, and why |
+| `read_target(:name)`, `@load_targets name` | a stored value; `@load_targets` assigns it to a variable of the same name |
+| `target_status()`, `target_list()` | the targets in build order, with their status |
+| `target_manifest()`, `target_metadata()` | the declared targets, and what the store records about them |
+| `print(dot_graph())` | the pipeline as Graphviz DOT, coloured by status |
+| `plot_graph()` | the pipeline as a figure; needs a Makie backend (`Pkg.add("GLMakie")`, then `using GLMakie`), and is interactive with GLMakie or WGLMakie |
+| `invalidate_targets(names = [:name])`, `delete_targets(names = [:name])` | make a target rebuild (keeping or deleting its value) |
+| `pick_targets()` | pick targets in a fuzzy finder, then build, invalidate or show them |
+| `make_targets(fresh = true)` | builds in a new Julia process, so nothing from your session leaks in |
 
 ### Basics
 
@@ -134,15 +134,15 @@ numbers_file → numbers → clean → scaled → summary → summary_file
 ```
 
 ```julia
-tar_use_globally!(:basics_macros)
-tar_make()            # 6 built
-tar_read(:summary)    # (n = 4, mean = 5.5, max = 8.0)
+use_pipeline_globally!(:basics_macros)
+make_targets()            # 6 built
+read_target(:summary)    # (n = 4, mean = 5.5, max = 8.0)
 ```
 
-Then make one change at a time, look at `tar_outdated()`, and `tar_make()`.
+Then make one change at a time, look at `outdated_targets()`, and `make_targets()`.
 Edits to `src/` reach both basics pipelines, since they share the helpers.
 They need Revise loaded before the first build: without it, the session keeps
-running the code it loaded, while `tar_make` hashes the edited files. Restart
+running the code it loaded, while `make_targets` hashes the edited files. Restart
 Julia, or build with `fresh = true`, if you started without it.
 
 | Change | Rebuilds |
@@ -165,10 +165,10 @@ Consumers of a branching target receive the vector of its branch values.
 
 | Call or change | Gives |
 | --- | --- |
-| `tar_read(:means)` | 3 means, one per size |
-| `tar_read(:grid_means)` | 6 means: `Cross(:sizes, :rates)` / `cross(sizes, rates)` |
-| `tar_read(:paired)` | `[(10, 0.5), (100, 2.0)]`: `Map(Head(:sizes, 2), :rates)` / `map(head(sizes, 2), rates)` |
-| `tar_read(:picked)` | two sizes, `Sample(:sizes, 2)` / `sample(sizes, 2)`, the same two on every build |
+| `read_target(:means)` | 3 means, one per size |
+| `read_target(:grid_means)` | 6 means: `Cross(:sizes, :rates)` / `cross(sizes, rates)` |
+| `read_target(:paired)` | `[(10, 0.5), (100, 2.0)]`: `Map(Head(:sizes, 2), :rates)` / `map(head(sizes, 2), rates)` |
+| `read_target(:picked)` | two sizes, `Sample(:sizes, 2)` / `sample(sizes, 2)`, the same two on every build |
 | add `10000` to `sizes` | one new branch of `draws` and of `means`, two of `grid_means`, and `overall_mean`; the existing branches are kept |
 
 Branches are named after a hash of their element (`draws/3931e98c`), so
@@ -178,17 +178,17 @@ reordering or extending `sizes` rebuilds only what is new.
 
 [`mapping_functions`](pipelines/mapping_functions/_targets.jl),
 [`mapping_macros`](pipelines/mapping_macros/_targets.jl).
-A noisy sine wave is smoothed with three window sizes, by `tar_map` or `@map`:
+A noisy sine wave is smoothed with three window sizes, by `map_targets` or `@map_targets`:
 each declares `smoothed` and `error` once per window, as `smoothed_short`,
 `error_short`, `smoothed_medium`, ... `best` combines the errors. With
-`tar_combine` the values arrive positionally; with macros, `error` outside the
-`@map` is a `NamedTuple` keyed by suffix. `report` is declared apart from the
+`combine_targets` the values arrive positionally; with macros, `error` outside the
+`@map_targets` is a `NamedTuple` keyed by suffix. `report` is declared apart from the
 pipeline: as a tuple of targets, or as an `@targets` fragment.
 
 | Call or change | Gives |
 | --- | --- |
-| `tar_read(:best)`, `tar_read(:report)` | the window with the smallest error |
-| `tar_make(names = [:error])` | a template name selects all of its targets |
+| `read_target(:best)`, `read_target(:report)` | the window with the smallest error |
+| `make_targets(names = [:error])` | a template name selects all of its targets |
 | change `medium = 9` to `medium = 11` | `smoothed_medium`, `error_medium`, `best`; `report` only if the best window changed |
 | add `huge = 61` to `WINDOWS` | `smoothed_huge`, `error_huge`, `best` |
 
@@ -203,12 +203,12 @@ pipeline's `seed` and its name, so the two forms store the same random numbers.
 
 | Call or change | Gives |
 | --- | --- |
-| `tar_read(:boot_means)` | 100 values (consumers use this target; `boot_means_batches` holds the batches) |
-| `tar_read(:power)` | `(small = ..., large = ...)` |
+| `read_target(:boot_means)` | 100 values (consumers use this target; `boot_means_batches` holds the batches) |
+| `read_target(:power)` | `(small = ..., large = ...)` |
 | `batches = 5` for `boot_means` | one new batch; the first 100 values are kept |
 | a new `seed` | every random target rebuilds (`:seed_changed`) |
 
-Inside a target, `tar_seed()` gives its seed, e.g. for `StableRNG(tar_seed())`
+Inside a target, `target_seed()` gives its seed, e.g. for `StableRNG(target_seed())`
 when results must not change across Julia versions.
 
 ### Errors
@@ -228,15 +228,15 @@ summary: 4 built, 0 up to date, 2 errored, 1 blocked
 
 | Call | Gives |
 | --- | --- |
-| `tar_read(:roots)` | `[2.0, 3.0]`: `:trim` left out the failed branch |
-| `tar_read(:value_text)` | `"no value"`: with `:null`, consumers receive `nothing` |
-| `tar_read(:connection)` | `"connected"`, on the second attempt (`retries = 2`) |
-| `tar_errored()` | the failures: `roots` and its failed branch, `value`, `strict` |
-| `tar_traceback(:strict)` | the failure's stack frames, from your code inward |
-| `tar_workspace("roots/<id>")` | the arguments of the failed call: `(inputs = -1.0,)` |
-| `tar_rerun(:strict)` | calls the target again in your session, with the same arguments and seed, to debug it |
+| `read_target(:roots)` | `[2.0, 3.0]`: `:trim` left out the failed branch |
+| `read_target(:value_text)` | `"no value"`: with `:null`, consumers receive `nothing` |
+| `read_target(:connection)` | `"connected"`, on the second attempt (`retries = 2`) |
+| `errored_targets()` | the failures: `roots` and its failed branch, `value`, `strict` |
+| `target_traceback(:strict)` | the failure's stack frames, from your code inward |
+| `target_workspace("roots/<id>")` | the arguments of the failed call: `(inputs = -1.0,)` |
+| `rerun_target(:strict)` | calls the target again in your session, with the same arguments and seed, to debug it |
 
-Every failed target is tried again by the next `tar_make()`. Fix the inputs
+Every failed target is tried again by the next `make_targets()`. Fix the inputs
 (say, `-1.0` to `1.0` and `"c"` to `"a"`) to see them recover, or remove
 `error = :continue` from `strict` to see the default, which stops the build.
 
@@ -248,19 +248,19 @@ Start Julia with threads (`julia --project=. -t 4`).
 
 | Call | Gives |
 | --- | --- |
-| `tar_make(jobs = 1, force = true)` | 8 branches of `squares` one at a time: about 4 s |
-| `tar_make(jobs = 4, force = true)` | 4 at a time: about 1 s |
-| `tar_read(:exclusive)` | `4` after `jobs = 4`: `slots = :all` took every job, so nothing ran alongside it |
-| `tar_read(:noise)` | the same numbers whatever `jobs`: seeds do not depend on the order |
-| `tar_make(jobs = 4, force = true, check_mutation = true)` | also checks that no target modifies its arguments |
+| `make_targets(jobs = 1, force = true)` | 8 branches of `squares` one at a time: about 4 s |
+| `make_targets(jobs = 4, force = true)` | 4 at a time: about 1 s |
+| `read_target(:exclusive)` | `4` after `jobs = 4`: `slots = :all` took every job, so nothing ran alongside it |
+| `read_target(:noise)` | the same numbers whatever `jobs`: seeds do not depend on the order |
+| `make_targets(jobs = 4, force = true, check_mutation = true)` | also checks that no target modifies its arguments |
 
 On worker processes (each loads the current pipeline's script, so choose it first):
 
 ```julia
 using Distributed
 addprocs(2; exeflags = "--project=$(Base.active_project())")
-tar_use_globally!(:parallel_macros)
-tar_make(executor = DistributedExecutor(workers()), force = true)
+use_pipeline_globally!(:parallel_macros)
+make_targets(executor = DistributedExecutor(workers()), force = true)
 ```
 
 ### Progress
@@ -269,13 +269,13 @@ tar_make(executor = DistributedExecutor(workers()), force = true)
 [`progress_macros`](pipelines/progress_macros/_targets.jl),
 [`src/progress.jl`](src/progress.jl).
 Four MCMC chains of a toy sampler, each a target of a map, report their
-progress with `tar_reporter`. Run it in a terminal, with threads:
+progress with `progress_reporter`. Run it in a terminal, with threads:
 
 ```julia
-tar_make(pipeline = :progress_macros, jobs = 3)
+make_targets(pipeline = :progress_macros, jobs = 3)
 ```
 
-Below the log, `tar_make` keeps a footer of what is running: the map's chains
+Below the log, `make_targets` keeps a footer of what is running: the map's chains
 under one heading with a bar for the whole map, each chain's own bar, and a
 count of the targets done, running and queued:
 
@@ -292,18 +292,18 @@ and finish one after another. Each leaves the heading as it finishes, with a
 `✔ draws_1 2.82s` line in the log, and its job starts the next target: the
 fourth chain, then the `paused` branches, which also take different times, so
 they finish one by one too. `posterior_mean` runs once the slowest chain is
-done, and logs a message above the footer. `tar_make(pipeline =
+done, and logs a message above the footer. `make_targets(pipeline =
 :progress_macros, jobs = 3, force = true)` runs it all again.
 
 | Call or change | Gives |
 | --- | --- |
-| `tar_make(jobs = 3, force = true, progress = :lines)` | plain lines instead of the footer (as outside a terminal), with a line every tenth of each chain |
-| remove `progress = tar_reporter(iterations)` | nothing rebuilds: reporting is not part of a target's hash |
-| `tar_progress(pipeline = :progress_macros)` | the latest run's status of every target and branch |
-| `tar_poll(pipeline = :progress_macros)` | in another session while a build runs: a summary every few seconds |
+| `make_targets(jobs = 3, force = true, progress = :lines)` | plain lines instead of the footer (as outside a terminal), with a line every tenth of each chain |
+| remove `progress = progress_reporter(iterations)` | nothing rebuilds: reporting is not part of a target's hash |
+| `target_progress(pipeline = :progress_macros)` | the latest run's status of every target and branch |
+| `poll_targets(pipeline = :progress_macros)` | in another session while a build runs: a summary every few seconds |
 
 Samplers that report through [MCMCProgress.jl](https://github.com/JuliaBayes/MCMCProgress.jl)
-can draw under their target with `backend = tar_mcmc_reporter()`.
+can draw under their target with `backend = mcmc_progress_reporter()`.
 
 ### Storage and cues
 
@@ -312,8 +312,8 @@ can draw under their target with `backend = tar_mcmc_reporter()`.
 
 | Call or change | Gives |
 | --- | --- |
-| `tar_make()`, twice | the second rebuilds only `build_time` (`cue = :always`) |
-| `tar_outdated()` a minute later | `checked_at` is `:expired` (`cue = cue_age(Minute(1))`) |
+| `make_targets()`, twice | the second rebuilds only `build_time` (`cue = :always`) |
+| `outdated_targets()` a minute later | `checked_at` is `:expired` (`cue = cue_age(Minute(1))`) |
 | edit `expensive_total` in `src/storage.jl` | `total` is not rebuilt: `Cue(code = false)` ignores edits to the code it calls |
 | change `table`'s format to `:jld2` | `table` rebuilds (`:format_changed`) |
 | delete `output/storage_macros.csv` | `table_file` rebuilds |
@@ -332,10 +332,10 @@ from that pipeline's store, never built there.
 
 | Call or change | Gives |
 | --- | --- |
-| `tar_make(pipeline = :imports_macros)` before building `basics_macros` | an error: build `clean` in `basics_macros` first |
-| `tar_make(pipeline = :basics_macros)`, then `tar_make(pipeline = :imports_macros)` | `clean` (imported) and `largest_two` |
-| add a number to `data/numbers.txt` and build `basics_macros` | `tar_outdated(pipeline = :imports_macros)` gives `clean` as `:import_changed` |
-| `include("scripts/compare_forms.jl")` | reads `summary` from both basics pipelines; the script chooses its pipeline with `tar_use_locally!`, which lasts only while it runs |
+| `make_targets(pipeline = :imports_macros)` before building `basics_macros` | an error: build `clean` in `basics_macros` first |
+| `make_targets(pipeline = :basics_macros)`, then `make_targets(pipeline = :imports_macros)` | `clean` (imported) and `largest_two` |
+| add a number to `data/numbers.txt` and build `basics_macros` | `outdated_targets(pipeline = :imports_macros)` gives `clean` as `:import_changed` |
+| `include("scripts/compare_forms.jl")` | reads `summary` from both basics pipelines; the script chooses its pipeline with `use_pipeline_locally!`, which lasts only while it runs |
 
 ## Checking every example
 

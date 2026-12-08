@@ -48,14 +48,14 @@ catch e
 end
 
 build(pipeline; kwargs...) = with_logger(NullLogger()) do
-    tar_make(; pipeline, io = devnull, jobs = JOBS, kwargs...)
+    make_targets(; pipeline, io = devnull, jobs = JOBS, kwargs...)
 end
 
-read_value(name, pipeline) = tar_read(name; pipeline, on_outdated = :ignore)
+read_value(name, pipeline) = read_target(name; pipeline, on_outdated = :ignore)
 
 "Every target's stored value (or `:unreadable`), but those in `VARYING`."
 function stored_values(pipeline)
-    names = [row.name for row in tar_manifest(; pipeline) if !(row.name in VARYING)]
+    names = [row.name for row in target_manifest(; pipeline) if !(row.name in VARYING)]
     readable(name) = try
         read_value(name, pipeline)
     catch
@@ -128,12 +128,12 @@ function expect(::Val{:errors}, pipeline, summary)
     check(":continue blocks the descendants", summary.blocked == [:after_strict])
     check("a retry recovers", read_value(:connection, pipeline) == "connected")
     check(
-        "tar_errored lists the failures",
-        issubset(["strict", "value"], [row.name for row in tar_errored(; pipeline)]),
+        "errored_targets lists the failures",
+        issubset(["strict", "value"], [row.name for row in errored_targets(; pipeline)]),
     )
     return check(
-        "tar_rerun reproduces a failure",
-        throws(() -> tar_rerun(:strict; pipeline), DomainError),
+        "rerun_target reproduces a failure",
+        throws(() -> rerun_target(:strict; pipeline), DomainError),
     )
 end
 

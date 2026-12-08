@@ -2,7 +2,7 @@
 # `retries` tries again within the build. The function form is in
 # ../errors_functions/_targets.jl.
 #
-#     tar_make(pipeline = :errors_macros)
+#     make_targets(pipeline = :errors_macros)
 #
 # Some targets here fail on purpose. With the default, `error = :stop`, a
 # failure stops the build; these modes let it finish, and every failed target

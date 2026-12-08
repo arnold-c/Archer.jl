@@ -55,11 +55,11 @@ once for each element of `values`, as [`map_targets`](@ref) does: each name gets
 the element's suffix (`fit_ols`), or, with `prefix = true`, starts with it
 (`ols_fit`). `names` chooses the suffixes, as in `map_targets`. The block may use
 `value`, assign variables and splice in fragments, like any `@targets` block,
-and `@map_targets`s nest.
+and `@map_targets` blocks nest.
 
 Within a branch, a name refers to that branch's target. Outside the `@map_targets`, a
 template's name refers to all of its targets: its value is a `NamedTuple`
-keyed by suffix (nested for nested `@map_targets`s), so `collect(chain)` gives the
+keyed by suffix (nested for nested `@map_targets` blocks), so `collect(chain)` gives the
 values in order.
 """
 macro map_targets(args...)

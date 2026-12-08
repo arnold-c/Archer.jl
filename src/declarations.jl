@@ -246,7 +246,7 @@ declared_at(::PlainDeclaration) = nothing
 declared_at(d::Declaration) = d.line
 
 """
-Every target name declared at `level` and in its `@map_targets`s, mapped to where it
+Every target name declared at `level` and in its `@map_targets` blocks, mapped to where it
 is declared; errors on a name declared more than once.
 """
 function all_names!(names::Dict{Symbol, Any}, level::Level)
@@ -276,7 +276,7 @@ function assemble(ds::Vector{Declaration})
 end
 
 """
-The targets declared at `level` and in its `@map_targets`s, each with the name it has
+The targets declared at `level` and in its `@map_targets` blocks, each with the name it has
 within the level (before the suffixes of enclosing maps).
 """
 function level_targets(level::Level, known::Set{Symbol})
@@ -338,7 +338,7 @@ end
 
 """
 What `name` means at `level` itself: the target declared there, the group of a
-template in one of its `@map_targets`s, what one of its `@map_targets`s names `name` (a
+template in one of its `@map_targets` blocks, what one of its `@map_targets` blocks names `name` (a
 branch's target with that branch's suffix, as `real_fit` for `fit` in the
 `real` branch, before enclosing maps add theirs), or `nothing`.
 """

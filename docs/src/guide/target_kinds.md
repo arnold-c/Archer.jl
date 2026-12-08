@@ -21,7 +21,7 @@ options:
 | `:csv`, [`CSVFormat`](@ref)`(; delim)` | Tables.jl tables, as CSV text | `using CSV` |
 
 Reading an Arrow or Parquet target returns the package's table type; use
-`DataFrame(tar_read(:x))` for a data frame. A package can add a format by defining the
+`DataFrame(read_target(:x))` for a data frame. A package can add a format by defining the
 methods listed under [`StorageFormat`](@ref). The [storage example](../examples/storage.md)
 stores a value with `:jls` and writes a file.
 
@@ -63,27 +63,27 @@ A report renders one Quarto document with the `quarto` CLI:
 ```julia
 @pipeline begin
     @target model   = fit_model(clean_data)
-    @quarto report  = "reports/report.qmd"
-    @quarto "reports/appendix.qmd"  params = (draft = true,)   # named :appendix
+    @quarto_target report  = "reports/report.qmd"
+    @quarto_target "reports/appendix.qmd"  params = (draft = true,)   # named :appendix
 end
 # or, in the function form:
-tar_quarto(:report, "reports/report.qmd"; quarto_args = ["--to", "pdf"])
+quarto_target(:report, "reports/report.qmd"; quarto_args = ["--to", "pdf"])
 ```
 
-Its dependencies are the targets the document reads with `tar_read(:name)` or
-`@tar_load name`. They are found without running anything, in its Julia cells, inline
+Its dependencies are the targets the document reads with `read_target(:name)` or
+`@load_targets name`. They are found without running anything, in its Julia cells, inline
 `` `{julia} ...` `` code, documents it includes with Quarto's `include` shortcode, and Julia files its
 code loads with `include("analysis.jl")`, recursively. Add any whose names are computed with
 `deps = [...]`, and computed include paths with `extra_files`.
 
 The report is rebuilt when one of those targets changes, when the text of the document or
 an included file changes, or when an output file is deleted or edited. Code loaded from
-packages (`using MyAnalysis`) is not tracked. `tar_read(:report)` gives the output paths
+packages (`using MyAnalysis`) is not tracked. `read_target(:report)` gives the output paths
 followed by the source paths. Paths are relative to `_targets.jl`. A read of another
-pipeline's target, `tar_read(:clean; pipeline = :prep)`, is tracked too: the report
+pipeline's target, `read_target(:clean; pipeline = :prep)`, is tracked too: the report
 rebuilds when it changes there (see [Several pipelines](multiple_pipelines.md)).
 
-Inside the document, `tar_read` and `@tar_load` read the store of the build that is
+Inside the document, `read_target` and `@load_targets` read the store of the build that is
 rendering it (this needs Quarto's `engine: julia`). When rendering by hand, they read the
 current pipeline's store; name another pipeline, or a store relative to the document, in
 the front matter:

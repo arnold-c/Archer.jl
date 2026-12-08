@@ -1,6 +1,6 @@
 # Large pipelines
 
-Every `tar_make`, `tar_outdated` and `tar_read` (unless it skips its check) starts by
+Every `make_targets`, `outdated_targets` and `read_target` (unless it skips its check) starts by
 loading `_targets.jl` into a fresh module. With hundreds of targets, how the script is laid
 out decides how long that takes.
 
@@ -16,7 +16,7 @@ What counts as one statement:
 
 ```julia
 # one statement holding every target
-tar_pipeline(
+assemble_pipeline(
     target(:raw, () -> load_raw("data.csv")),
     target(:cleaned, raw -> clean(raw)),
     target(:model, cleaned -> fit_model(cleaned)),
@@ -26,7 +26,7 @@ tar_pipeline(
 raw_t     = target(:raw, () -> load_raw("data.csv"))
 cleaned_t = target(:cleaned, raw -> clean(raw))
 model_t   = target(:model, cleaned -> fit_model(cleaned))
-tar_pipeline([raw_t, cleaned_t, model_t])
+assemble_pipeline([raw_t, cleaned_t, model_t])
 ```
 
 A `@pipeline` or `@targets` block written at the top level of `_targets.jl`, or of a file
@@ -37,7 +37,7 @@ Warm load times for a chain of trivial targets, on one machine:
 
 | Layout | 100 targets | 400 targets |
 | --- | --- | --- |
-| function form, one `tar_pipeline(...)` call | 0.13 s | 1.9 s |
+| function form, one `assemble_pipeline(...)` call | 0.13 s | 1.9 s |
 | function form, one statement per target | 0.03 s | 0.11 s |
 | `@pipeline` at top level (split automatically) | 0.31 s | 1.3 s |
 | function form, built inside a function | 1.0 s | 7.0 s |
@@ -45,7 +45,7 @@ Warm load times for a chain of trivial targets, on one machine:
 
 The macro form does more work per target than the function form (it analyses each
 expression, and compiles a small closure per target to look up the names it uses), but the
-automatic split makes it faster than a single large `tar_pipeline(...)` call.
+automatic split makes it faster than a single large `assemble_pipeline(...)` call.
 
 ## Recommendations
 
@@ -53,12 +53,12 @@ automatic split makes it faster than a single large `tar_pipeline(...)` call.
   not inside a function. A function that returns a fragment is fine when the fragment is
   small.
 - **In the function form, split the targets over several statements**: one per target, or
-  one vector per stage of the analysis, combined with `tar_pipeline`.
+  one vector per stage of the analysis, combined with `assemble_pipeline`.
 - **Generate repeated targets instead of writing them out**: static and dynamic branching
   cost the same however many targets they produce, because the template is written once
   (see [Branching](branching.md)).
-- **Skip the check when reading many values**: `tar_read(:x; on_outdated = :ignore)`, or the
-  `on_outdated = "ignore"` preference, reads without loading the script at all. `@tar_load a
+- **Skip the check when reading many values**: `read_target(:x; on_outdated = :ignore)`, or the
+  `on_outdated = "ignore"` preference, reads without loading the script at all. `@load_targets a
   b c` loads it once for all three.
 - **Load files with a plain `include("file.jl")`** in `_targets.jl`. `Base.include(...)` and
   Revise's `includet` bypass the automatic split.

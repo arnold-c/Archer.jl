@@ -9,25 +9,25 @@ CurrentModule = Archer
 ```@docs
 target
 Target
-tar_pipeline
+assemble_pipeline
 Pipeline
 @pipeline
 @targets
 @target
 Fragment
-tar_quarto
-@quarto
+quarto_target
+@quarto_target
 ```
 
 ## Static branching and replication
 
 ```@docs
-tar_map
-@map
-tar_combine
-tar_rep
-tar_map_rep
-@rep
+map_targets
+@map_targets
+combine_targets
+replicate_targets
+map_replicate_targets
+@replicate_targets
 ```
 
 ## Dynamic branching patterns
@@ -62,79 +62,79 @@ CSVFormat
 ## Several pipelines
 
 ```@docs
-tar_pipelines
+pipeline_list
 include_pipeline
-tar_use_globally!
-tar_use_locally!
+use_pipeline_globally!
+use_pipeline_locally!
 ```
 
 ## Building
 
 ```@docs
-tar_make
+make_targets
 BuildSummary
-tar_outdated
+outdated_targets
 Executor
 TaskExecutor
 DistributedExecutor
 JobResult
-tar_slots
-tar_seed
+target_slots
+target_seed
 ```
 
 ## Reading and managing the store
 
 ```@docs
-tar_read
-@tar_load
-tar_meta
-tar_manifest
-tar_invalidate
-tar_delete
-tar_prune
-tar_destroy
+read_target
+@load_targets
+target_metadata
+target_manifest
+invalidate_targets
+delete_targets
+prune_targets
+destroy_target_store
 ```
 
 ## Historical cache
 
 ```@docs
-Cache
-LocalCache
-tar_restore
+TargetCache
+LocalTargetCache
+restore_targets
 RestoreSummary
-tar_cache_prune
-tar_cache_info
-tar_cache_clear
+prune_target_cache
+target_cache_info
+clear_target_cache
 ```
 
 ## Failures
 
 ```@docs
-tar_errored
-tar_traceback
-tar_workspace
-@tar_workspace
-tar_rerun
+errored_targets
+target_traceback
+target_workspace
+@target_workspace
+rerun_target
 ```
 
 ## Progress
 
 ```@docs
-tar_progress
-tar_poll
-tar_reporter
-tar_mcmc_reporter
+target_progress
+poll_targets
+progress_reporter
+mcmc_progress_reporter
 ```
 
 ## Viewing the pipeline
 
 ```@docs
-tar_list
+target_list
 TargetList
-tar_status
+target_status
 TargetStatus
-tar_dot
+dot_graph
 DotGraph
-tar_visnetwork
-tar_picker
+plot_graph
+pick_targets
 ```

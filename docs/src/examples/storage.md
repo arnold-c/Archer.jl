@@ -20,14 +20,14 @@ Main.example_source("src/storage.jl")
 ## Build it
 
 ```julia
-tar_use_globally!(:storage_macros)
-tar_make()
+use_pipeline_globally!(:storage_macros)
+make_targets()
 ```
 
 | Call or change | Gives |
 | --- | --- |
-| `tar_make()`, twice | the second rebuilds only `build_time` (`cue = :always`) |
-| `tar_outdated()` a minute later | `checked_at` is `:expired` (`cue = cue_age(Minute(1))`) |
+| `make_targets()`, twice | the second rebuilds only `build_time` (`cue = :always`) |
+| `outdated_targets()` a minute later | `checked_at` is `:expired` (`cue = cue_age(Minute(1))`) |
 | edit `expensive_total` in `src/storage.jl` | nothing: `Cue(code = false)` ignores edits to the code `total` calls |
 | change `make_table(1000)` to `make_table(500)` | `table`, `table_file` and `total`: `Cue(code = false)` still follows changes upstream |
 | change `table`'s format to `:jld2` | `table` (`:format_changed`), then `table_file` and `total` |
@@ -38,15 +38,15 @@ A value is compared by the hash of its stored file, and the same table stored an
 gives a different file.
 
 `Cue(code = false)` is for code you trust not to change results, such as a refactor of a
-slow simulation. Archer does not tell you when it skipped an edit: `tar_outdated()` does
+slow simulation. Archer does not tell you when it skipped an edit: `outdated_targets()` does
 not list `total`. When an edit does change results, rebuild it yourself with
-`tar_make(names = [:total], force = true)`.
+`make_targets(names = [:total], force = true)`.
 
 ## Tables
 
 `make_table` returns a vector of named tuples, which is a table to
 [Tables.jl](https://github.com/JuliaData/Tables.jl), so it can also be stored as Arrow,
 Parquet or CSV. For CSV, add CSV.jl to the examples project (`Pkg.add("CSV")`), add
-`using CSV` to the pipeline's `_targets.jl`, and set `format = :csv`. `tar_read(:table)` then
+`using CSV` to the pipeline's `_targets.jl`, and set `format = :csv`. `read_target(:table)` then
 returns a `CSV.File` rather than the vector. See [Kinds of
 targets](../guide/target_kinds.md#Values) for every format.

@@ -10,7 +10,7 @@ everything there about workers applies here.
 You ask Slurm for an allocation with `sbatch` (a batch job) or `salloc` (an interactive
 one). Inside it:
 
-- One Julia process runs `tar_make`. This is the *main process*: it loads `_targets.jl`,
+- One Julia process runs `make_targets`. This is the *main process*: it loads `_targets.jl`,
   decides what is outdated, sends jobs to workers and records the results. In a batch job
   it runs on the first node of the allocation, outside the Slurm tasks; with `salloc` it
   runs wherever the shell `salloc` opens is (on many clusters, the login node).
@@ -73,7 +73,7 @@ using Archer
 threads = get(ENV, "SLURM_CPUS_PER_TASK", "1")
 addprocs(SlurmManager(); exeflags = "--threads=$threads")
 
-tar_make(executor = DistributedExecutor(workers()))
+make_targets(executor = DistributedExecutor(workers()))
 ```
 
 A batch script that requests 16 workers with 4 cores each:
@@ -112,11 +112,11 @@ the progress the build writes to the shared store:
 
 ```julia
 using Archer
-tar_poll()          # a one-line summary every few seconds, until the build finishes
-tar_progress()      # the latest status of every target and branch
+poll_targets()          # a one-line summary every few seconds, until the build finishes
+target_progress()      # the latest status of every target and branch
 ```
 
-Once the job has finished, `tar_read`, `tar_status` and the other helpers work as usual from
+Once the job has finished, `read_target`, `target_status` and the other helpers work as usual from
 any node that sees the store.
 
 ## Interactive allocations
@@ -132,7 +132,7 @@ julia --project=.
 ```julia
 using Distributed, SlurmClusterManager, Archer
 addprocs(SlurmManager(); exeflags = "--threads=$(ENV["SLURM_CPUS_PER_TASK"])")
-tar_make(executor = DistributedExecutor(workers()))
+make_targets(executor = DistributedExecutor(workers()))
 ```
 
 Workers keep the code they loaded (see [Worker processes](parallel.md#Worker-processes)).
@@ -155,7 +155,7 @@ addprocs(SlurmManager(); exeflags = "--threads=$(ENV["SLURM_CPUS_PER_TASK"])")
   worker, so it needs memory for the largest inputs.
 - **Short targets**: each job's arguments travel from the main process to a worker, and its
   value through the store. For many targets that take less than a second, that overhead
-  dominates; branch over batches of work instead (`tar_rep` batches replications this
+  dominates; branch over batches of work instead (`replicate_targets` batches replications this
   way).
 - **`deployment = :main` targets** run in the main process, on the first node, so give
   them small inputs, or the main process enough cores and memory.

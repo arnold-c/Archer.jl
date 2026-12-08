@@ -36,14 +36,14 @@ Run it from the project root:
 
 ```julia
 using Archer
-tar_make()                    # builds everything
-tar_make()                    # builds nothing: everything is up to date
-tar_read(:summary)            # the stored value
-@tar_load clean_data fits     # clean_data = tar_read(:clean_data), ...
-tar_outdated()                # what would rebuild, and why
-tar_list()                    # target names by section, in build order
-tar_status()                  # the same, with each target's status, in colour
-tar_dot()                     # Graphviz text of the pipeline, coloured by status
+make_targets()                    # builds everything
+make_targets()                    # builds nothing: everything is up to date
+read_target(:summary)            # the stored value
+@load_targets clean_data fits     # clean_data = read_target(:clean_data), ...
+outdated_targets()                # what would rebuild, and why
+target_list()                    # target names by section, in build order
+target_status()                  # the same, with each target's status, in colour
+dot_graph()                     # Graphviz text of the pipeline, coloured by status
 ```
 
 Each `@target`'s dependencies are the targets its expression refers to. Names the
@@ -53,21 +53,21 @@ pipeline is written is an error that names its line. A target's own name means w
 means outside the pipeline, so `@target summary = summary(fits)` calls `summary`.
 
 Each target name can be declared only once in a pipeline. Declaring a name twice, in the
-same block, in two fragments, or through names that `@map`, `tar_map` or `@rep` generate,
+same block, in two fragments, or through names that `@map_targets`, `map_targets` or `@replicate_targets` generate,
 is an error that gives the line of each declaration.
 
 ### Fragments, static branching and replication
 
 `@targets` declares part of a pipeline, so each analysis can live in its own file: names
-are resolved when `tar_pipeline` (or `@pipeline`) puts the fragments together. Inside a
-block, `@map` declares targets once per value, as `tar_map` does, and `@rep` replicates an
-expression, as `tar_rep` does:
+are resolved when `assemble_pipeline` (or `@pipeline`) puts the fragments together. Inside a
+block, `@map_targets` declares targets once per value, as `map_targets` does, and `@replicate_targets` replicates an
+expression, as `replicate_targets` does:
 
 ```julia
 # One MCMC fit of `data`, as a fragment a function returns
 mcmc_fit(; chains) = @targets begin
     @target tuning = tune(data, priors)
-    @map(1:chains) do k
+    @map_targets(1:chains) do k
         @target chain = run_chain(data, priors, tuning, k)   # chain_1, chain_2, ...
     end
     @target fit = combine(collect(chain))                     # this fit's chains, in order
@@ -75,75 +75,75 @@ end
 
 models = @targets begin
     @target priors = default_priors()
-    @map((seir = SEIR(), staged = Staged())) do model
-        @map((real = :real, synthetic = :synthetic); prefix = true) do source
+    @map_targets((seir = SEIR(), staged = Staged())) do model
+        @map_targets((real = :real, synthetic = :synthetic); prefix = true) do source
             @target data = load_data(model, source)          # real_data_seir, ...
             mcmc_fit(; chains = 4)                           # real_fit_seir, ...
         end
     end
     @target comparison = compare(fit)          # fit.seir.real, fit.staged.synthetic, ...
-    @rep null = simulate_null(priors)  batches = 10  reps = 100
+    @replicate_targets null = simulate_null(priors)  batches = 10  reps = 100
 end
 
-tar_pipeline(models; seed = 2026)
+assemble_pipeline(models; seed = 2026)
 ```
 
 Within a branch a name means that branch's target: `data` in the fragment is
-`real_data_seir` in the `real`, `seir` branch. Outside a `@map`, a template's name means
+`real_data_seir` in the `real`, `seir` branch. Outside a `@map_targets`, a template's name means
 all of its targets, as a `NamedTuple` keyed by suffix (nested for nested maps), and the
 name a branch gives it refers to that branch's: inside the `seir` branch `real_fit` is
 `real_fit_seir`, and outside the maps it is both models' real-data fits. A block may
 also assign variables its targets share (`directory = "output"`) and splice in fragments
-or `target()`s. Names, suffixes, groups and order follow `tar_map` (below), so
-`tar_make(names = [:real_fit])` builds both models' real-data fits.
+or `target()`s. Names, suffixes, groups and order follow `map_targets` (below), so
+`make_targets(names = [:real_fit])` builds both models' real-data fits.
 
 Without macros, the same pipeline is built from plain functions. A target's
 dependencies are the argument names of its function:
 
 ```julia
-tar_pipeline(
+assemble_pipeline(
     target(:raw_file, () -> "data/raw.csv"; format = :file),
     target(:clean_data, raw_file -> clean(CSV.read(raw_file, DataFrame))),
     target(:fits, (clean_data, grid) -> fit_model(clean_data, grid); pattern = :grid),
 )
 ```
 
-For static branching (R's `tar_map`), `tar_map` calls a template once per value and
+For static branching (R's `map_targets`), `map_targets` calls a template once per value and
 suffixes the names of the targets it returns. Dependencies between targets of the same
 template get the same suffix, so they can still be written as argument names:
 
 ```julia
-m = tar_map((ols = OLS(), lasso = Lasso(0.1))) do model
+m = map_targets((ols = OLS(), lasso = Lasso(0.1))) do model
     (
         target(:fit, clean_data -> fit(model, clean_data)),   # fit_ols, fit_lasso
         target(:summary, fit -> summarize(fit)),              # summary_ols, summary_lasso
     )
 end
-tar_pipeline(clean_data_target, m, tar_combine(:all_fits, (xs...) -> reduce(vcat, xs), m.summary))
+assemble_pipeline(clean_data_target, m, combine_targets(:all_fits, (xs...) -> reduce(vcat, xs), m.summary))
 ```
 
 Suffixes are the keys of a `NamedTuple` or `Dict`; otherwise the values themselves when
 they are symbols, strings, integers or tuples of those (`Iterators.product` crossings give
 `fit_ols_1`); otherwise positions. Override with `names = [...]` or `names = v -> ...`.
-The result maps template names to their targets (`m.fit`), and `tar_pipeline` flattens it.
-A template name also works in every `names` keyword: `tar_make(names = [:fit])`,
-`tar_invalidate(names = :fit)` and `tar_delete(names = :fit)` act on all of its targets,
-while a generated name such as `:fit_ols` acts on that one alone (the next `tar_make`
+The result maps template names to their targets (`m.fit`), and `assemble_pipeline` flattens it.
+A template name also works in every `names` keyword: `make_targets(names = [:fit])`,
+`invalidate_targets(names = :fit)` and `delete_targets(names = :fit)` act on all of its targets,
+while a generated name such as `:fit_ols` acts on that one alone (the next `make_targets`
 rebuilds only it and its descendants).
 
-`tar_map` is a convenience: a comprehension works too, with explicit `deps` for
+`map_targets` is a convenience: a comprehension works too, with explicit `deps` for
 generated names:
 
 ```julia
 fits = [target(Symbol(:fit_, m), data -> fit(m, data)) for m in (:ols, :lasso)]
-tar_pipeline(fits, tar_combine(:all_fits, (xs...) -> reduce(vcat, xs), fits))
+assemble_pipeline(fits, combine_targets(:all_fits, (xs...) -> reduce(vcat, xs), fits))
 ```
 
 ## What triggers a rebuild
 
 A target is rebuilt when, in order:
 
-1. you force it (`tar_make(force = true)`, `cue = :always`),
+1. you force it (`make_targets(force = true)`, `cue = :always`),
 2. it has never been built, or its object or files are missing,
 3. its last build failed,
 4. the **source of its function** changed (comments, whitespace and moving code do not count),
@@ -173,17 +173,17 @@ lambdas stored in globals or captured by a target, are identified by what they
 do.
 
 "User code" is anything under the project directory, plus locations listed in
-`tar_pipeline(...; track = [MyLabUtils, "../shared"])`. Installed packages are
-covered by a Manifest check: when `Manifest.toml` changes, `tar_make` names the
+`assemble_pipeline(...; track = [MyLabUtils, "../shared"])`. Installed packages are
+covered by a Manifest check: when `Manifest.toml` changes, `make_targets` names the
 packages that moved, and `track_manifest = true` rebuilds everything.
 
 ### Restoring earlier results
 
-With the historical cache on (`tar_make(cache = true)`, or `cache = true` in the project's
+With the historical cache on (`make_targets(cache = true)`, or `cache = true` in the project's
 preferences), every built value is also kept under a hash of what it was built from. When
 an edit is undone, the targets it touched are restored from the cache instead of rebuilt:
-`tar_outdated()` reports them as `:cached`, `tar_make()` lists them as `restored`, and
-`tar_restore()` restores them without building anything else. `tar_cache_prune(keep_last =
+`outdated_targets()` reports them as `:cached`, `make_targets()` lists them as `restored`, and
+`restore_targets()` restores them without building anything else. `prune_target_cache(keep_last =
 5)` (or the `cache_keep_last` preference) keeps it small. File and URL targets, imports and
 forced targets are never cached. See
 [Restoring earlier results](docs/src/guide/cache.md).
@@ -207,7 +207,7 @@ forced targets are never cached. See
   adding, removing or reordering elements rebuilds only the new ones, and a change to
   one element rebuilds one branch (and, through `pattern = :branching_target`, one
   chain of branches). Downstream targets receive the vector of branch values.
-- **Quarto reports** (`tar_quarto`, or `@quarto` in `@pipeline` and `@targets`): see below.
+- **Quarto reports** (`quarto_target`, or `@quarto_target` in `@pipeline` and `@targets`): see below.
 - **Imports** (`target(:clean; from = :prep)`, or `@target clean from = :prep`):
   another pipeline's target, read from its store; see [Several pipelines](#several-pipelines).
 
@@ -218,26 +218,26 @@ A report renders one Quarto document with the `quarto` CLI:
 ```julia
 @pipeline begin
     @target model   = fit_model(clean_data)
-    @quarto report  = "reports/report.qmd"
-    @quarto "reports/appendix.qmd"  params = (draft = true,)   # named :appendix
+    @quarto_target report  = "reports/report.qmd"
+    @quarto_target "reports/appendix.qmd"  params = (draft = true,)   # named :appendix
 end
-# or: tar_quarto(:report, "reports/report.qmd"; quarto_args = ["--to", "pdf"])
+# or: quarto_target(:report, "reports/report.qmd"; quarto_args = ["--to", "pdf"])
 ```
 
 Its dependencies are the targets its Julia cells (and inline `` `{julia} ...` ``
 code, documents it includes with `{{< include >}}`, and Julia files its code
-loads with `include("analysis.jl")`, recursively) read with `tar_read(:name)` or
-`@tar_load name`; they are found without running anything, so add any whose
+loads with `include("analysis.jl")`, recursively) read with `read_target(:name)` or
+`@load_targets name`; they are found without running anything, so add any whose
 names are computed with `deps = [...]` (and computed include paths with
 `extra_files`). The report is rebuilt when one of those targets changes, when
 the text of the document or an included file changes (by content: touching it
 does nothing), or when an output file is deleted or edited. Code loaded from
-packages (`using MyAnalysis`) is not tracked. `tar_read(:report)` gives the
+packages (`using MyAnalysis`) is not tracked. `read_target(:report)` gives the
 output paths followed by the source paths. Paths are relative to `_targets.jl`. A read
-of another pipeline's target, `tar_read(:clean; pipeline = :prep)`, is tracked too: the
+of another pipeline's target, `read_target(:clean; pipeline = :prep)`, is tracked too: the
 report rebuilds when it changes there.
 
-Inside the document, `tar_read` and `@tar_load` read the store of the build that
+Inside the document, `read_target` and `@load_targets` read the store of the build that
 is rendering it, wherever the document's Julia environment is (this needs
 Quarto's `engine: julia`). When rendering by hand, they read the current
 pipeline's store; name another pipeline, or a store relative to the document, in
@@ -272,13 +272,13 @@ _targets/
 ```
 
 ```julia
-tar_make()                    # the default pipeline, into _targets/default/
-tar_make(pipeline = :prep)    # pipelines/prep/_targets.jl, into _targets/prep/
-tar_read(:clean; pipeline = :prep)   # every reading and inspecting function takes it
-tar_pipelines()               # [:default, :prep]
+make_targets()                    # the default pipeline, into _targets/default/
+make_targets(pipeline = :prep)    # pipelines/prep/_targets.jl, into _targets/prep/
+read_target(:clean; pipeline = :prep)   # every reading and inspecting function takes it
+pipeline_list()               # [:default, :prep]
 
-tar_use_globally!(:prep)      # make prep the current pipeline for the session
-tar_use_locally!(:prep)       # ... or only for the script being run (`include`d)
+use_pipeline_globally!(:prep)      # make prep the current pipeline for the session
+use_pipeline_locally!(:prep)       # ... or only for the script being run (`include`d)
 ```
 
 Only the code that sets up a pipeline's targets belongs in `pipelines/`: keep documents,
@@ -294,9 +294,9 @@ builds prep). See [Several pipelines](docs/src/guide/multiple_pipelines.md).
 
 ## Running builds
 
-`tar_make(; names, force, keep_going, fresh, jobs, executor, ...)`:
+`make_targets(; names, force, keep_going, fresh, jobs, executor, ...)`:
 
-- `names = [:model]` builds those targets and everything they depend on; a `tar_map`
+- `names = [:model]` builds those targets and everything they depend on; a `map_targets`
   template name stands for all of its targets.
 - `force = true` rebuilds the selection (or everything) whatever its status.
 - `keep_going = true` carries on with independent targets after a failure and returns
@@ -318,12 +318,12 @@ a count of the targets done, running and queued (`progress = :lines` prints a
 `▶ target (reason)` line at each start instead). Targets that need no build never wait
 for a job slot: every up-to-date target in the selection is reported (`· target up to
 date`) before the first job starts, and a target whose upstream was rebuilt to the same
-value is settled as soon as that upstream finishes. `tar_outdated(names = [...])` shows
+value is settled as soon as that upstream finishes. `outdated_targets(names = [...])` shows
 what a build would do without building. Values are held in memory only while a later
 target in the run still needs them.
 
 If you edit a source file without Revise and without restarting, the session still
-runs the old code while the files on disk have changed, so `tar_make` stops with an
+runs the old code while the files on disk have changed, so `make_targets` stops with an
 explanation rather than record the wrong hashes. Load Revise, restart, or use
 `fresh = true`.
 
@@ -337,21 +337,21 @@ CPU-bound targets only run in parallel when Julia has threads (`julia -t 8`). Th
 default is `1`, or the project's `jobs` preference (see below).
 
 ```julia
-tar_make(jobs = 4)
+make_targets(jobs = 4)
 ```
 
 Per-target options control how a target shares the jobs:
 
 - `slots = 2` (or `:all`) makes a target occupy several jobs while it runs, for targets
-  that are parallel themselves; `tar_slots()` returns how many it was given, e.g.
-  `OhMyThreads.tmap(f, xs; ntasks = tar_slots())`. Slots only decide what runs alongside
+  that are parallel themselves; `target_slots()` returns how many it was given, e.g.
+  `OhMyThreads.tmap(f, xs; ntasks = target_slots())`. Slots only decide what runs alongside
   a target: they cannot stop it from using more threads.
-- `deployment = :main` runs a target in the task that called `tar_make`, never at the
+- `deployment = :main` runs a target in the task that called `make_targets`, never at the
   same time as another `:main` target, for code that is not safe to run concurrently.
 
 Concurrent targets share the process: they must not `cd`, change `ENV`, or mutate their
 arguments (consumers of one upstream receive the same object).
-`tar_make(check_mutation = true)` checks the last of these, at a cost, so turn it on in
+`make_targets(check_mutation = true)` checks the last of these, at a cost, so turn it on in
 tests and CI.
 
 To run targets on other processes or machines, pass a `DistributedExecutor`:
@@ -359,7 +359,7 @@ To run targets on other processes or machines, pass a `DistributedExecutor`:
 ```julia
 using Distributed
 addprocs(4)
-tar_make(executor = DistributedExecutor(workers()))
+make_targets(executor = DistributedExecutor(workers()))
 ```
 
 Each worker loads `_targets.jl` itself, and the store must be on a filesystem the workers
@@ -374,41 +374,41 @@ By default an error stops the build, after running jobs have finished, and is re
 target's `error` option changes that: `:continue` blocks only its descendants, `:null` gives
 consumers `nothing`, and `:trim` (branching targets) leaves failed branches out of its
 value. `retries = n` (with `retry_delay`) reruns a failing target within one build. To
-investigate a failure, `tar_errored()` lists what failed, `tar_traceback(:model)` gives the
-stack frames of its last failure, `tar_workspace(:model)` (or `@tar_workspace model`) the
-arguments it failed with, and `tar_rerun(:model)` calls its current function on them.
+investigate a failure, `errored_targets()` lists what failed, `target_traceback(:model)` gives the
+stack frames of its last failure, `target_workspace(:model)` (or `@target_workspace model`) the
+arguments it failed with, and `rerun_target(:model)` calls its current function on them.
 
 Every target runs with its own seed, derived from the pipeline seed and its name, so
 results are the same whatever the order or parallelism of the build. Set the pipeline
-seed with `@pipeline seed = 2026 begin ... end` or `tar_pipeline(...; seed = 2026)`;
-`tar_seed()` returns the running target's seed (e.g. `StableRNG(tar_seed())`).
+seed with `@pipeline seed = 2026 begin ... end` or `assemble_pipeline(...; seed = 2026)`;
+`target_seed()` returns the running target's seed (e.g. `StableRNG(target_seed())`).
 
-To follow a build from another session, `tar_progress()` gives the latest status of every
-target and branch, and `tar_poll()` prints a summary every few seconds until it finishes.
+To follow a build from another session, `target_progress()` gives the latest status of every
+target and branch, and `poll_targets()` prints a summary every few seconds until it finishes.
 
 ## Helpers
 
 | Function | Does |
 | --- | --- |
-| `tar_read(:name)` / `@tar_load a b` | Read stored values; warns if one is not up to date (`on_outdated = :error` or `:ignore` to change that) |
-| `tar_outdated()` | Targets that would rebuild, with reasons (conservative) |
-| `tar_manifest()` / `tar_meta()` | Target table / stored metadata table |
-| `tar_list(; names, descendants)` | Target names by section (constants, input files, computations, output files), per connected part of the graph, in build order |
-| `tar_status(; names, descendants)` | `tar_list` with each target's status, coloured in the terminal: up to date (green), outdated with its reason (yellow), errored (red), not built (blue) |
-| `tar_invalidate(names = [:a])` | Forget a target's metadata so it rebuilds; keep its object. `tar_invalidate()` does this for every target, after asking (`ask = false` skips the question) |
-| `tar_delete(names = [:a])` | Delete a target's object and metadata |
-| `tar_prune()` | Delete stored targets no longer in the pipeline |
-| `tar_destroy()` | Delete the whole store (asks first) |
-| `tar_restore()` | Restore outdated targets from the historical cache, without running anything |
-| `tar_cache_info()` / `tar_cache_prune(; keep_last)` / `tar_cache_clear()` | The historical cache's size; keep its latest versions; empty it |
-| `tar_pipelines()` | The project's pipelines; every helper takes `pipeline = :name` |
-| `tar_dot(; names, descendants)` | Graphviz DOT, optionally for a sub-graph; renders as SVG in notebooks if Graphviz is installed, `write("p.dot", tar_dot())` saves it |
-| `tar_visnetwork(; names, descendants, interactive)` | Plot (needs a Makie backend, e.g. `using CairoMakie`); with GLMakie (a window) or WGLMakie (a browser tab) active it is interactive by default: drag targets (shift-click or shift-drag to select several and move them together), pan and zoom, and hide targets by kind or status, hide the selection, show only the selection, or bring back everything upstream or downstream of the targets still shown, from the side panel (`interactive = false` for a static figure) |
-| `tar_picker()` | At the REPL: pick targets in a fuzzy finder (type part of a name, tab or ctrl-a to select, enter to finish), then run `tar_make`, `tar_invalidate`, `tar_status` or `tar_visnetwork` on them, chosen the same way |
+| `read_target(:name)` / `@load_targets a b` | Read stored values; warns if one is not up to date (`on_outdated = :error` or `:ignore` to change that) |
+| `outdated_targets()` | Targets that would rebuild, with reasons (conservative) |
+| `target_manifest()` / `target_metadata()` | Target table / stored metadata table |
+| `target_list(; names, descendants)` | Target names by section (constants, input files, computations, output files), per connected part of the graph, in build order |
+| `target_status(; names, descendants)` | `target_list` with each target's status, coloured in the terminal: up to date (green), outdated with its reason (yellow), errored (red), not built (blue) |
+| `invalidate_targets(names = [:a])` | Forget a target's metadata so it rebuilds; keep its object. `invalidate_targets()` does this for every target, after asking (`ask = false` skips the question) |
+| `delete_targets(names = [:a])` | Delete a target's object and metadata |
+| `prune_targets()` | Delete stored targets no longer in the pipeline |
+| `destroy_target_store()` | Delete the whole store (asks first) |
+| `restore_targets()` | Restore outdated targets from the historical cache, without running anything |
+| `target_cache_info()` / `prune_target_cache(; keep_last)` / `clear_target_cache()` | The historical cache's size; keep its latest versions; empty it |
+| `pipeline_list()` | The project's pipelines; every helper takes `pipeline = :name` |
+| `dot_graph(; names, descendants)` | Graphviz DOT, optionally for a sub-graph; renders as SVG in notebooks if Graphviz is installed, `write("p.dot", dot_graph())` saves it |
+| `plot_graph(; names, descendants, interactive)` | Plot (needs a Makie backend, e.g. `using CairoMakie`); with GLMakie (a window) or WGLMakie (a browser tab) active it is interactive by default: drag targets (shift-click or shift-drag to select several and move them together), pan and zoom, and hide targets by kind or status, hide the selection, show only the selection, or bring back everything upstream or downstream of the targets still shown, from the side panel (`interactive = false` for a static figure) |
+| `pick_targets()` | At the REPL: pick targets in a fuzzy finder (type part of a name, tab or ctrl-a to select, enter to finish), then run `make_targets`, `invalidate_targets`, `target_status` or `plot_graph` on them, chosen the same way |
 
 ## Practical notes
 
-- `tar_read` and `@tar_load` return the last stored value even when a target is
+- `read_target` and `@load_targets` return the last stored value even when a target is
   outdated or invalidated, with a warning. The check uses the script of the pipeline
   that built the store, so code edits count. Make it an error (or skip the check)
   for a project in its `LocalPreferences.toml`:
@@ -417,12 +417,12 @@ target and branch, and `tar_poll()` prints a summary every few seconds until it 
   [Archer]
   on_outdated = "error"   # or "warn" (default), "ignore"
   stores_dir = "/scratch/me/_targets"   # where the stores go, relative to the project root
-  jobs = "auto"   # tar_make's default jobs: a number, or "auto" (Threads.nthreads(:default))
-  on_error = "continue"   # or "stop" (default): whether tar_make keeps going after a failure
+  jobs = "auto"   # make_targets's default jobs: a number, or "auto" (Threads.nthreads(:default))
+  on_error = "continue"   # or "stop" (default): whether make_targets keeps going after a failure
   pipelines_dir = "code/pipelines"   # where several pipelines live (default "pipelines")
   cache = true            # keep earlier results in the historical cache
   cache_keep_last = 5     # versions of each target the cache keeps after a build
-  on_cache = "restore"    # tar_read of a cached value: "ask" (default), "restore", "warn", "error"
+  on_cache = "restore"    # read_target of a cached value: "ask" (default), "restore", "warn", "error"
   ```
 
 - Put functions and types in a **named module or package**. Values are stored with
@@ -435,7 +435,7 @@ target and branch, and `tar_poll()` prints a summary every few seconds until it 
 - Known limits: code reached only through dynamic dispatch on runtime values
   (`getfield(mod, sym)`), `@generated` functions, and several lambdas with identical
   arguments on one line (edits rebuild all of them). `cue = :always` and
-  `tar_make(force = true)` cover these.
+  `make_targets(force = true)` cover these.
 - With hundreds of targets, write `@pipeline`/`@targets` blocks at the top level of
   `_targets.jl` (or files it `include`s), where they are split into one statement per
   line, so loading the script stays fast. See

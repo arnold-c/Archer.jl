@@ -9,8 +9,8 @@ observations(n) = randn(n) .+ 1.0
 A random-walk Metropolis sampler for the mean of `data` (unit variance, flat
 prior), starting from `chain`. Each iteration waits `delay` seconds, standing
 in for an expensive likelihood. After each one it calls
-`progress((; iteration, accepted_count))`, if given: pass `tar_reporter(iterations)`
-to show the chain's progress on its target's line in `tar_make`'s footer.
+`progress((; iteration, accepted_count))`, if given: pass `progress_reporter(iterations)`
+to show the chain's progress on its target's line in `make_targets`'s footer.
 Returns the draws.
 """
 function run_chain(data, chain; iterations, delay, progress = nothing)

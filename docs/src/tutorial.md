@@ -226,10 +226,10 @@ build:
 using Revise
 using Archer, CairoMakie, DataFrames
 using MyAnalysis
-tar_make()
+make_targets()
 ```
 
-`tar_make` loads `_targets.jl`, works out which targets are outdated, and builds them in
+`make_targets` loads `_targets.jl`, works out which targets are outdated, and builds them in
 dependency order. Each target's line says why it was built: `missing`, because nothing has
 been stored yet. The results go to the pipeline's store, `_targets/default/` in the project. (In a terminal,
 the targets still running are shown in a live footer instead of the `▶` lines.)
@@ -237,44 +237,44 @@ the targets still running are shown in a live footer instead of the `▶` lines.
 Nothing has changed, so a second build does nothing:
 
 ```@repl tutorial
-tar_make()
+make_targets()
 ```
 
-Read a stored value with [`tar_read`](@ref):
+Read a stored value with [`read_target`](@ref):
 
 ```@example tutorial
-tar_read(:summaries)
+read_target(:summaries)
 ```
 
-[`@tar_load`](@ref) does the same, and assigns it to a variable of the same name:
+[`@load_targets`](@ref) does the same, and assigns it to a variable of the same name:
 
 ```@example tutorial
-@tar_load trends
+@load_targets trends
 trends
 ```
 
-[`tar_meta`](@ref) shows what the store recorded about each target, such as when it was
+[`target_metadata`](@ref) shows what the store recorded about each target, such as when it was
 built and how long it took:
 
 ```@example tutorial
-select(DataFrame(tar_meta()), :name, :format, :seconds, :built_at)
+select(DataFrame(target_metadata()), :name, :format, :seconds, :built_at)
 ```
 
 ## 3. Look at the pipeline
 
-[`tar_visnetwork`](@ref) draws the pipeline, coloured by status. With CairoMakie it is a
+[`plot_graph`](@ref) draws the pipeline, coloured by status. With CairoMakie it is a
 static figure; with GLMakie or WGLMakie you can drag targets around, zoom, and hide parts of
 the graph.
 
 ```@example tutorial
-tar_visnetwork()
+plot_graph()
 ```
 
-The square is the file target, and green means up to date. [`tar_status`](@ref) gives the
+The square is the file target, and green means up to date. [`target_status`](@ref) gives the
 same information as text, grouped by kind of target:
 
 ```@repl tutorial
-tar_status()
+target_status()
 ```
 
 ## 4. Change the code
@@ -291,35 +291,35 @@ change_file(
 ```
 
 Revise loads the new definition when you press enter at the REPL. Before building, check
-what the change affects. [`tar_outdated`](@ref) lists the targets a build would run, with
+what the change affects. [`outdated_targets`](@ref) lists the targets a build would run, with
 the reason for each:
 
 ```@repl tutorial
-tar_outdated()
+outdated_targets()
 ```
 
 Only `summaries` calls `station_summary`, so it is the only target whose code changed.
-`trends` does not use it, so it stays up to date. `tar_status` shows the same, alongside
+`trends` does not use it, so it stays up to date. `target_status` shows the same, alongside
 the targets that are up to date:
 
 ```@repl tutorial
-tar_status()
+target_status()
 ```
 
 and in the graph, `summaries` is now light orange, for outdated:
 
 ```@example tutorial
-tar_visnetwork()
+plot_graph()
 ```
 
 Build, and only `summaries` runs:
 
 ```@repl tutorial
-tar_make()
+make_targets()
 ```
 
 ```@example tutorial
-tar_read(:summaries)
+read_target(:summaries)
 ```
 
 ## 5. New data breaks the build
@@ -334,13 +334,13 @@ change_file("data/readings.csv", "C,4,16.3\n" => "C,4,16.3\nA,5,14.1\nB,5,9.6\nC
 The data file changed, so every target that depends on it is outdated:
 
 ```@repl tutorial
-tar_outdated()
+outdated_targets()
 ```
 
 Build again:
 
 ```@repl tutorial
-tar_make()
+make_targets()
 ```
 
 `cleaned` failed, so the build stopped and rethrew its error. `summaries` and `trends`
@@ -352,41 +352,41 @@ The status shows the failed target, and that everything downstream of it is outd
 the graph, the failed target is dark orange:
 
 ```@repl tutorial
-tar_status()
+target_status()
 ```
 
 ```@example tutorial
-tar_visnetwork()
+plot_graph()
 ```
 
-[`tar_errored`](@ref) lists every target whose last build failed, with its error:
+[`errored_targets`](@ref) lists every target whose last build failed, with its error:
 
 ```@example tutorial
-DataFrame(tar_errored())
+DataFrame(errored_targets())
 ```
 
-[`tar_traceback`](@ref) gives the stack frames of the failure, innermost first, without
+[`target_traceback`](@ref) gives the stack frames of the failure, innermost first, without
 Archer's own frames. The first frame is the anonymous function in `clean_readings`, which
 was called with `missing`; the frames in between are DataFrames' `filter`; and the last
 frame is the `@target` line in `_targets.jl` that called `clean_readings`:
 
 ```@repl tutorial
-foreach(println, tar_traceback(:cleaned))
+foreach(println, target_traceback(:cleaned))
 ```
 
-When a target fails, Archer saves the arguments it was called with. [`tar_workspace`](@ref)
+When a target fails, Archer saves the arguments it was called with. [`target_workspace`](@ref)
 returns them as a `NamedTuple`, so you can look at exactly what the target received:
 
 ```@example tutorial
-ws = tar_workspace(:cleaned)
+ws = target_workspace(:cleaned)
 ws.readings
 ```
 
-[`@tar_workspace`](@ref) assigns each argument to a variable of the same name instead,
+[`@target_workspace`](@ref) assigns each argument to a variable of the same name instead,
 ready for experimenting at the REPL (here, `readings`):
 
 ```@repl tutorial
-@tar_workspace cleaned;
+@target_workspace cleaned;
 ```
 
 ```@example tutorial
@@ -394,13 +394,13 @@ filter(:temperature => ismissing, readings)
 ```
 
 So the new row for station C has a `missing` temperature, and the comparison
-`-50 <= t <= 60` cannot decide whether `missing` is in range. [`tar_rerun`](@ref) calls the
+`-50 <= t <= 60` cannot decide whether `missing` is in range. [`rerun_target`](@ref) calls the
 target's current function on the saved arguments, with the same seed, in your session, to
 reproduce the error; wrap it in Infiltrator.jl's `@exfiltrate` or Debugger.jl's `@enter` to
 step through it:
 
 ```@repl tutorial
-tar_rerun(:cleaned)
+rerun_target(:cleaned)
 ```
 
 ## 7. Fix it and rebuild
@@ -424,17 +424,17 @@ Then build. Only what failed, and what depends on it, runs: `readings` was alrea
 from the new data before `cleaned` failed.
 
 ```@repl tutorial
-tar_make()
+make_targets()
 ```
 
 Everything is up to date again:
 
 ```@example tutorial
-tar_visnetwork()
+plot_graph()
 ```
 
 ```@example tutorial
-tar_read(:summaries)
+read_target(:summaries)
 ```
 
 ```@setup tutorial

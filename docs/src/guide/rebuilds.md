@@ -2,7 +2,7 @@
 
 A target is rebuilt when, in order:
 
-1. you force it (`tar_make(force = true)`, `cue = :always`),
+1. you force it (`make_targets(force = true)`, `cue = :always`),
 2. it has never been built, or its object or files are missing,
 3. its last build failed,
 4. the **source of its function** changed (comments, whitespace and moving code do not
@@ -13,7 +13,7 @@ A target is rebuilt when, in order:
 7. an upstream value changed, or, for file and URL targets, a file's contents or a URL
    changed.
 
-`tar_outdated()` reports the first reason that applies to each target.
+`outdated_targets()` reports the first reason that applies to each target.
 
 A rebuilt target whose output is identical stops the change there: its consumers see an
 unchanged value and are not rebuilt (*early cutoff*). The [basics
@@ -36,14 +36,14 @@ rebuild anything.
   mistaken for a global of the same name.
 
 "User code" is anything under the project directory, plus locations listed in
-`tar_pipeline(...; track = [MyLabUtils, "../shared"])` (or `@pipeline track = [...]`).
+`assemble_pipeline(...; track = [MyLabUtils, "../shared"])` (or `@pipeline track = [...]`).
 Installed packages are covered by a Manifest check: when `Manifest.toml` changes,
-`tar_make` names the packages that moved, and `track_manifest = true` rebuilds everything.
+`make_targets` names the packages that moved, and `track_manifest = true` rebuilds everything.
 
 Known limits: code reached only through dynamic dispatch on runtime values
 (`getfield(mod, sym)`), `@generated` functions, and several lambdas with identical
 arguments on one line (edits rebuild all of them). `cue = :always` and
-`tar_make(force = true)` cover these.
+`make_targets(force = true)` cover these.
 
 ## Cues
 
@@ -64,15 +64,15 @@ example](../examples/storage.md) uses several cues.
 
 ## Forgetting results
 
-- [`tar_invalidate`](@ref)`(names = [:a])` forgets a target's metadata, so it rebuilds on
-  the next run, but keeps its stored value, so `tar_read` still works.
-- [`tar_delete`](@ref)`(names = [:a])` deletes its value and metadata.
-- [`tar_prune`](@ref)`()` deletes stored targets that are no longer in the pipeline.
-- [`tar_destroy`](@ref)`()` deletes the whole store, after asking.
+- [`invalidate_targets`](@ref)`(names = [:a])` forgets a target's metadata, so it rebuilds on
+  the next run, but keeps its stored value, so `read_target` still works.
+- [`delete_targets`](@ref)`(names = [:a])` deletes its value and metadata.
+- [`prune_targets`](@ref)`()` deletes stored targets that are no longer in the pipeline.
+- [`destroy_target_store`](@ref)`()` deletes the whole store, after asking.
 
 ## Going back to earlier results
 
 An outdated target is rebuilt, even when an edit is undone and its inputs are again those
 of a value built before. With the historical cache on, the build restores that value instead
-of running the target, and `tar_outdated()` reports it as `:cached`. See
+of running the target, and `outdated_targets()` reports it as `:cached`. See
 [Restoring earlier results](cache.md).

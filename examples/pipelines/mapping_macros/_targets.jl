@@ -1,9 +1,9 @@
 # Static branching and fragments, with macros. The function form is in
 # ../mapping_functions/_targets.jl.
 #
-#     tar_make(pipeline = :mapping_macros)
+#     make_targets(pipeline = :mapping_macros)
 #
-# `@map` declares its block's targets once per value, with suffixed names:
+# `@map_targets` declares its block's targets once per value, with suffixed names:
 # `smoothed_short`, `error_short`, `smoothed_medium`, ... Within the block,
 # `smoothed` means that branch's `smoothed`.
 
@@ -22,11 +22,11 @@ end
 @pipeline begin
     @target truth = sine_wave(200)
     @target signal = add_noise(truth, 0.3)
-    @map(WINDOWS) do window
+    @map_targets(WINDOWS) do window
         @target smoothed = moving_average(signal, window)
         @target error = rmse(smoothed, truth)
     end
-    # outside the @map, `error` is all of its targets: (short = ..., medium = ..., long = ...)
+    # outside the @map_targets, `error` is all of its targets: (short = ..., medium = ..., long = ...)
     @target best = best_window(error)
     reporting
 end

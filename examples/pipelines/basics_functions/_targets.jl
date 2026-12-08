@@ -2,14 +2,14 @@
 # dependencies are the argument names of `f`. The macro form is in
 # ../basics_macros/_targets.jl.
 #
-#     tar_make(pipeline = :basics_functions)
+#     make_targets(pipeline = :basics_functions)
 #
 # See examples/README.md for what to try.
 
 using Archer
 using ArcherExamples
 
-tar_pipeline(
+assemble_pipeline(
     # an input file: its consumers rebuild when its contents change
     target(:numbers_file, () -> "data/numbers.txt"; format = :file),
     # `numbers_file` is an argument name, so it is a dependency (a function

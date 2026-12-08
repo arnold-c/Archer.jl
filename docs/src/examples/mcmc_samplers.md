@@ -6,8 +6,8 @@ in its own project.
 
 Samplers that report through [MCMCProgress.jl](https://github.com/JuliaBayes/MCMCProgress.jl)
 let the caller choose how progress is shown, by passing a *backend*. With
-[`tar_mcmc_reporter`](@ref)`()` as the backend, a run is drawn under its target in
-`tar_make`'s live footer instead of drawing bars of its own over it.
+[`mcmc_progress_reporter`](@ref)`()` as the backend, a run is drawn under its target in
+`make_targets`'s live footer instead of drawing bars of its own over it.
 
 This example puts that under stress. Its pipeline mixes two MCMC targets with ordinary
 targets that write to the terminal while the runs are drawn:
@@ -22,7 +22,7 @@ targets that write to the terminal while the runs are drawn:
   changes while the runs are drawn.
 
 Unlike the other examples, this is a script rather than a pipeline directory: it builds a
-`Pipeline` value and passes it to `tar_make` directly, with a temporary `store`, since a
+`Pipeline` value and passes it to `make_targets` directly, with a temporary `store`, since a
 `Pipeline` value would otherwise be built into the current pipeline's store. Every run
 builds everything, and nothing is kept.
 
@@ -44,8 +44,8 @@ interactive thread too (`-t 4,1`), so the footer keeps ticking while the targets
 default threads busy. The argument chooses how the runs are shown:
 
 ```sh
-julia --project=. -t 4,1 script.jl footer    # tar_mcmc_reporter: each run under its target
-julia --project=. -t 4,1 script.jl lines     # tar_mcmc_reporter, with Archer's footer off
+julia --project=. -t 4,1 script.jl footer    # mcmc_progress_reporter: each run under its target
+julia --project=. -t 4,1 script.jl lines     # mcmc_progress_reporter, with Archer's footer off
 julia --project=. -t 4,1 script.jl term      # MCMCProgress's TermBackend, for comparison
 julia --project=. -t 4,1 script.jl logging   # MCMCProgress's ProgressLoggingBackend
 ```
@@ -93,7 +93,7 @@ diagnostics:
 …
 ```
 
-With `lines`, there is no footer to draw in, so `tar_mcmc_reporter` hands each run to the
+With `lines`, there is no footer to draw in, so `mcmc_progress_reporter` hands each run to the
 backend named by the `mcmc_reporter` preference. The project sets it to Term's:
 
 ```@eval
@@ -121,7 +121,7 @@ Main.example_source(".test-progress-bar/script.jl")
 
 ## In your own pipeline
 
-Pass `backend = tar_mcmc_reporter()` to the sampler, with `using MCMCProgress` in the
+Pass `backend = mcmc_progress_reporter()` to the sampler, with `using MCMCProgress` in the
 pipeline's script or package. [Progress of MCMC
 samplers](../guide/builds.md#Progress-of-MCMC-samplers) describes the options and
 preferences.

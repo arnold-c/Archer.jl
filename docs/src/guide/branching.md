@@ -3,7 +3,7 @@
 Branching runs the same code once per element of a list. Archer.jl has two kinds, which
 differ in when the list is known and in what the branches become.
 
-- **Static branching** ([`@map`](@ref), [`tar_map`](@ref)): the list is written in the
+- **Static branching** ([`@map_targets`](@ref), [`map_targets`](@ref)): the list is written in the
   script, and each element becomes a normal, named target. See
   [Declaring pipelines](pipelines.md#Static-branching).
 - **Dynamic branching** (`pattern = ...`): one target whose branches are created when the
@@ -19,7 +19,7 @@ score(data, alpha) = sum(data) * alpha
     @target data = [1, 2, 3]
 
     # static: three targets written into the pipeline
-    @map((low = 0.1, mid = 0.5, high = 1.0)) do alpha
+    @map_targets((low = 0.1, mid = 0.5, high = 1.0)) do alpha
         @target fit = score(data, alpha)
     end
     @target best_static = maximum(fit)
@@ -36,8 +36,8 @@ end
 | Targets in the pipeline | `fit_low`, `fit_mid`, `fit_high` | `fits` |
 | What is stored | one record per target | `fits` and its branches `fits/3931e98c`, `fits/4ba9361b`, `fits/935915f8` |
 | When the list is known | when the script is loaded | when the build runs |
-| Reading | `tar_read(:fit_mid)` is `3.0` | `tar_read(:fits)` is `[0.6, 3.0, 6.0]` |
-| Downstream code receives | a `NamedTuple` (macro form), or arguments through [`tar_combine`](@ref) | a `Vector` |
+| Reading | `read_target(:fit_mid)` is `3.0` | `read_target(:fits)` is `[0.6, 3.0, 6.0]` |
+| Downstream code receives | a `NamedTuple` (macro form), or arguments through [`combine_targets`](@ref) | a `Vector` |
 | Adding `2.0` to the list rebuilds | `fit_max` and `best_static` | `alphas`, one new branch of `fits`, and `best_dynamic` |
 | Per-element flexibility | each element can declare several targets, with their own options | every branch runs the same code |
 | Graph views | one node per element | one node |
@@ -71,7 +71,7 @@ leaves the other branches alone. Only branches for new or changed elements run, 
 records of branches that are no longer in the pattern are deleted. Names are extended to
 16 characters when two collide, and repeated elements are told apart automatically.
 
-`tar_read(:fits)` returns a plain vector in pattern order, with no labels, so return the
+`read_target(:fits)` returns a plain vector in pattern order, with no labels, so return the
 inputs alongside the result when you need to know which entry is which.
 
 ## Several parameters
