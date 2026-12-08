@@ -80,7 +80,8 @@ Run the example in mode `first(args)`:
   under one heading and each chain's progress on its own line;
 - `lines`: plain lines, with a progress line logged every tenth of each chain;
 - `rebuild`: build the pipeline without reporters, add them, then add a fifth
-  chain, printing what each build rebuilt.
+  chain, printing what each build rebuilt. The first two builds are quiet; the
+  third is shown, so you can watch the new chains run.
 
 `make_pipeline(; chains, report)` builds the pipeline, with or without
 `progress = tar_reporter(...)` on the chains.
@@ -104,11 +105,15 @@ end
 function rebuild_check(make_pipeline)
     mktempdir() do dir
         store = joinpath(dir, "_targets")
-        built(p) = sort(tar_make(p; store, io = devnull, jobs = 4).built)
-        println("1. 4 chains, no reporters: built ", length(built(make_pipeline(; chains = 4, report = false))), " targets")
+        # the build's output, including the reporters' lines, goes to `io`
+        built(p; io = devnull) = sort(tar_make(p; store, io, jobs = 4).built)
+        first = built(make_pipeline(; chains = 4, report = false))
+        println("1. 4 chains, no reporters: built ", length(first), " targets")
         println("2. add progress = tar_reporter(...): rebuilt ", built(make_pipeline(; chains = 4, report = true)))
         println("   (expected: nothing)")
-        println("3. add a fifth chain: rebuilt ", built(make_pipeline(; chains = 5, report = true)))
+        println("3. add a fifth chain, shown as it builds:")
+        fifth = built(make_pipeline(; chains = 5, report = true); io = stdout)
+        println("   rebuilt ", fifth)
         println("   (expected: chain_5_a, chain_5_b, fit_a, fit_b, summary_a, summary_b)")
     end
     return nothing

@@ -9,7 +9,8 @@
 #
 #     julia --project=. -t 4,1 script.jl          # live footer: chains grouped per bundle
 #     julia --project=. -t 4,1 script.jl lines    # plain lines: a log line every 10%
-#     julia --project=. -t 4,1 script.jl rebuild  # adding reporters rebuilds nothing
+#     julia --project=. -t 4,1 script.jl rebuild  # adding reporters rebuilds nothing,
+#                                                 # then watch a fifth chain build
 #
 # functional.jl builds the same pipeline with tar_pipeline and tar_map.
 
