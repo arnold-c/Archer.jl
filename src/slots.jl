@@ -36,40 +36,42 @@ function acquire!(p::SharedSlots, key::String, slots::Int)
     return (; place = 0, slots)
 end
 release!(p::SharedSlots, key::String) = (p.used -= pop!(p.held, key); nothing)
-lose!(::SharedSlots, place::Int) = nothing
+lose!(::SharedSlots, place) = nothing
 live(::SharedSlots) = true
 
 """
     WorkerSlots(pids, per_worker)
 
-The slots of worker processes `pids`, `per_worker` each. A job runs on a
-single worker, so it is granted at most `per_worker` slots, and it goes to the
-live worker with the most free slots among those with room for it (the first
-such worker on a tie). The build's slots are also counted as a whole, as with
-[`SharedSlots`](@ref), so a job that needs every slot (`slots = :all`) still
-waits for every worker to finish its jobs, then runs alone. A lost worker's
-slots leave the build: it then has `per_worker` slots per live worker.
+The slots of workers `pids` (any hashable place identifiers, e.g. `Int` PIDs or
+`String` node/job IDs), `per_worker` each. A job runs on a single worker, so it
+is granted at most `per_worker` slots, and it goes to the live worker with the
+most free slots among those with room for it (the first such worker on a tie).
+The build's slots are also counted as a whole, as with [`SharedSlots`](@ref),
+so a job that needs every slot (`slots = :all`) still waits for every worker to
+finish its jobs, then runs alone. A lost worker's slots leave the build: it
+then has `per_worker` slots per live worker.
 """
-struct WorkerSlots <: SlotPool
+struct WorkerSlots{P} <: SlotPool
     build::SharedSlots
     per_worker::Int
-    pids::Vector{Int}                     # live workers, in order
-    used::Dict{Int, Int}                  # slots granted on each live worker
-    placed::Dict{String, Tuple{Int, Int}} # job key => (worker, slots granted)
+    pids::Vector{P}                     # live workers, in order
+    used::Dict{P, Int}                  # slots granted on each live worker
+    placed::Dict{String, Tuple{P, Int}} # job key => (worker, slots granted)
 end
 function WorkerSlots(pids, per_worker::Int)
-    live = collect(Int, pids)
-    return WorkerSlots(
+    live = collect(pids)
+    P = eltype(live)
+    return WorkerSlots{P}(
         SharedSlots(length(live) * per_worker),
         per_worker,
         live,
-        Dict(pid => 0 for pid in live),
-        Dict{String, Tuple{Int, Int}}(),
+        Dict{P, Int}(pid => 0 for pid in live),
+        Dict{String, Tuple{P, Int}}(),
     )
 end
 
 granted(p::WorkerSlots, slots::Int) = min(slots, p.per_worker)
-free(p::WorkerSlots, pid::Int) = p.per_worker - p.used[pid]
+free(p::WorkerSlots{P}, pid::P) where {P} = p.per_worker - p.used[pid]
 
 "The live worker with the most free slots that has room for `slots`, or `nothing`."
 function pick_worker(p::WorkerSlots, slots::Int)
@@ -93,7 +95,7 @@ function release!(p::WorkerSlots, key::String)
     haskey(p.used, pid) && (p.used[pid] -= g)
     return nothing
 end
-function lose!(p::WorkerSlots, pid::Int)
+function lose!(p::WorkerSlots, pid)
     pid in p.pids || return nothing
     filter!(!=(pid), p.pids)
     delete!(p.used, pid)

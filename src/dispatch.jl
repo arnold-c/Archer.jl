@@ -68,9 +68,17 @@ function run_jobs!(
     queue::ReadyQueue,
     executor::Executor;
     keep_going::Bool,
+    prefetch::Int = capacity(executor),
 )
     jobs = capacity(executor)
-    state = (pending = Job[], executor, running = Ref(0), pool = slot_pool(executor))
+    state = (
+        ready_jobs = Job[],
+        scheduled = ScheduledJob[],
+        executor,
+        running = Ref(0),
+        pool = slot_pool(executor),
+        prefetch = prefetch,
+    )
     failure = Ref{Any}(nothing)
     try
         while true
@@ -78,11 +86,12 @@ function run_jobs!(
             # start as much as fits before waiting for a result
             while failure[] === nothing
                 settle_ready!(ctx, queue)
-                plan_ready!(ctx, queue, state.pending)
+                plan_ready!(ctx, queue, state)
+                prefetch_ready!(ctx, state)
                 dispatch!(ctx, queue, state, failure; jobs, keep_going) || break
             end
             if state.running[] == 0
-                idle = isempty(state.pending) && !has_ready(queue)
+                idle = isempty(state.ready_jobs) && isempty(state.scheduled) && !has_ready(queue)
                 (failure[] !== nothing || idle) && break
                 continue
             end
@@ -120,7 +129,7 @@ function step!(state, queue::ReadyQueue, failure; finished::Bool)
     f === nothing && return nothing
     f((;
         running = state.running[],
-        pending = length(state.pending),
+        pending = length(state.ready_jobs) + length(state.scheduled),
         ready = length(queue.ready),
         failed = failure[] !== nothing,
         finished,
@@ -162,8 +171,8 @@ function needs_job(ctx::BuildContext, t::Target)
 end
 
 # Plan ready targets until some job is waiting to start (or nothing is ready).
-function plan_ready!(ctx::BuildContext, queue::ReadyQueue, pending::Vector{Job})
-    while isempty(pending) && has_ready(queue)
+function plan_ready!(ctx::BuildContext, queue::ReadyQueue, state)
+    while isempty(state.ready_jobs) && isempty(state.scheduled) && has_ready(queue)
         name = pop_ready!(queue)
         jobs = plan!(ctx, get_target(ctx.pipeline, name))
         if isempty(jobs) && !haskey(ctx.branching, name)
@@ -171,24 +180,40 @@ function plan_ready!(ctx::BuildContext, queue::ReadyQueue, pending::Vector{Job})
         else
             foreach(job -> event!(ctx, job.key, :queued), jobs)
             queued!(ctx.display, length(jobs))
-            append!(pending, jobs)
+            append!(state.scheduled, jobs)
         end
     end
 end
+
+# Materialize at most `state.prefetch` upcoming scheduled jobs so memory stays
+# bounded to running + lookahead jobs even for targets with thousands of branches.
+function prefetch_ready!(ctx::BuildContext, state)
+    while length(state.ready_jobs) < state.prefetch && !isempty(state.scheduled)
+        sj = popfirst!(state.scheduled)
+        push!(state.ready_jobs, materialize_job(ctx, sj, state.executor))
+    end
+    return nothing
+end
+
+pending_count(state) = length(state.ready_jobs) + length(state.scheduled)
 
 # Start pending jobs in order while they fit; returns whether any job started.
 function dispatch!(ctx::BuildContext, queue::ReadyQueue, state, failure; jobs, keep_going)
     started = false
     foreach(pid -> lose!(state.pool, pid), lost_workers(state.executor))
-    while !isempty(state.pending)
+    while pending_count(state) > 0
         if !live(state.pool)
-            failure[] = something(failure[], NoWorkersLeft(length(state.pending)))
+            failure[] = something(failure[], NoWorkersLeft(pending_count(state)))
             return started
         end
-        job = first(state.pending)
-        slots = job_slots(job.target, jobs)
+        next_target = isempty(state.ready_jobs) ?
+            first(state.scheduled).target :
+            first(state.ready_jobs).target
+        slots = job_slots(next_target, jobs)
         fits(state.pool, slots) || return started
-        popfirst!(state.pending)
+        job = isempty(state.ready_jobs) ?
+            materialize_job(ctx, popfirst!(state.scheduled), state.executor) :
+            popfirst!(state.ready_jobs)
         log_start!(ctx, job)
         started = true
         if runs_inline(state.executor, job)
@@ -199,6 +224,7 @@ function dispatch!(ctx::BuildContext, queue::ReadyQueue, state, failure; jobs, k
         grant = acquire!(state.pool, job.key, slots)
         state.running[] += 1
         submit!(state.executor, job, grant.slots, grant.place)
+        prefetch_ready!(ctx, state)
     end
     return started
 end
@@ -213,7 +239,7 @@ function requeue!(ctx::BuildContext, state, r::JobResult)
     )
     event!(ctx, job.key, :queued)
     queued!(ctx.display, 1)
-    pushfirst!(state.pending, job)
+    pushfirst!(state.ready_jobs, job)
     return nothing
 end
 

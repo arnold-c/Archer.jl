@@ -103,7 +103,17 @@ include("jobs.jl")
 include("slots.jl")
 
 include("executors.jl")
-export Executor, TaskExecutor, DistributedExecutor
+export Executor,
+    TaskExecutor,
+    DistributedExecutor,
+    BuildInfo,
+    SlotPool,
+    SharedSlots,
+    WorkerSlots,
+    Job,
+    JobResult,
+    WorkerLost,
+    Unloaded
 
 include("display.jl")
 

@@ -229,9 +229,10 @@ branch_dep_hashes(ctx::BuildContext, t::Target, b::Branch) = branch_dep_hashes(
 )
 
 """
-    plan_branching!(ctx, t, cmd, code) -> Vector{Job}
+    plan_branching!(ctx, t, cmd, code) -> Vector{ScheduledJob}
 
-One job per outdated branch of branching target `t`. Up-to-date branches
+One lightweight [`ScheduledJob`](@ref) per outdated branch of branching target
+`t` (no branch arguments are loaded into memory yet). Up-to-date branches
 contribute their stored value hashes; the target is finished (see
 [`finish_branching!`](@ref)) once its last job is committed, or right away if
 there is none.
@@ -254,7 +255,7 @@ function plan_branching!(ctx::BuildContext, t::Target, cmd, code)
     forced = t.name in ctx.forced
     bypass_cache = forced || (t.name in ctx.invalidated)
     parent_seed = resolve_seed(ctx.pipeline, t)
-    jobs = Job[]
+    jobs = ScheduledJob[]
     for (i, el) in enumerate(elements)
         key = "$(t.name)/$(el.id)"
         dep_hashes = branch_dep_hashes(ctx, t, el)
@@ -287,26 +288,20 @@ function plan_branching!(ctx::BuildContext, t::Target, cmd, code)
                 continue
             end
         end
-        args, load_error = resolve_args() do
-            Any[branch_arg(ctx, el, d) for d in t.deps]
-        end
         push!(
             jobs,
-            Job(
+            ScheduledJob(
                 t,
                 key,
                 i,
-                args,
-                load_error,
                 seed,
+                parent_seed,
                 reason,
                 cmd,
                 code,
                 dep_hashes,
                 nothing,
-                ctx.store,
-                ctx.root,
-                parent_seed,
+                el,
             ),
         )
     end
@@ -714,5 +709,71 @@ end
         dot = string(tar_dot(p; store = joinpath(dir, "_targets"), root = dir))
         @test occursin("label=\"fits [3]\"", dot)
         @test !occursin("label=\"summary [", dot)
+    end
+end
+
+@testitem "branching loads upstream branch objects lazily with bounded prefetch" begin
+    const PREFETCH_READS = Ref(0)
+    struct CountingFormat <: Archer.StorageFormat end
+    Archer.storage_format(::Val{:counting_prefetch}) = CountingFormat()
+    Archer.format_name(::CountingFormat) = :counting_prefetch
+    Archer.extension(::CountingFormat) = "jls"
+    Archer.write_value(::CountingFormat, path::AbstractString, v) =
+        Archer.write_value(Archer.JLSFormat(), path, v)
+    function Archer.read_value(::CountingFormat, path::AbstractString)
+        PREFETCH_READS[] += 1
+        return Archer.read_value(Archer.JLSFormat(), path)
+    end
+
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        fmt = CountingFormat()
+        seen_at_run = Int[]
+        p = tar_pipeline(
+            target(:grid, () -> collect(1:5)),
+            target(:fits, grid -> grid * 10; pattern = :grid, format = fmt),
+            target(
+                :preds,
+                fits -> (push!(seen_at_run, PREFETCH_READS[]); fits + 1);
+                pattern = :fits,
+            ),
+        )
+        # initial build: fits values are produced into store, preds reads them lazily
+        tar_make(p; store, root = dir, io = devnull, jobs = 1, prefetch = 0)
+        @test tar_read(:preds; store) == [11, 21, 31, 41, 51]
+
+        # rebuild only preds with prefetch = 0: each branch is read only right before it runs
+        PREFETCH_READS[] = 0
+        empty!(seen_at_run)
+        tar_make(
+            p;
+            store,
+            root = dir,
+            io = devnull,
+            names = [:preds],
+            force = true,
+            jobs = 1,
+            prefetch = 0,
+        )
+        @test seen_at_run == [1, 2, 3, 4, 5]
+
+        # with prefetch = 2: running branch 1 has prefetched at most 2 upcoming branches (<= 3 total)
+        PREFETCH_READS[] = 0
+        empty!(seen_at_run)
+        tar_make(
+            p;
+            store,
+            root = dir,
+            io = devnull,
+            names = [:preds],
+            force = true,
+            jobs = 1,
+            prefetch = 2,
+        )
+        @test length(seen_at_run) == 5
+        @test seen_at_run[1] <= 3
+        @test seen_at_run[2] <= 4
+        @test seen_at_run[end] == 5
+        @test_throws ArgumentError tar_make(p; store, root = dir, io = devnull, prefetch = -1)
     end
 end

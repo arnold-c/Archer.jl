@@ -8,6 +8,42 @@
 ## updates the run's state.
 
 """
+Instruction for a remote worker to load a job's arguments directly from the
+shared store instead of receiving them over IPC.
+"""
+abstract type RemoteArgSpec end
+
+struct RemotePlainArgs <: RemoteArgSpec
+    deps::Vector{Symbol}
+end
+
+struct RemoteBranchArgs <: RemoteArgSpec
+    deps::Vector{Symbol}
+    picks::Vector{Pick}
+end
+
+"""
+    ScheduledJob
+
+Lightweight, unmaterialized job descriptor queued by planning. Its upstream
+arguments are not loaded into RAM until the scheduler prefetches or dispatches
+it, keeping memory bounded even for targets with thousands of branches.
+"""
+struct ScheduledJob
+    target::Target
+    key::String
+    branch::Int
+    seed::Union{Nothing, UInt64}
+    target_seed::Union{Nothing, UInt64}
+    reason::Symbol
+    cmd::CommandHash
+    code::String
+    dep_hashes::Dict{Symbol, String}
+    pattern_use::Union{Nothing, Symbol}
+    branch_spec::Union{Nothing, Branch}
+end
+
+"""
     Job
 
 Everything needed to build one target, or one branch (`branch > 0` is its
@@ -28,6 +64,7 @@ struct Job
     store::Store
     root::String
     target_seed::Union{Nothing, UInt64}
+    remote_args::Union{Nothing, RemoteArgSpec}
 end
 Job(
     target::Target,
@@ -43,6 +80,7 @@ Job(
     pattern_use::Union{Nothing, Symbol},
     store::Store,
     root::String,
+    target_seed::Union{Nothing, UInt64} = seed,
 ) = Job(
     target,
     key,
@@ -57,7 +95,8 @@ Job(
     pattern_use,
     store,
     root,
-    seed,
+    target_seed,
+    nothing,
 )
 
 """
@@ -149,6 +188,8 @@ function attempt(job::Job)
         before === nothing || check_unmutated(job, before)
         consumer_value, vhash, stored = persist_value(job, value)
         stored = merge(stored, (; warnings))
+        # Release input references promptly on success (only failures need args for workspaces).
+        empty!(job.args)
         return JobResult(job, consumer_value, vhash, stored, seconds, nothing, nothing)
     catch e
         e isa InterruptException && rethrow()

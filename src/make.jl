@@ -406,6 +406,7 @@ function build_pipeline(p::Pipeline;
     check_stale::Bool = true,
     jobs::Union{Nothing, Integer, Symbol} = nothing,
     executor::Union{Nothing, Executor} = nothing,
+    prefetch::Union{Nothing, Integer} = nothing,
     check_mutation::Bool = false,
     io::IO = stdout,
     progress::Symbol = :auto,
@@ -418,6 +419,8 @@ function build_pipeline(p::Pipeline;
     exec = executor === nothing ? TaskExecutor(chosen_jobs(jobs)) : executor
     continues = chosen_keep_going(keep_going)
     slots = capacity(exec)
+    lookahead = prefetch === nothing ? slots : Int(prefetch)
+    lookahead >= 0 || throw(ArgumentError("prefetch must be non-negative, got $lookahead"))
     rootdir = something(root, project_root())
     s = store isa Store ? store : open_store(store)
     c = open_cache(s; cache, cache_dir)
@@ -472,10 +475,17 @@ function build_pipeline(p::Pipeline;
                     BUILD_LOG => (line -> log!(ctx, line)),
                 ) do
                     cd(rootdir) do
-                        start!(exec, ctx)
+                        info = BuildInfo(p, s, rootdir, ctx.commands, ctx.codes)
+                        start!(exec, info)
                         try
                             showing(
-                                () -> run_jobs!(ctx, queue, exec; keep_going = continues),
+                                () -> run_jobs!(
+                                    ctx,
+                                    queue,
+                                    exec;
+                                    keep_going = continues,
+                                    prefetch = lookahead,
+                                ),
                                 ctx.display,
                             )
                         finally
@@ -643,6 +653,7 @@ function tar_make_fresh(
     track_manifest::Bool = false,
     check_stale::Bool = true,
     jobs::Union{Nothing, Integer, Symbol} = nothing,
+    prefetch::Union{Nothing, Integer} = nothing,
     check_mutation::Bool = false,
     io::IO = stdout,
     progress::Symbol = :auto,
@@ -668,6 +679,7 @@ function tar_make_fresh(
         track_manifest = $(repr(track_manifest)),
         check_stale = $(repr(check_stale)),
         jobs = $(repr(chosen_jobs(jobs))),
+        prefetch = $(repr(prefetch)),
         check_mutation = $(repr(check_mutation)),
         progress = $(repr(progress)),
     )
@@ -691,11 +703,12 @@ function tar_make_fresh(
 end
 
 """
-    plan!(ctx, t) -> Vector{Job}
+    plan!(ctx, t) -> Vector{ScheduledJob}
 
 Decide what target `t` needs: nothing if an upstream failed or it is up to date
-(both recorded right away), else the jobs to execute. A branching target may
-need several jobs, or none.
+(both recorded right away), else lightweight [`ScheduledJob`](@ref) descriptors
+whose arguments are loaded lazily before dispatch. A branching target may need
+several jobs, or none.
 """
 function plan!(ctx::BuildContext, t::Target)
     sm = ctx.summary
@@ -704,7 +717,7 @@ function plan!(ctx::BuildContext, t::Target)
         push!(sm.blocked, t.name)
         event!(ctx, t.name, :blocked)
         log!(ctx, "⊘ $(t.name) skipped: upstream $(join(upstream_failed, ", ")) failed")
-        return Job[]
+        return ScheduledJob[]
     end
     is_import(t) && return plan_import!(ctx, t)
     cmd = command_for!(ctx, t)
@@ -716,7 +729,7 @@ function plan!(ctx::BuildContext, t::Target)
         push!(sm.skipped, t.name)
         event!(ctx, t.name, :skipped)
         log!(ctx, "· $(t.name) up to date")
-        return Job[]
+        return ScheduledJob[]
     end
     if decision.cached !== nothing && ctx.cache !== nothing
         ah, cached_rec = decision.cached
@@ -725,25 +738,73 @@ function plan!(ctx::BuildContext, t::Target)
             push!(sm.restored, t.name)
             event!(ctx, t.name, :restored)
             log!(ctx, styled"{info:↺ $(t.name) (cached)}")
-            return Job[]
+            return ScheduledJob[]
         end
     end
-    args, load_error = resolve_args(() -> Any[get_value!(ctx, d) for d in value_deps(t)])
-    return [Job(
+    return [ScheduledJob(
         t,
         string(t.name),
         0,
-        args,
-        load_error,
+        decision.seed,
         decision.seed,
         decision.reason,
         cmd,
         code,
         decision.dep_hashes,
         pattern_use_of(ctx.pipeline, t.name),
+        nothing,
+    )]
+end
+
+"Materialize a [`ScheduledJob`](@ref) into a runnable [`Job`](@ref), loading its arguments lazily."
+function materialize_job(ctx::BuildContext, sj::ScheduledJob, exec::Executor)
+    t = sj.target
+    if loads_args_remotely(exec) &&
+            !runs_inline(exec, sj) &&
+            !any(d -> d in ctx.nulled, value_deps(t))
+        remote_args = sj.branch_spec === nothing ?
+            RemotePlainArgs(value_deps(t)) :
+            RemoteBranchArgs(t.deps, sj.branch_spec.picks)
+        return Job(
+            t,
+            sj.key,
+            sj.branch,
+            Any[],
+            nothing,
+            sj.seed,
+            sj.reason,
+            sj.cmd,
+            sj.code,
+            sj.dep_hashes,
+            sj.pattern_use,
+            ctx.store,
+            ctx.root,
+            sj.target_seed,
+            remote_args,
+        )
+    end
+    args, load_error = if sj.branch_spec === nothing
+        resolve_args(() -> Any[get_value!(ctx, d) for d in value_deps(t)])
+    else
+        resolve_args(() -> Any[branch_arg(ctx, sj.branch_spec, d) for d in t.deps])
+    end
+    return Job(
+        t,
+        sj.key,
+        sj.branch,
+        args,
+        load_error,
+        sj.seed,
+        sj.reason,
+        sj.cmd,
+        sj.code,
+        sj.dep_hashes,
+        sj.pattern_use,
         ctx.store,
         ctx.root,
-    )]
+        sj.target_seed,
+        nothing,
+    )
 end
 
 "The dependencies of `t` that failed (and give no `nothing` instead) or were blocked."

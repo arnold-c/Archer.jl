@@ -176,7 +176,7 @@ function plan_import!(ctx::BuildContext, t::Target)
         event!(ctx, t.name, :skipped)
         log!(ctx, "· $(t.name) up to date")
     end
-    return Job[]
+    return ScheduledJob[]
 end
 
 "The value of an import, from its source store."
