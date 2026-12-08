@@ -1,0 +1,26 @@
+# Errors, with macros: what a failure does is each target's `error` option, and
+# `retries` tries again within the build. The function form is in
+# ../errors_functions/_targets.jl.
+#
+#     tar_make(pipeline = :errors_macros)
+#
+# Some targets here fail on purpose. With the default, `error = :stop`, a
+# failure stops the build; these modes let it finish, and every failed target
+# is tried again on the next build.
+
+using Archer
+using ArcherExamples
+
+@pipeline begin
+    @target inputs = [4.0, -1.0, 9.0]
+    # :trim: the branch for -1.0 fails and is left out, so `roots` is [2.0, 3.0]
+    @target roots = checked_sqrt(inputs) pattern = inputs error = :trim
+    # :null: `value` fails, and its consumers receive `nothing` instead
+    @target value = lookup("c") error = :null
+    @target value_text = describe_lookup(value)
+    # :continue: `strict` fails and blocks its descendants, but the build goes on
+    @target strict = checked_sqrt(-4.0) error = :continue
+    @target after_strict = strict + 1
+    # retries: fails on its first attempt in each session, then succeeds
+    @target connection = flaky_connection("errors_macros") retries = 2
+end

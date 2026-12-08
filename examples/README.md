@@ -1,386 +1,360 @@
 # Examples
 
-Three small projects for trying Archer by hand, a scripted walkthrough of each,
-and a check that hashes survive a Julia upgrade. Each project's pipeline is
-written two ways, which give the same targets, dependencies and values:
+A small project with one pipeline per feature of Archer, each written twice:
+once with functions (`target`, `tar_map`, ...) and once with macros
+(`@target`, `@map`, ...). The two forms of a pipeline declare the same targets
+and store the same values, so you can read them side by side and pick the
+style you prefer.
 
-| Script | Declares the pipelines with |
-| --- | --- |
-| [`demo_functions.jl`](demo_functions.jl) | functions: `tar_pipeline`, `target`, `tar_map`, `tar_combine`, `tar_rep`; a target's dependencies are its function's argument names |
-| [`demo_macros.jl`](demo_macros.jl) | macros: `@pipeline`, `@target`, `@map`, `@rep`; a target's dependencies are the targets its expression refers to |
+```
+examples/
+  Project.toml          # the project's environment (the ArcherExamples package)
+  src/                  # the functions the pipelines call, one file per feature
+  data/numbers.txt      # an input file
+  pipelines/
+    basics_functions/_targets.jl
+    basics_macros/_targets.jl
+    ...                 # <feature>_functions and <feature>_macros for each feature
+  scripts/              # a script that reads results
+  check.jl              # builds every pipeline and checks the two forms agree
+  version_check.jl      # checks that hashes survive a Julia upgrade
+```
 
-Both include [`demo.jl`](demo.jl), which writes the projects, sets up their
-environments and runs the walkthroughs; [`version_check.jl`](version_check.jl)
-uses both. Below, `<style>` is `functions` or `macros`: pick a script and use
-it throughout.
+The helpers live in a package (`src/ArcherExamples.jl`) rather than in the
+pipeline scripts, which is how an Archer project is meant to be laid out: a
+`_targets.jl` only says which targets there are.
 
-| Project | Directory (git-ignored) | Shows |
-| --- | --- | --- |
-| Core demo | `examples/.demo-<style>/` | file targets, change detection, early cutoff, dynamic and static branching, the DAG plot |
-| Feature demo | `examples/.features-<style>/` | seeds, concurrent jobs and slots, storage formats, pattern combinators, replication, error modes, retries, workspaces, tracebacks and warnings, cues, progress events, worker processes |
-| Pipelines demo | `examples/.pipelines-<style>/` | several pipelines in one project: `pipelines/<name>/`, `include_pipeline`, importing a target from another pipeline, `tar_use_globally!`, `tar_use_locally!` in a script, `tar_read(...; pipeline)` |
-| Version check | `examples/.version_check/<style>/` | hashes that do not change with the Julia version |
+## Set up
 
-The static branching of the core demo, in each style:
+From this directory (`examples/`):
+
+```sh
+julia --project=. -e 'using Pkg; Pkg.instantiate()'
+julia --project=. -t 4
+```
+
+On Julia 1.10, which does not read the `[sources]` entry of `Project.toml`, run
+`Pkg.develop(path = "..")` before `Pkg.instantiate()`.
 
 ```julia
-# demo_functions.jl
-shifts = tar_map((low = 1, high = 2)) do k
-    (
-        target(:shifted, cleaned -> cleaned .+ k),
-        target(:shift_summary, shifted -> summarize(shifted)),
-    )
-end
+julia> using Revise   # first, so edits to src/ reach the session
+julia> using Archer
+julia> tar_pipelines()
+18-element Vector{Symbol}:
+ :basics_functions
+ :basics_macros
+ ⋮
+```
+
+Each pipeline has its own store, `_targets/<pipeline>/`, and pipelines that
+write files put them in `output/`. Both are git-ignored: delete them to start
+over. Name the pipeline in each call, or make one current for the session:
+
+```julia
+tar_make(pipeline = :basics_macros)
+tar_read(:summary; pipeline = :basics_macros)
+
+tar_use_globally!(:basics_macros)   # from now on, calls without `pipeline` mean basics_macros
+tar_make()
+tar_read(:summary)
+```
+
+## Functions or macros
+
+With functions, a target's dependencies are the argument names of its
+function; with macros, they are the targets its expression refers to:
+
+```julia
+# pipelines/basics_functions/_targets.jl
 tar_pipeline(
-    ...,
-    shifts,
-    tar_combine(:shifted_total, (summaries...) -> sum(s.total for s in summaries), shifts.shift_summary),
+    target(:numbers_file, () -> "data/numbers.txt"; format = :file),
+    target(:numbers, numbers_file -> read_numbers(numbers_file)),
+    target(:clean, numbers -> drop_missing(numbers)),
+    ...
 )
 
-# demo_macros.jl
+# pipelines/basics_macros/_targets.jl
 @pipeline begin
+    @target numbers_file = "data/numbers.txt" format = :file
+    @target numbers = read_numbers(numbers_file)
+    @target clean = drop_missing(numbers)
     ...
-    @map((low = 1, high = 2)) do k
-        @target shifted       = cleaned .+ k
-        @target shift_summary = summarize(shifted)
-    end
-    @target shifted_total = sum(s.total for s in shift_summary)   # all branches, by suffix
 end
 ```
 
-Each project directory is a normal Julia project with its own environment. The
-core and feature demos have one pipeline, `_targets.jl`, whose store is
-`_targets/default/`; the pipelines demo has two, under `pipelines/`, with a
-store each under `_targets/`. Delete the directory to start over. All commands below are run from the repository root unless they say
-otherwise.
+The options of `target(...; option = value)` are written after the
+expression with macros: `@target name = expression option = value`.
 
-## Quick check: the scripted walkthroughs
+## The examples
 
-```sh
-julia --project=. -t 4 examples/demo_macros.jl                   # all three walkthroughs
-julia --project=. -t 4 examples/demo_macros.jl --distributed     # also build on 2 workers
-julia --project=. -t 4 examples/demo_functions.jl                # the same, with functions
-```
-
-Each walkthrough runs in a temporary directory, prints `✓` or `✗` per step,
-and exits with status 1 if any step failed. They don't need the interactive
-projects set up.
-
----
-
-## 1. Core demo (v0.1 features)
-
-### Set up
-
-```sh
-julia --project=. -e 'include("examples/demo_<style>.jl"); demo_setup()'
-```
-
-This writes `examples/.demo-<style>/` and gives it an environment with this
-repository's Archer and three Makie backends: CairoMakie (static figures),
-GLMakie (an interactive window) and WGLMakie (an interactive browser tab).
-The project contains:
-
-- `data/raw.csv`: an input file (`1.0 2.0 NaN 4.0`)
-- `analysis.jl`: helpers (`clean`, `score`, `summarize`, ...) and a `const SCALE`
-- `_targets.jl`: the pipeline:
-  - `raw_file` (a file target), then `raw`, `cleaned`
-  - `grid`, a pattern target with three elements
-  - `scores`, branching over `grid`, then `report`
-  - `shifted_low/high` and `shift_summary_low/high`, from `tar_map` or `@map`
-  - `shifted_total`, combining the `shift_summary` targets (`tar_combine`, or a
-    `@target` that refers to the template's name)
-
-### Run it interactively
-
-```
-cd examples/.demo-<style>
-julia --project=.
-julia> using Archer, CairoMakie   # or GLMakie, or WGLMakie
-julia> tar_make()          # builds all 11 targets
-julia> tar_make()          # "up to date" for everything
-julia> tar_read(:report)   # (n = 3, total = 33.6)
-julia> tar_outdated()      # empty
-julia> print(tar_dot())    # Graphviz DOT of the DAG
-julia> tar_visnetwork()    # the DAG as a Makie figure, coloured by status; with
-                           # GLMakie or WGLMakie, drag targets, pan and zoom
-```
-
-Pick the backend in the REPL: `_targets.jl` loads none, because loading a
-backend makes it the active one, and a `using CairoMakie` there would
-override a GLMakie or WGLMakie chosen in the REPL whenever the pipeline is
-loaded. To have `_targets.jl` load one anyway, pass it by name, e.g.
-`demo_setup(; makie = :GLMakie)` or `write_demo(; makie = :WGLMakie)`; it is
-kept when the files are regenerated, and `makie = nothing` removes it.
-
-### Make edits
-
-`write_demo` regenerates the project with one thing changed. Call it from the
-same REPL, then look at `tar_outdated()` before running `tar_make()`. Each
-call resets the other knobs to their defaults, so repeat earlier changes if
-you want to keep them.
-
-```
-julia> include("../demo_<style>.jl")
-julia> write_demo(; scale = 4)
-julia> tar_outdated()
-julia> tar_make()
-```
-
-| Edit | What it changes | Expect `tar_make()` to rebuild |
+| Feature | Pipelines | Shows |
 | --- | --- | --- |
-| `note = "# a comment"` | adds a comment and moves every line | nothing |
-| `discount = "x + 0"` | a helper two calls deep from `scores`, same results | `scores` only; `report` is kept (early cutoff) |
-| `scale = 4` | a `const` that `score` reaches | `scores`, `report` |
-| `grid = "[0.1, 0.5, 1.0, 2.0]"` | adds an element to the pattern | `grid`, one new `scores` branch, `report` |
-| `shifts = "(low = 1, high = 3)"` | one `tar_map`/`@map` value | `shifted_high`, `shift_summary_high`, `shifted_total` |
-| `shifts = "(low = 1, mid = 2, high = 3)"` | adds a `tar_map`/`@map` value | the new `*_mid` targets, `shifted_total` |
-| `data = "1.0 2.0 NaN 4.0 8.0"` | the input file | everything downstream of `raw_file` (not `grid`) |
-| `touch("data/raw.csv")` | modification time only | nothing |
+| [Basics](#basics) | `basics_*` | targets and dependencies, input and output files, what rebuilds after an edit, early cutoff |
+| [Dynamic branching](#dynamic-branching) | `branching_*` | `pattern`, branching over branches, `Cross`/`cross`, `Map`/`map`, `Head`/`head`, `Sample`/`sample` |
+| [Static branching](#static-branching-and-fragments) | `mapping_*` | `tar_map` and `tar_combine` / `@map`; targets declared apart from the pipeline (`@targets`) |
+| [Replication and seeds](#replication-and-seeds) | `replication_*` | `tar_rep` / `@rep`, `tar_map_rep` / `@rep` in `@map`, the pipeline seed |
+| [Errors](#errors) | `errors_*` | error modes (`:trim`, `:null`, `:continue`), `retries`, and debugging a failure |
+| [Parallel builds](#parallel-builds) | `parallel_*` | `jobs`, `slots`, `deployment`, seeds across jobs, `Distributed` workers |
+| [Progress](#progress) | `progress_*` | the live footer, `tar_reporter`, targets finishing one after another |
+| [Storage and cues](#storage-and-cues) | `storage_*` | `format = :jls` and `:file`, `Cue`, `cue_age`, `cue = :always` |
+| [Several pipelines](#several-pipelines) | `imports_*` | importing a target from another pipeline, reading pipelines from a script |
 
-### The scripted version
+The sections below use the macro pipelines; the function ones behave the same
+(swap `_macros` for `_functions`). Calls without `pipeline` assume you have
+made the section's pipeline current, e.g. `tar_use_globally!(:errors_macros)`.
 
-`walkthrough()` makes these edits in sequence, starting from defaults, and
-checks the exact set of targets rebuilt each time:
+### Any pipeline
 
-| Step | Expected `built` |
+These work on every pipeline:
+
+| Call | Gives |
 | --- | --- |
-| first build | all 11 targets |
-| second build | none |
-| comment added | none |
-| helper edited, outputs unchanged | `scores` (early cutoff stops `report`) |
-| global edited | `scores`, `report` |
-| one element added to the pattern | `grid`, `scores`, `report` |
-| static branch value changed | `shifted_high`, `shift_summary_high`, `shifted_total` |
-| static branch added | `shifted_mid`, `shift_summary_mid`, `shifted_total` |
-| input file edited | `raw_file` and everything after it, except `grid` |
-| input file touched, same bytes | none |
+| `tar_make()` | builds what is outdated; a second call builds nothing |
+| `tar_outdated()` | what would rebuild, and why |
+| `tar_read(:name)`, `@tar_load name` | a stored value; `@tar_load` assigns it to a variable of the same name |
+| `tar_status()`, `tar_list()` | the targets in build order, with their status |
+| `tar_manifest()`, `tar_meta()` | the declared targets, and what the store records about them |
+| `print(tar_dot())` | the pipeline as Graphviz DOT, coloured by status |
+| `tar_visnetwork()` | the pipeline as a figure; needs a Makie backend (`Pkg.add("GLMakie")`, then `using GLMakie`), and is interactive with GLMakie or WGLMakie |
+| `tar_invalidate(names = [:name])`, `tar_delete(names = [:name])` | make a target rebuild (keeping or deleting its value) |
+| `tar_picker()` | pick targets in a fuzzy finder, then build, invalidate or show them |
+| `tar_make(fresh = true)` | builds in a new Julia process, so nothing from your session leaks in |
 
-It ends with `All steps behaved.`
+### Basics
 
----
+[`basics_functions`](pipelines/basics_functions/_targets.jl),
+[`basics_macros`](pipelines/basics_macros/_targets.jl),
+[`src/basics.jl`](src/basics.jl).
+An input file is read, cleaned, rescaled and summarised, and the summary is
+written to an output file:
 
-## 2. Feature demo (v0.2 features)
+```
+numbers_file → numbers → clean → scaled → summary → summary_file
+```
 
-### Set up
+```julia
+tar_use_globally!(:basics_macros)
+tar_make()            # 6 built
+tar_read(:summary)    # (n = 4, mean = 5.5, max = 8.0)
+```
+
+Then make one change at a time, look at `tar_outdated()`, and `tar_make()`.
+Edits to `src/` reach both basics pipelines, since they share the helpers.
+They need Revise loaded before the first build: without it, the session keeps
+running the code it loaded, while `tar_make` hashes the edited files. Restart
+Julia, or build with `fresh = true`, if you started without it.
+
+| Change | Rebuilds |
+| --- | --- |
+| nothing | nothing |
+| add a comment or blank lines to `src/basics.jl` | nothing: comments and layout are not code |
+| in `rescale`, change the factor `2` to `3` | `scaled` (`:code_changed`), then `summary` and `summary_file` |
+| rewrite `drop_missing` as `filter(x -> !isnan(x), xs)` | `clean` only: its value is unchanged, so its consumers are not rebuilt (*early cutoff*) |
+| add a number to `data/numbers.txt` | `numbers_file` and everything after it |
+| `touch("data/numbers.txt")` | nothing: contents decide, not modification times |
+| delete `output/basics_macros.txt` | `summary_file` |
+
+### Dynamic branching
+
+[`branching_functions`](pipelines/branching_functions/_targets.jl),
+[`branching_macros`](pipelines/branching_macros/_targets.jl).
+`draws` runs once per element of `sizes` (a *branch* each), `means` once per
+branch of `draws`, and pattern combinators combine several targets' elements.
+Consumers of a branching target receive the vector of its branch values.
+
+| Call or change | Gives |
+| --- | --- |
+| `tar_read(:means)` | 3 means, one per size |
+| `tar_read(:grid_means)` | 6 means: `Cross(:sizes, :rates)` / `cross(sizes, rates)` |
+| `tar_read(:paired)` | `[(10, 0.5), (100, 2.0)]`: `Map(Head(:sizes, 2), :rates)` / `map(head(sizes, 2), rates)` |
+| `tar_read(:picked)` | two sizes, `Sample(:sizes, 2)` / `sample(sizes, 2)`, the same two on every build |
+| add `10000` to `sizes` | one new branch of `draws` and of `means`, two of `grid_means`, and `overall_mean`; the existing branches are kept |
+
+Branches are named after a hash of their element (`draws/3931e98c`), so
+reordering or extending `sizes` rebuilds only what is new.
+
+### Static branching and fragments
+
+[`mapping_functions`](pipelines/mapping_functions/_targets.jl),
+[`mapping_macros`](pipelines/mapping_macros/_targets.jl).
+A noisy sine wave is smoothed with three window sizes, by `tar_map` or `@map`:
+each declares `smoothed` and `error` once per window, as `smoothed_short`,
+`error_short`, `smoothed_medium`, ... `best` combines the errors. With
+`tar_combine` the values arrive positionally; with macros, `error` outside the
+`@map` is a `NamedTuple` keyed by suffix. `report` is declared apart from the
+pipeline: as a tuple of targets, or as an `@targets` fragment.
+
+| Call or change | Gives |
+| --- | --- |
+| `tar_read(:best)`, `tar_read(:report)` | the window with the smallest error |
+| `tar_make(names = [:error])` | a template name selects all of its targets |
+| change `medium = 9` to `medium = 11` | `smoothed_medium`, `error_medium`, `best`; `report` only if the best window changed |
+| add `huge = 61` to `WINDOWS` | `smoothed_huge`, `error_huge`, `best` |
+
+### Replication and seeds
+
+[`replication_functions`](pipelines/replication_functions/_targets.jl),
+[`replication_macros`](pipelines/replication_macros/_targets.jl).
+`boot_means` runs a bootstrap 100 times, as 4 branches of 25; `detections`
+estimates a test's power, replicated for each of two sample sizes. Every
+target, branch and replication runs with its own seed, derived from the
+pipeline's `seed` and its name, so the two forms store the same random numbers.
+
+| Call or change | Gives |
+| --- | --- |
+| `tar_read(:boot_means)` | 100 values (consumers use this target; `boot_means_batches` holds the batches) |
+| `tar_read(:power)` | `(small = ..., large = ...)` |
+| `batches = 5` for `boot_means` | one new batch; the first 100 values are kept |
+| a new `seed` | every random target rebuilds (`:seed_changed`) |
+
+Inside a target, `tar_seed()` gives its seed, e.g. for `StableRNG(tar_seed())`
+when results must not change across Julia versions.
+
+### Errors
+
+[`errors_functions`](pipelines/errors_functions/_targets.jl),
+[`errors_macros`](pipelines/errors_macros/_targets.jl).
+Some targets fail on purpose, each with an error mode that lets the build go on:
+
+```
+✖ roots/9ce1146a: DomainError with -1.0: ...
+✖ value: KeyError: key "c" not found
+✖ strict: DomainError with -4.0: ...
+⊘ after_strict skipped: upstream strict failed
+↻ connection attempt 1 failed, retrying: connection reset by peer ...
+summary: 4 built, 0 up to date, 2 errored, 1 blocked
+```
+
+| Call | Gives |
+| --- | --- |
+| `tar_read(:roots)` | `[2.0, 3.0]`: `:trim` left out the failed branch |
+| `tar_read(:value_text)` | `"no value"`: with `:null`, consumers receive `nothing` |
+| `tar_read(:connection)` | `"connected"`, on the second attempt (`retries = 2`) |
+| `tar_errored()` | the failures: `roots` and its failed branch, `value`, `strict` |
+| `tar_traceback(:strict)` | the failure's stack frames, from your code inward |
+| `tar_workspace("roots/<id>")` | the arguments of the failed call: `(inputs = -1.0,)` |
+| `tar_rerun(:strict)` | calls the target again in your session, with the same arguments and seed, to debug it |
+
+Every failed target is tried again by the next `tar_make()`. Fix the inputs
+(say, `-1.0` to `1.0` and `"c"` to `"a"`) to see them recover, or remove
+`error = :continue` from `strict` to see the default, which stops the build.
+
+### Parallel builds
+
+[`parallel_functions`](pipelines/parallel_functions/_targets.jl),
+[`parallel_macros`](pipelines/parallel_macros/_targets.jl).
+Start Julia with threads (`julia --project=. -t 4`).
+
+| Call | Gives |
+| --- | --- |
+| `tar_make(jobs = 1, force = true)` | 8 branches of `squares` one at a time: about 4 s |
+| `tar_make(jobs = 4, force = true)` | 4 at a time: about 1 s |
+| `tar_read(:exclusive)` | `4` after `jobs = 4`: `slots = :all` took every job, so nothing ran alongside it |
+| `tar_read(:noise)` | the same numbers whatever `jobs`: seeds do not depend on the order |
+| `tar_make(jobs = 4, force = true, check_mutation = true)` | also checks that no target modifies its arguments |
+
+On worker processes (each loads the current pipeline's script, so choose it first):
+
+```julia
+using Distributed
+addprocs(2; exeflags = "--project=$(Base.active_project())")
+tar_use_globally!(:parallel_macros)
+tar_make(executor = DistributedExecutor(workers()), force = true)
+```
+
+### Progress
+
+[`progress_functions`](pipelines/progress_functions/_targets.jl),
+[`progress_macros`](pipelines/progress_macros/_targets.jl),
+[`src/progress.jl`](src/progress.jl).
+Four MCMC chains of a toy sampler, each a target of a map, report their
+progress with `tar_reporter`. Run it in a terminal, with threads:
+
+```julia
+tar_make(pipeline = :progress_macros, jobs = 3)
+```
+
+Below the log, `tar_make` keeps a footer of what is running: the map's chains
+under one heading with a bar for the whole map, each chain's own bar, and a
+count of the targets done, running and queued:
+
+```
+⠼ draws · 3 running  ━━━━━━━━━━━━━━━─────  1/4 done   73%  ~6.9s left  4.8s
+    draws_2 4.8s  ━━━━━━━━━━━━━━━━━━━━  496/500   99%  ~0.0s left  acceptance=0.536
+    draws_3 4.8s  ━━━━━━━━━━━━━━──────  351/500   70%  ~2.0s left  acceptance=0.516
+    draws_4 2.0s  ━━━━────────────────  112/500   22%  ~6.9s left  acceptance=0.545
+5/10 targets done · 3 running · 4 queued · 4.8s
+```
+
+Chain k waits 4k ms per iteration, so the chains take about 3, 5, 7 and 9 s
+and finish one after another. Each leaves the heading as it finishes, with a
+`✔ draws_1 2.82s` line in the log, and its job starts the next target: the
+fourth chain, then the `paused` branches, which also take different times, so
+they finish one by one too. `posterior_mean` runs once the slowest chain is
+done, and logs a message above the footer. `tar_make(pipeline =
+:progress_macros, jobs = 3, force = true)` runs it all again.
+
+| Call or change | Gives |
+| --- | --- |
+| `tar_make(jobs = 3, force = true, progress = :lines)` | plain lines instead of the footer (as outside a terminal), with a line every tenth of each chain |
+| remove `progress = tar_reporter(iterations)` | nothing rebuilds: reporting is not part of a target's hash |
+| `tar_progress(pipeline = :progress_macros)` | the latest run's status of every target and branch |
+| `tar_poll(pipeline = :progress_macros)` | in another session while a build runs: a summary every few seconds |
+
+Samplers that report through [MCMCProgress.jl](https://github.com/JuliaBayes/MCMCProgress.jl)
+can draw under their target with `backend = tar_mcmc_backend()`.
+
+### Storage and cues
+
+[`storage_functions`](pipelines/storage_functions/_targets.jl),
+[`storage_macros`](pipelines/storage_macros/_targets.jl).
+
+| Call or change | Gives |
+| --- | --- |
+| `tar_make()`, twice | the second rebuilds only `build_time` (`cue = :always`) |
+| `tar_outdated()` a minute later | `checked_at` is `:expired` (`cue = cue_age(Minute(1))`) |
+| edit `expensive_total` in `src/storage.jl` | `total` is not rebuilt: `Cue(code = false)` ignores edits to the code it calls |
+| change `table`'s format to `:jld2` | `table` rebuilds (`:format_changed`) |
+| delete `output/storage_macros.csv` | `table_file` rebuilds |
+
+Tables can also be stored as `:arrow`, `:parquet` or `:csv`, once Arrow.jl,
+Parquet2.jl or CSV.jl is added to the environment and loaded in `_targets.jl`.
+
+### Several pipelines
+
+[`imports_functions`](pipelines/imports_functions/_targets.jl),
+[`imports_macros`](pipelines/imports_macros/_targets.jl),
+[`scripts/compare_forms.jl`](scripts/compare_forms.jl).
+This project is itself several pipelines, each with its own store. `imports_*`
+imports `clean` from the basics pipeline of the same form: the value is read
+from that pipeline's store, never built there.
+
+| Call or change | Gives |
+| --- | --- |
+| `tar_make(pipeline = :imports_macros)` before building `basics_macros` | an error: build `clean` in `basics_macros` first |
+| `tar_make(pipeline = :basics_macros)`, then `tar_make(pipeline = :imports_macros)` | `clean` (imported) and `largest_two` |
+| add a number to `data/numbers.txt` and build `basics_macros` | `tar_outdated(pipeline = :imports_macros)` gives `clean` as `:import_changed` |
+| `include("scripts/compare_forms.jl")` | reads `summary` from both basics pipelines; the script chooses its pipeline with `tar_use_locally!`, which lasts only while it runs |
+
+## Checking every example
+
+From the repository root:
 
 ```sh
-julia --project=. -e 'include("examples/demo_<style>.jl"); features_setup()'
+julia --project=examples -t 4 examples/check.jl
 ```
 
-This writes `examples/.features-<style>/` with an environment (Archer,
-CairoMakie, GLMakie, WGLMakie, Distributed), a pipeline in `_targets.jl` and helpers in
-`features.jl`. It also creates two **marker files**, so that the first build
-shows the error handling:
+builds every pipeline in a copy of this directory, checks what each example
+above promises, and checks that both forms of each pipeline store the same
+values. It ends with `All ... checks passed.`, or exits with status 1.
 
-- `fail_10`: makes the `fragile_fits` branch for element `10.0` fail
-- `fail_maybe`: makes `maybe` fail
+## Version check
 
-The pipeline has one target per feature:
-
-| Target | Feature |
-| --- | --- |
-| `mus`, `sizes` | pattern targets (`[0.0, 10.0, 20.0]`, `[1, 2]`) |
-| `draws` | seeded random branches over `mus` (`simulate` adds `NOISE * randn()`) |
-| `combos` | `pattern = Cross(:mus, :sizes)` (macros: `cross(mus, sizes)`): 6 branches |
-| `paired` | `pattern = Map(Head(:mus, 2), :sizes)` (`map(head(mus, 2), sizes)`): 2 branches |
-| `sampled` | `pattern = Sample(:mus, 2)` (`sample(mus, 2)`): 2 branches picked with the target's seed |
-| `sims` (+ `sims_batch`, `sims_batches`) | `tar_rep(...; batches = 2, reps = 5)` (`@rep ... batches = 2 reps = 5`): 10 replications |
-| `fragile_fits` | `error = :trim`: failed branches are left out |
-| `maybe`, `uses_maybe` | `error = :null`: the consumer receives `nothing` |
-| `flaky` | `retries = 2`: fails on its first attempt only (with macros, `@target flaky = flaky()` calls the function `flaky`: a target's own name is never a dependency) |
-| `noisy` | logs a warning, which is recorded in its metadata |
-| `exclusive` | `slots = :all`: returns `tar_slots()` |
-| `on_main` | `deployment = :main`: runs in the calling task |
-| `cached_total` | `cue = Cue(code = false)`: ignores edits to the code it calls |
-| `fast` | `format = :jls` (Serialization) |
-
-### Run it interactively
-
-Start Julia with threads, so that concurrent targets really run in parallel.
-`jobs = 4` also works on one thread, but then the tasks only take turns.
-
-```
-cd examples/.features-<style>
-julia --project=. -t 4
-julia> using Archer, GLMakie   # or CairoMakie, or WGLMakie
-julia> tar_make(; jobs = 4)
-```
-
-What to expect from the first build:
-
-- **Log:** about 17 targets built, `✖ maybe: no value today`, a
-  `↻ flaky attempt 1 failed, retrying` line, an `only 3 values` warning, and a
-  summary ending in `1 errored, 0 blocked, 1 with warnings`.
-- **Summary:** `errored = [:maybe]` and `trimmed = Dict(:fragile_fits => [...])`.
-- **Build order:** the log lines interleave, because up to four targets and
-  branches run at once.
-
-Look around:
-
-| Call | Expect |
-| --- | --- |
-| `tar_read(:uses_maybe)` | `"no value"` (with a warning that it isn't up to date, because `maybe` failed) |
-| `tar_read(:fragile_fits)` | `[0.0, 200.0]`: the `10.0` branch was trimmed |
-| `tar_read(:flaky)` | `2`: succeeded on the second attempt |
-| `tar_read(:exclusive)` | `4`: all four slots of `jobs = 4` |
-| `tar_read(:combos)` | `[0.0, 0.0, 10.0, 20.0, 20.0, 40.0]` |
-| `tar_read(:sims)` | 10 random numbers |
-| `tar_errored()` | rows for `fragile_fits`, its failed branch, and `maybe` |
-| `tar_traceback(:maybe)` | the frames of `error`, `maybe_value` (features.jl) and the target's function or expression (_targets.jl), with no Archer internals |
-| `tar_workspace(:maybe)` | `NamedTuple()`: the saved arguments (`maybe` has none) |
-| `tar_rerun(:maybe)` | throws `no value today` again, in your session, with the same seed |
-| `tar_meta()` | the `noisy` row has `warnings = ["only 3 values"]` |
-| `tar_progress()` | the last run's events, one row per target and branch |
-| `tar_visnetwork()` | the DAG; `maybe` and `fragile_fits` coloured as errored (rearrange it with GLMakie or WGLMakie) |
-
-### Fix the failures
-
-```
-julia> rm("fail_10"); rm("fail_maybe")
-julia> tar_make(; jobs = 4)
-```
-
-Expect `built = [:fragile_fits, :maybe, :uses_maybe]`: only the failed branch,
-the failed target and its consumer. Everything else is up to date.
-`tar_read(:fragile_fits)` is now `[0.0, 100.0, 200.0]` and `tar_outdated()` is
-empty.
-
-### Make edits
-
-```
-julia> include("../demo_<style>.jl")
-```
-
-Each `write_features` call rewrites the project. As with `write_demo`, knobs
-you leave out go back to their defaults.
-
-| Edit | Expect |
-| --- | --- |
-| `write_features(; seed = 1)` | `tar_outdated()` says `:seed_changed` for every target without upstream targets, and `:upstream_outdated` for the rest. `tar_make()` rebuilds all 18 targets, and the random values change |
-| `write_features(; seed = 1, total = "sum(xs) + 0")` | nothing rebuilds: `cached_total`'s cue ignores code edits |
-| `write_features(; seed = 1, fast_format = :jld2)` | `tar_outdated()` is `[(name = :fast, reason = :format_changed)]`; only `fast` rebuilds, now stored as `fast.jld2` |
-| `write_features(; seed = 1, noise = 2.0)` | `draws` and `noisy` rebuild: `NOISE` is a `const` that `simulate` reaches |
-| `tar_make(; jobs = 4, check_mutation = true)` | nothing rebuilds and no error: no target modifies its inputs |
-
-To see a failure again, `touch("fail_maybe")` and run `tar_make(; force = true)`.
-
-### Run on worker processes
-
-From the same REPL:
-
-```
-julia> using Distributed
-julia> addprocs(2; exeflags = "--project=$(Base.active_project())")
-julia> before = tar_read(:draws)
-julia> tar_make(; executor = DistributedExecutor(workers()), force = true)
-julia> tar_read(:draws) == before   # true: the seeds don't depend on where a target runs
-julia> tar_make(; executor = DistributedExecutor(workers()))   # nothing to build
-```
-
-Workers load `_targets.jl` themselves. The build first checks that they can
-see the store and compute the same code hashes as your session, and refuses
-to run otherwise. A worker's warnings are printed as `From worker N: ...`.
-
-### The scripted version
-
-`features_walkthrough()` (or `features_walkthrough(; distributed = true)`)
-does all of the above in a temporary directory, as 26 checks (27 with
-workers):
-
-| Group | Checks |
-| --- | --- |
-| first build (`jobs = 4`, with failures) | `errored == [:maybe]`; `:null` gives `"no value"`; `:trim` gives `[0.0, 200.0]`; retry gives `2`; `slots = :all` sees 4; `Cross`, `Map(Head(...))`, `Sample` and replication sizes; `fast.jls` exists |
-| debugging | `tar_errored` lists `maybe`; the workspace is saved; `tar_rerun` reproduces `no value today`; the traceback mentions `maybe_value`; the warning is recorded |
-| after fixing | exactly `fragile_fits`, `maybe`, `uses_maybe` rebuild; the trimmed branch is back; nothing is outdated |
-| seeds | a separate 1-job build gives the same `draws` and `sims`; a new seed is `:seed_changed` and rebuilds the seeded targets |
-| cues and formats | `Cue(code = false)` ignores a helper edit; a format change is `:format_changed` and rebuilds only `fast` |
-| progress | `tar_progress()` shows `fast` as built |
-| `check_mutation` | a target that `push!`es onto its input is caught |
-| workers (optional) | a build on two workers gives the same seeded `draws` |
-
-It ends with `All feature checks passed.` The deliberate `only 3 values`
-warning is kept off the console here (it is still recorded); in the REPL you
-will see it.
-
-**Not covered:** URL targets (`format = :url`), because they need an HTTP
-server. Their tests in `src/urls.jl` use a local one.
-
----
-
-## 3. Pipelines demo (several pipelines)
-
-### Set up
-
-```sh
-julia --project=. -e 'include("examples/demo_<style>.jl"); pipelines_setup()'
-```
-
-This writes `examples/.pipelines-<style>/` with an environment (Archer):
-
-```
-data/raw.csv                     # 1.0 2.0 NaN 4.0
-pipelines/prep/_targets.jl       # raw_file, raw, clean (include_pipeline() loads cleaning.jl)
-pipelines/prep/cleaning.jl       # drop_nan, and a const OFFSET
-pipelines/analysis/_targets.jl   # clean, imported from prep; fit; report
-pipelines/analysis/models.jl     # fit_mean, summarize_fit
-scripts/figures.jl               # reads analysis with tar_use_locally!, and prep's clean
-```
-
-There is no `_targets.jl` at the root, so no `default` pipeline: every call either names a
-pipeline or uses the one chosen with `tar_use_globally!`. `analysis` imports prep's target
-with `target(:clean; from = :prep)` (a `target(...)` inside the `@pipeline` block with
-macros): its value is read from prep's store, and `fit` and `report` rebuild when it
-changes there.
-
-### Run it interactively
-
-```
-cd examples/.pipelines-<style>
-julia --project=.
-julia> using Archer
-julia> tar_pipelines()                    # [:analysis, :prep]
-julia> tar_make(pipeline = :analysis)     # error: prep has no `clean`; build it there first
-julia> tar_make(pipeline = :prep)         # raw_file, raw, clean, into _targets/prep/
-julia> tar_use_globally!(:analysis)       # from now on, every call means analysis
-julia> tar_make()                         # clean (imported), fit, report
-julia> tar_read(:report)                  # "n = 3, mean = 2.33"
-julia> tar_read(:raw; pipeline = :prep)   # any function can name another pipeline
-julia> tar_use_globally!(:prep)
-julia> include("scripts/figures.jl")      # prints analysis' report and prep's clean values
-julia> tar_read(:raw)                     # the session is still on prep
-```
-
-`scripts/figures.jl` calls `tar_use_locally!(:analysis)`: inside the script, `@tar_load
-report` reads analysis, and once the `include` returns, the session is back on whatever it
-was. At the REPL itself, `tar_use_locally!` is an error; use `tar_use_globally!` there.
-
-### Make edits
-
-```
-julia> include("../demo_<style>.jl")
-```
-
-| Edit | Expect |
-| --- | --- |
-| `write_pipelines(; data = "1.0 2.0 NaN 4.0 8.0")`, then `tar_make(pipeline = :prep)` | prep rebuilds `raw_file`, `raw`, `clean`; `tar_outdated(pipeline = :analysis)` gives `clean` as `:import_changed`, then `fit` and `report`; building analysis gives `"n = 4, mean = 3.75"` |
-| `write_pipelines(; data = "1.0 2.0 NaN 4.0 8.0", offset = 1)` | a code edit in prep: analysis stays up to date until prep is built, then follows (`"n = 4, mean = 4.75"`) |
-| `touch("pipelines/analysis/notes.txt")`, then build analysis | a warning: only the code that sets up a pipeline belongs in `pipelines/` |
-
-### The scripted version
-
-`pipelines_walkthrough()` does all of the above in a temporary directory, as 19 checks,
-and ends with `All pipeline checks passed.`
-
----
-
-## 4. Version check
-
-`version_check.jl` builds the core demo once in each style, then rebuilds
-them under other Julia versions against the same stores
-(`examples/.version_check/functions/` and `.../macros/`). Functions are
-hashed from their source and macro targets from their expressions, so both
-are checked. With juliaup:
+`version_check.jl` builds both basics pipelines, then rebuilds them under other
+Julia versions against the same stores (`examples/.version_check/`, or
+`ARCHER_VERSION_CHECK_DIR`). Functions are hashed from their source and macro
+targets from their expressions, so both are checked. With juliaup, from the
+repository root:
 
 ```sh
 julia +1.10 examples/version_check.jl --reset    # reference build
@@ -388,12 +362,7 @@ julia +1.11 examples/version_check.jl            # must build nothing
 julia +release examples/version_check.jl         # must build nothing
 ```
 
-Each run prints, per style, the targets built and skipped, and per target how
-its code was hashed:
-
-- **`source`:** stable across Julia versions.
-- **`lowered`:** not stable, so a version change may rebuild that target once.
-  This is reported as expected, not as a failure.
-
-A later run exits with status 1 if any source-hashed target was rebuilt in
-either style. Set `TARGETS_EXAMPLE_DIR` to put the stores somewhere else.
+Each run prints how each target's code was hashed: `source` hashes are stable
+across Julia versions, `lowered` ones are not, so those targets may rebuild
+once (reported as expected, not as a failure). A later run exits with status 1
+if a source-hashed target was rebuilt.

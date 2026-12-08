@@ -1,0 +1,204 @@
+# Build every example pipeline in both forms, check what each example promises,
+# and check that the function and macro forms store the same values. From the
+# repository root:
+#
+#     julia --project=examples -t 4 examples/check.jl
+#
+# The builds run in a copy of the examples, so your own stores and output files
+# are left alone. Exits with status 1 if a check fails.
+
+using Archer
+using ArcherExamples # loaded here, so the copy's pipelines use this one
+using Logging: NullLogger, with_logger
+
+const FEATURES = (
+    :basics,
+    :branching,
+    :mapping,
+    :replication,
+    :errors,
+    :parallel,
+    :progress,
+    :storage,
+    :imports, # after basics, whose `clean` it imports
+)
+const FORMS = (:functions, :macros)
+const JOBS = 4
+
+# Values that differ between the forms by design: output paths named after
+# their pipeline, and times.
+const VARYING = (:summary_file, :table_file, :checked_at, :build_time)
+
+## Running checks
+
+const RESULTS = Bool[]
+
+function check(label, passed::Bool, detail = "")
+    println(passed ? "  ✓ " : "  ✗ ", label, passed || isempty(detail) ? "" : ": $detail")
+    push!(RESULTS, passed)
+    return passed
+end
+
+"Whether `f()` throws an exception of type `T`."
+throws(f, ::Type{T}) where {T} = try
+    f()
+    false
+catch e
+    e isa T
+end
+
+build(pipeline; kwargs...) = with_logger(NullLogger()) do
+    tar_make(; pipeline, io = devnull, jobs = JOBS, kwargs...)
+end
+
+read_value(name, pipeline) = tar_read(name; pipeline, on_outdated = :ignore)
+
+"Every target's stored value (or `:unreadable`), but those in `VARYING`."
+function stored_values(pipeline)
+    names = [row.name for row in tar_manifest(; pipeline) if !(row.name in VARYING)]
+    readable(name) = try
+        read_value(name, pipeline)
+    catch
+        :unreadable
+    end
+    return Dict(name => readable(name) for name in names)
+end
+
+"Run `f()` with the project in `dir` active, as if Julia had started there."
+function in_project(f, dir)
+    previous = Base.active_project()
+    Base.set_active_project(joinpath(dir, "Project.toml"))
+    try
+        return cd(f, dir)
+    finally
+        Base.set_active_project(previous)
+    end
+end
+
+## What each example promises, given the summary of its first build
+
+expect(::Val, pipeline, summary) = nothing
+
+function expect(::Val{:basics}, pipeline, summary)
+    check(
+        "the summary of the clean, scaled numbers",
+        read_value(:summary, pipeline) == (n = 4, mean = 5.5, max = 8.0),
+    )
+    check("the output file is written", isfile(read_value(:summary_file, pipeline)))
+    return check("a second build builds nothing", isempty(build(pipeline).built))
+end
+
+function expect(::Val{:branching}, pipeline, summary)
+    check(
+        "a branch per size, and per branch of those",
+        length(read_value(:means, pipeline)) == 3,
+    )
+    check("cross: every combination", length(read_value(:grid_means, pipeline)) == 6)
+    check("map: elements paired", read_value(:paired, pipeline) == [(10, 0.5), (100, 2.0)])
+    return check("sample: two of the sizes", length(read_value(:picked, pipeline)) == 2)
+end
+
+function expect(::Val{:mapping}, pipeline, summary)
+    check(
+        "a target per window",
+        all(w -> Symbol(:error_, w) in summary.built, (:short, :medium, :long)),
+    )
+    best = read_value(:best, pipeline)
+    check("the best window is one of them", best.window in (:short, :medium, :long))
+    return check(
+        "the fragment's target is built",
+        startswith(read_value(:report, pipeline), "best window: "),
+    )
+end
+
+function expect(::Val{:replication}, pipeline, summary)
+    check("4 batches of 25 replications", length(read_value(:boot_means, pipeline)) == 100)
+    power = read_value(:power, pipeline)
+    return check(
+        "replications for each mapped value",
+        keys(power) == (:small, :large) && all(p -> 0 <= p <= 1, power),
+        "got $power",
+    )
+end
+
+function expect(::Val{:errors}, pipeline, summary)
+    check("the build finishes despite failures", sort(summary.errored) == [:strict, :value])
+    check(":trim leaves the failed branch out", read_value(:roots, pipeline) == [2.0, 3.0])
+    check(":null gives consumers nothing", read_value(:value_text, pipeline) == "no value")
+    check(":continue blocks the descendants", summary.blocked == [:after_strict])
+    check("a retry recovers", read_value(:connection, pipeline) == "connected")
+    check(
+        "tar_errored lists the failures",
+        issubset(["strict", "value"], [row.name for row in tar_errored(; pipeline)]),
+    )
+    return check(
+        "tar_rerun reproduces a failure",
+        throws(() -> tar_rerun(:strict; pipeline), DomainError),
+    )
+end
+
+function expect(::Val{:parallel}, pipeline, summary)
+    check("the branches add up", read_value(:total, pipeline) == sum(abs2, 1:8))
+    check("slots = :all gets every job", read_value(:exclusive, pipeline) == JOBS)
+    noise = read_value(:noise, pipeline)
+    build(pipeline; jobs = 1, force = true)
+    return check(
+        "seeded values do not depend on the jobs",
+        read_value(:noise, pipeline) == noise,
+    )
+end
+
+function expect(::Val{:progress}, pipeline, summary)
+    check("every chain is built", all(k -> Symbol(:draws_, k) in summary.built, 1:4))
+    return check("every pause", read_value(:paused, pipeline) == [0.5, 1.5, 2.5, 3.5])
+end
+
+function expect(::Val{:storage}, pipeline, summary)
+    check("a table stored with Serialization", length(read_value(:table, pipeline)) == 1000)
+    return check(
+        "a second build rebuilds only the :always target",
+        build(pipeline).built == [:build_time],
+    )
+end
+
+function expect(::Val{:imports}, pipeline, summary)
+    check("the import is read from the other pipeline", :clean in summary.built)
+    return check("its consumer is built", read_value(:largest_two, pipeline) == [4.0, 3.0])
+end
+
+## Checking every example
+
+function check_feature(feature)
+    values = map(FORMS) do form
+        pipeline = Symbol(feature, :_, form)
+        println(pipeline)
+        expect(Val(feature), pipeline, build(pipeline))
+        stored_values(pipeline)
+    end
+    println(feature, ": both forms")
+    return check(
+        "the same targets and values",
+        isequal(values...),
+        "functions: $(first(values)), macros: $(last(values))",
+    )
+end
+
+function check_examples()
+    copy = mktempdir()
+    for entry in ("Project.toml", "src", "data", "pipelines", "scripts")
+        cp(joinpath(@__DIR__, entry), joinpath(copy, entry))
+    end
+    println(
+        "Checking the examples in a copy at ",
+        copy,
+        " (",
+        Threads.nthreads(),
+        " threads)",
+    )
+    in_project(() -> foreach(check_feature, FEATURES), copy)
+    passed = all(RESULTS)
+    println(passed ? "All $(length(RESULTS)) checks passed." : "Some checks failed.")
+    return passed
+end
+
+check_examples() || exit(1)

@@ -1,52 +1,56 @@
-# Check that hashes survive a change of Julia version, so that upgrading Julia does
-# not mark anything stale.
-#
-# Run it once per Julia version, against the same persistent store, e.g. with juliaup:
+# Check that hashes survive a change of Julia version, so that upgrading Julia
+# does not mark anything outdated. Run it once per Julia version, against the
+# same stores, e.g. with juliaup, from the repository root:
 #
 #   julia +1.10 examples/version_check.jl --reset     # build with the oldest version
 #   julia +1.11 examples/version_check.jl             # must build nothing
 #   julia +release examples/version_check.jl          # must build nothing
 #
-# Each later run exits with status 1 if any target was rebuilt. It also prints, per
-# target, how its code was hashed: `source` hashes are stable across Julia versions,
-# while `lowered` ones are not (those targets are *expected* to rebuild once, and the
-# run says so instead of failing).
+# Each later run exits with status 1 if a target was rebuilt. It also prints, per
+# target, how its code was hashed: `source` hashes are stable across Julia
+# versions, while `lowered` ones are not (those targets are *expected* to rebuild
+# once, and the run says so instead of failing).
 #
-# The core demo is checked in both styles, since functions are hashed from their
-# source and macro targets from their expressions. The stores live in
-# `examples/.version_check/functions/` and `.../macros/` (override the parent
-# directory with TARGETS_EXAMPLE_DIR).
+# Both basics pipelines are checked, since functions are hashed from their source
+# and macro targets from their expressions. Their stores live in
+# `examples/.version_check/<pipeline>/` (set ARCHER_VERSION_CHECK_DIR to put them
+# elsewhere).
 
-include(joinpath(@__DIR__, "demo_functions.jl"))
-include(joinpath(@__DIR__, "demo_macros.jl"))
+# A temporary environment with this repository's Archer and the examples'
+# helpers, so the script runs under any Julia version without a manifest of its own.
+using Pkg
+Pkg.activate(; temp = true, io = devnull)
+Pkg.develop(
+    [PackageSpec(; path = dirname(@__DIR__)), PackageSpec(; path = @__DIR__)];
+    io = devnull,
+)
+using Archer
+
+const PIPELINES = (:basics_functions, :basics_macros)
 
 function main(args)
-    root = get(ENV, "TARGETS_EXAMPLE_DIR", joinpath(@__DIR__, ".version_check"))
-    "--reset" in args && reset_demo(root)
-    statuses = [
-        check_style(style, joinpath(root, style_name(style)))
-        for style in (FunctionStyle(), MacroStyle())
-    ]
-    return maximum(statuses)
+    dir = get(ENV, "ARCHER_VERSION_CHECK_DIR", joinpath(@__DIR__, ".version_check"))
+    "--reset" in args && rm(dir; recursive = true, force = true)
+    return maximum(
+        pipeline -> check_pipeline(pipeline, joinpath(dir, string(pipeline))),
+        PIPELINES,
+    )
 end
 
-function check_style(style, dir)
-    first_run = !isdir(demo_store(dir))
-    # same content every time: any rebuild comes from Julia, not edits
-    write_demo(dir; style)
-
+function check_pipeline(pipeline, store)
+    first_run = !isdir(store)
     println(
         "Julia ",
         VERSION,
         ", ",
-        style_name(style),
+        pipeline,
         first_run ? "  (first run: building the reference store)" : "",
     )
-    summary = demo_make(dir; io = devnull)
+    summary = tar_make(; pipeline, root = @__DIR__, store, io = devnull)
     println("  built:   ", summary.built)
     println("  skipped: ", summary.skipped)
 
-    meta = tar_meta(; store = demo_store(dir))
+    meta = tar_meta(; store)
     println("  hash source per target:")
     for row in meta
         println(
@@ -62,14 +66,16 @@ function check_style(style, dir)
             ")",
         )
     end
-    open(joinpath(dir, "versions.log"), "a") do io
-        println(io, "Julia ", VERSION, ": built=", summary.built)
-    end
+    open(
+        io -> println(io, "Julia ", VERSION, ": built=", summary.built),
+        joinpath(store, "versions.log"),
+        "a",
+    )
 
     first_run && return 0
     isempty(summary.built) &&
         (println("OK: nothing rebuilt under Julia ", VERSION); return 0)
-    lowered = [Symbol(r.name) for r in meta if r.hash_source == "lowered"]
+    lowered = [Symbol(row.name) for row in meta if row.hash_source == "lowered"]
     if all(in(lowered), summary.built)
         println("Rebuilt only targets hashed from lowered code (expected): ", summary.built)
         return 0

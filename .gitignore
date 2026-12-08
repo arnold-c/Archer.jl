@@ -2,7 +2,6 @@ Manifest*.toml
 docs/node_modules/
 docs/build/
 .pi/
-examples/.demo-*/
-examples/.features-*/
-examples/.pipelines-*/
+examples/_targets/
+examples/output/
 examples/.version_check/
