@@ -25,7 +25,7 @@ new_run_id() = string(
     string(rand(UInt32); base = 16),
 )
 
-"Append one event of the current run."
+"Append one event of the current run, and notify `ctx.display` if present."
 function event!(
     ctx,
     key,
@@ -34,14 +34,22 @@ function event!(
     worker::AbstractString = "local",
 )
     status in EVENT_STATUSES || error("unknown event status $status")
+    ev = BuildEvent(
+        String(ctx.run_id),
+        Dates.now(Dates.UTC),
+        string(key),
+        status,
+        Float64(seconds),
+        String(worker),
+    )
     line = join(
         (
-            ctx.run_id,
-            string(Dates.now(Dates.UTC)),
-            string(key),
-            string(status),
-            string(round(seconds; digits = 3)),
-            worker,
+            ev.run_id,
+            string(ev.time),
+            ev.key,
+            string(ev.status),
+            string(round(ev.seconds; digits = 3)),
+            ev.worker,
         ),
         '\t',
     )
@@ -50,11 +58,12 @@ function event!(
             println(ctx.events_io, line)
             flush(ctx.events_io)
         end
-        return nothing
+    else
+        path = events_path(ctx.store)
+        mkpath(dirname(path))
+        open(io -> println(io, line), path, "a")
     end
-    path = events_path(ctx.store)
-    mkpath(dirname(path))
-    open(io -> println(io, line), path, "a")
+    hasproperty(ctx, :display) && on_event!(ctx.display, ev)
     return nothing
 end
 

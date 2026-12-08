@@ -514,7 +514,7 @@ function run_quarto(
     quarto::AbstractString,
     args::Vector{String},
     dir::AbstractString;
-    echo::IO = devnull,
+    echo::Union{IO, Function} = devnull,
 )
     exe = Sys.which(quarto)
     exe === nothing &&
@@ -532,8 +532,12 @@ function run_quarto(
     try
         for line in eachline(pipe; keep = true)
             write(output, line)
-            write(echo, line)
-            flush(echo)
+            if echo isa IO
+                write(echo, line)
+                flush(echo)
+            else
+                echo(chomp(line))
+            end
         end
         wait(process)
     catch
@@ -544,9 +548,14 @@ function run_quarto(
     return nothing
 end
 
-# Where a render's output goes: `stdout` only when asked for and the build runs
-# one job at a time, since concurrent renders would interleave their output.
-quarto_echo(r::QuartoReport) = r.quiet || BUILD_JOBS[] > 1 ? devnull : stdout
+# Where a render's output goes: silent when quiet or running concurrently; routed
+# above the live footer when a LiveDisplay is active; otherwise `stdout`.
+function quarto_echo(r::QuartoReport)
+    (r.quiet || BUILD_JOBS[] > 1) && return devnull
+    d = LIVE_DISPLAY[]
+    d === nothing && return stdout
+    return line -> show_line(d, line)
+end
 
 function (r::QuartoReport)(_...)
     place = RUNNING_PLACE[]
@@ -1259,6 +1268,15 @@ end
         with(BUILD_JOBS => 4) do
             @test quarto_echo(loud) === devnull
         end
+        # inside a LiveDisplay, quiet = false routes lines through the display
+        live_io = IOBuffer()
+        d = Archer.LiveDisplay(live_io, 1; now = 0.0)
+        with(Archer.LIVE_DISPLAY => d, BUILD_JOBS => 1) do
+            fn = quarto_echo(loud)
+            @test fn isa Function
+            fn("rendering chunk 1")
+        end
+        @test occursin("rendering chunk 1", String(take!(live_io)))
         # tar_make tells jobs how wide it runs
         seen = Int[]
         p = tar_pipeline(target(:w, () -> (push!(seen, BUILD_JOBS[]); 1)))

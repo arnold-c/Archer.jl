@@ -116,6 +116,7 @@ export Executor,
     Unloaded
 
 include("display.jl")
+export BuildDisplay, PlainDisplay, LiveDisplay, ProgressReporter, BuildEvent
 
 include("reporter.jl")
 export tar_reporter

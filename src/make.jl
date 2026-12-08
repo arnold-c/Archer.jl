@@ -409,7 +409,7 @@ function build_pipeline(p::Pipeline;
     prefetch::Union{Nothing, Integer} = nothing,
     check_mutation::Bool = false,
     io::IO = stdout,
-    progress::Symbol = :auto,
+    progress::Union{Symbol, BuildDisplay} = :auto,
     observe::Function = ctx -> nothing,
     owner::Union{
         Nothing,
@@ -656,8 +656,10 @@ function tar_make_fresh(
     prefetch::Union{Nothing, Integer} = nothing,
     check_mutation::Bool = false,
     io::IO = stdout,
-    progress::Symbol = :auto,
+    progress::Union{Symbol, BuildDisplay} = :auto,
 )
+    progress isa Symbol ||
+        throw(ArgumentError("`fresh = true` requires `progress` to be a Symbol (`:auto`, `:live`, or `:lines`)"))
     check_progress(progress)
     summary_path = tempname()
     store_path = store isa Store ? store.root : String(store)

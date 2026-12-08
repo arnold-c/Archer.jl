@@ -27,7 +27,7 @@ ReportSlot(chain, started::UInt64) = ReportSlot(chain, started, 0, NO_COUNT, 0, 
 The callback [`tar_reporter`](@ref) returns. It is called with an event, maps
 it with `map`, and records it in the slot of the event's chain.
 """
-mutable struct TargetReporter{F}
+mutable struct TargetReporter{F} <: ProgressReporter
     const total::Union{Nothing, Int}
     const map::F
     const label::Union{Nothing, String}
@@ -221,38 +221,69 @@ end
 chain_label(slot::ReportSlot) = slot.chain === nothing ? nothing : "chain $(slot.chain)"
 
 """
+    report_lines(r::TargetReporter, now) -> Vector{Pair}
+
+`label => text` for each run or chain `r` has reported, for the footer.
+`now` is a `time_ns()` reading.
+"""
+report_lines(r::TargetReporter, now::UInt64) = Pair{Any, Any}[
+    something(r.label, chain_label(slot), Some(nothing)) => slot_text(r, slot, now)
+    for slot in @atomic(:acquire, r.slots)
+]
+
+function report_progress_samples(r::TargetReporter, now::UInt64)
+    samples = @NamedTuple{fraction::Float64, left::Union{Nothing, Float64}}[]
+    r.total === nothing && return samples
+    for slot in @atomic(:acquire, r.slots)
+        position = @atomic :monotonic slot.position
+        fraction = r.total == 0 ? 1.0 : clamp(position / r.total, 0.0, 1.0)
+        seconds = (max(now, slot.started) - slot.started) / 1.0e9
+        push!(samples, (; fraction, left = fraction <= 0 ? nothing : seconds * (1 - fraction) / fraction))
+    end
+    return samples
+end
+
+function report_progress(r::TargetReporter, now::UInt64)
+    return combine_progress_samples(report_progress_samples(r, now))
+end
+
+function combine_progress_samples(samples)
+    isempty(samples) && return nothing
+    fraction = sum(s -> s.fraction, samples; init = 0.0) / length(samples)
+    left = any(s -> s.left === nothing, samples) ?
+        nothing :
+        maximum(s -> s.left::Float64, samples)
+    return (; fraction, left)
+end
+
+"""
     report_lines(reporters, now) -> Vector{Pair}
 
 `label => text` for each run or chain the `reporters` of a job have reported,
 for the footer. `now` is a `time_ns()` reading.
 """
-report_lines(reporters, now::UInt64) = [
-    something(r.label, chain_label(slot), Some(nothing)) => slot_text(r, slot, now)
+function report_lines(reporters, now::UInt64)
+    out = Pair{Any, Any}[]
     for r in reporters
-    for slot in @atomic(:acquire, r.slots)
-]
+        append!(out, report_lines(r, now))
+    end
+    return out
+end
 
 """
     report_progress(reporters, now) -> Union{Nothing, @NamedTuple{fraction, left}}
 
 How far a job has got, from its `reporters`: the mean fraction done of the runs
-or chains that report a `total`, and the seconds left of the slowest (`nothing`
-while one has not reported a step), or `nothing` if none reports a `total`.
+or chains that report progress, and the seconds left of the slowest (`nothing`
+while one has not reported a step), or `nothing` if none reports progress.
 `now` is a `time_ns()` reading.
 """
 function report_progress(reporters, now::UInt64)
-    fractions, lefts = Float64[], Union{Nothing, Float64}[]
-    for r in reporters, slot in @atomic(:acquire, r.slots)
-        r.total === nothing && continue
-        position = @atomic :monotonic slot.position
-        fraction = r.total == 0 ? 1.0 : clamp(position / r.total, 0.0, 1.0)
-        seconds = (max(now, slot.started) - slot.started) / 1.0e9
-        push!(fractions, fraction)
-        push!(lefts, fraction <= 0 ? nothing : seconds * (1 - fraction) / fraction)
+    samples = @NamedTuple{fraction::Float64, left::Union{Nothing, Float64}}[]
+    for r in reporters
+        append!(samples, report_progress_samples(r, now))
     end
-    isempty(fractions) && return nothing
-    left = any(isnothing, lefts) ? nothing : maximum(lefts)
-    return (; fraction = sum(fractions) / length(fractions), left)
+    return combine_progress_samples(samples)
 end
 
 "The progress of `slot`: a bar, or the position and time so far, then its diagnostics."
