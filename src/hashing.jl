@@ -213,7 +213,7 @@ end
 "Functions whose calls only make a progress display: Archer's, and MCMCProgress.jl's backends."
 const DISPLAY_CALLS = (
     :tar_reporter,
-    :tar_mcmc_backend,
+    :tar_mcmc_reporter,
     :TermBackend,
     :PlainTextBackend,
     :ProgressLoggingBackend,
@@ -527,8 +527,8 @@ end
     hash_of(body) = command_hash(target(:a, () -> 1; source = Meta.parse(body)))
     plain = hash_of("sample(m; n)")
     # MCMCProgress backends, Archer's included, alone or together
-    @test hash_of("sample(m; n, backend = tar_mcmc_backend())") == plain
-    @test hash_of("sample(m; n, backend = tar_mcmc_backend(; fallback = \"term\"))") ==
+    @test hash_of("sample(m; n, backend = tar_mcmc_reporter())") == plain
+    @test hash_of("sample(m; n, backend = tar_mcmc_reporter(; fallback = \"term\"))") ==
         plain
     @test hash_of("sample(m; n, backend = MCMCProgress.TermBackend())") == plain
     @test hash_of("sample(m; n, backend = (TermBackend(), PlainTextBackend(io)))") == plain

@@ -123,7 +123,7 @@ tar_rerun
 tar_progress
 tar_poll
 tar_reporter
-tar_mcmc_backend
+tar_mcmc_reporter
 ```
 
 ## Viewing the pipeline

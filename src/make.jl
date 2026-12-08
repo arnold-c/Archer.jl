@@ -365,7 +365,7 @@ spinner and its time so far, above a count of the targets done, running and
 queued; console log messages from targets are printed above the footer, but
 what targets print straight to `stdout` can disturb it until the next redraw.
 MCMC samplers reporting through MCMCProgress.jl can show their runs under their
-target in the footer: see [`tar_mcmc_backend`](@ref).
+target in the footer: see [`tar_mcmc_reporter`](@ref).
 With `progress = :lines`, a `▶ name (reason)` line also marks each start.
 """
 tar_make(p::Pipeline; kwargs...) = Base.invokelatest(build_pipeline, p; kwargs...)

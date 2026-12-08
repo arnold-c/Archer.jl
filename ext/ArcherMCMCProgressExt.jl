@@ -36,8 +36,8 @@ backend_package(b::FooterBackend) = b.fallback === nothing ?
     backend_package(b.fallback)
 is_loaded(b::FooterBackend) = b.fallback === nothing || is_loaded(b.fallback)
 
-"The backend `tar_mcmc_backend` returns."
-function mcmc_backend(footer::Bool, fallback)
+"The backend `tar_mcmc_reporter` returns."
+function reporter_backend(footer::Bool, fallback)
     b = fallback_backend(fallback)
     b === nothing ||
         is_loaded(b) ||
@@ -56,7 +56,7 @@ function fallback_backend(name::AbstractString)
     name == "none" && return nothing
     throw(ArgumentError(
         "fallback must be a backend or one of " *
-            "$(join(repr.(Archer.MCMC_FALLBACKS), ", ")), got `$(repr(name))`",
+            "$(join(repr.(Archer.MCMC_REPORTER_FALLBACKS), ", ")), got `$(repr(name))`",
     ))
 end
 

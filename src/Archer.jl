@@ -107,7 +107,7 @@ include("reporter.jl")
 export tar_reporter
 
 include("mcmc.jl")
-export tar_mcmc_backend
+export tar_mcmc_reporter
 
 include("make.jl")
 export tar_make, tar_outdated, BuildSummary

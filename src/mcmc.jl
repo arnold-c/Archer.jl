@@ -3,17 +3,18 @@
 ## MCMCProgress.jl reports the progress of a sampler to a backend chosen by the
 ## code that samples. ArcherMCMCProgressExt adds a backend that draws a run under
 ## the target that started it, in `tar_make`'s live footer, and hands the run to
-## another backend anywhere else. `tar_mcmc_backend` builds it, by default from
+## another backend anywhere else. `tar_mcmc_reporter` builds it, by default from
 ## Archer's preferences.
 
-const MCMC_FALLBACKS = ("plain", "term", "logging", "none")
+const MCMC_REPORTER_FALLBACKS = ("plain", "term", "logging", "none")
 
 """
-    tar_mcmc_backend(; footer = true, fallback = "plain")
+    tar_mcmc_reporter(; footer = true, fallback = "plain")
 
-The [MCMCProgress.jl](https://github.com/JuliaBayes/MCMCProgress.jl) backend to
-give samplers that run in targets, as in
-`progress(f; label, nchains, backend = tar_mcmc_backend())`. Requires
+Show the progress of MCMC samplers that run in targets: the
+[MCMCProgress.jl](https://github.com/JuliaBayes/MCMCProgress.jl) backend to give
+them, as in `progress(f; label, nchains, backend = tar_mcmc_reporter())`. It only
+shows progress and never changes what a sampler returns. Requires
 `using MCMCProgress`.
 
 With `footer = true`, a run started by a target while [`tar_make`](@ref) shows
@@ -28,56 +29,56 @@ the run is shown by `fallback`: `"plain"` (MCMCProgress's `PlainTextBackend`),
 (`ProgressLoggingBackend`, which needs `using ProgressLogging, TerminalLoggers`),
 `"none"`, or a backend. With `footer = false`, `fallback` always shows the run.
 
-Passed as a keyword argument (`backend = tar_mcmc_backend()`), it is left out of
+Passed as a keyword argument (`backend = tar_mcmc_reporter()`), it is left out of
 the target's hash, as MCMCProgress's own backends are, so adding it rebuilds
 nothing.
 
-When not given, `footer` and `fallback` are the `mcmc_progress_footer` and
-`mcmc_progress` preferences of Archer. Set them for a project in
+When not given, `footer` and `fallback` are the `mcmc_reporter_footer` and
+`mcmc_reporter` preferences of Archer. Set them for a project in
 `LocalPreferences.toml`:
 
 ```toml
 [Archer]
-mcmc_progress = "term"        # how runs are shown outside the live footer
-mcmc_progress_footer = true   # draw runs under their target in the live footer
+mcmc_reporter = "term"        # how runs are shown outside the live footer
+mcmc_reporter_footer = true   # draw runs under their target in the live footer
 ```
 """
-function tar_mcmc_backend(;
-    footer::Bool = mcmc_footer_preference(),
-    fallback = mcmc_fallback_preference(),
+function tar_mcmc_reporter(;
+    footer::Bool = mcmc_reporter_footer_preference(),
+    fallback = mcmc_reporter_preference(),
 )
     ext = Base.get_extension(@__MODULE__, :ArcherMCMCProgressExt)
     ext === nothing &&
-        error("tar_mcmc_backend needs MCMCProgress.jl: run `using MCMCProgress` first")
-    return ext.mcmc_backend(footer, fallback)
+        error("tar_mcmc_reporter needs MCMCProgress.jl: run `using MCMCProgress` first")
+    return ext.reporter_backend(footer, fallback)
 end
 
-"The `mcmc_progress` preference of Archer: how MCMC runs are shown outside the live footer."
-function mcmc_fallback_preference()
-    name = Preferences.load_preference(@__MODULE__, "mcmc_progress", "plain")
-    name in MCMC_FALLBACKS && return name
+"The `mcmc_reporter` preference of Archer: how MCMC runs are shown outside the live footer."
+function mcmc_reporter_preference()
+    name = Preferences.load_preference(@__MODULE__, "mcmc_reporter", "plain")
+    name in MCMC_REPORTER_FALLBACKS && return name
     throw(ArgumentError(
-        "the `mcmc_progress` preference of Archer must be one of " *
-            "$(join(repr.(MCMC_FALLBACKS), ", ")), got `$(repr(name))`",
+        "the `mcmc_reporter` preference of Archer must be one of " *
+            "$(join(repr.(MCMC_REPORTER_FALLBACKS), ", ")), got `$(repr(name))`",
     ))
 end
 
-"The `mcmc_progress_footer` preference of Archer: whether MCMC runs are drawn in the live footer."
-function mcmc_footer_preference()
-    footer = Preferences.load_preference(@__MODULE__, "mcmc_progress_footer", true)
+"The `mcmc_reporter_footer` preference of Archer: whether MCMC runs are drawn in the live footer."
+function mcmc_reporter_footer_preference()
+    footer = Preferences.load_preference(@__MODULE__, "mcmc_reporter_footer", true)
     footer isa Bool && return footer
     throw(ArgumentError(
-        "the `mcmc_progress_footer` preference of Archer must be `true` or `false`, " *
+        "the `mcmc_reporter_footer` preference of Archer must be `true` or `false`, " *
             "got `$(repr(footer))`",
     ))
 end
 
-@testitem "tar_mcmc_backend draws a run under its target in the live footer" begin
+@testitem "tar_mcmc_reporter draws a run under its target in the live footer" begin
     using MCMCProgress
     using Archer: LiveDisplay, LIVE_DISPLAY, CURRENT_JOB
     d = LiveDisplay(IOContext(IOBuffer(), :displaysize => (20, 100)), 1; now = 0.0)
     push!(d.running, (key = "draws", reason = :missing, started = 0.0))
-    backend = tar_mcmc_backend(; footer = true, fallback = "none")
+    backend = tar_mcmc_reporter(; footer = true, fallback = "none")
     diagnostics() = [(acceptance = 0.8123,), (;)]
     seen = Archer.with(LIVE_DISPLAY => d, CURRENT_JOB => "draws") do
         progress(; label = "model A", nchains = 2, backend, diagnostics) do run
@@ -101,7 +102,7 @@ end
 
     # anywhere else, the fallback shows the run
     io = IOBuffer()
-    backend = tar_mcmc_backend(; fallback = PlainTextBackend(io))
+    backend = tar_mcmc_reporter(; fallback = PlainTextBackend(io))
     progress(; label = "model B", nchains = 1, backend) do run
         p = open_phase!(chain_at(run, 1), "Sampling", Determinate(10))
         advance!(p, 10)
@@ -115,7 +116,7 @@ end
     using Archer: LiveDisplay, LIVE_DISPLAY, CURRENT_JOB, footer_lines
     d = LiveDisplay(IOContext(IOBuffer(), :displaysize => (20, 120)), 1; now = 0.0)
     push!(d.running, (key = "chain_1", reason = :missing, started = 0.0))
-    backend = tar_mcmc_backend(; fallback = "none")
+    backend = tar_mcmc_reporter(; fallback = "none")
     diagnostics() = [(acceptance = 0.25,)]
     lines = Archer.with(LIVE_DISPLAY => d, CURRENT_JOB => "chain_1") do
         progress(; label = "chain 1", nchains = 1, backend, diagnostics) do run
@@ -148,23 +149,23 @@ end
     @test ext.teardown(run, :not_a_snapshot) === nothing
 end
 
-@testitem "tar_mcmc_backend is chosen by preferences or arguments" begin
+@testitem "tar_mcmc_reporter is chosen by preferences or arguments" begin
     using MCMCProgress
-    footer = tar_mcmc_backend() # the defaults: in the footer, else plain text
+    footer = tar_mcmc_reporter() # the defaults: in the footer, else plain text
     @test nameof(typeof(footer)) == :FooterBackend
     @test footer.fallback isa PlainTextBackend
-    @test tar_mcmc_backend(; footer = false) isa PlainTextBackend
-    @test tar_mcmc_backend(; footer = false, fallback = "none") == ()
-    @test tar_mcmc_backend(; fallback = "none").fallback === nothing
-    @test_throws "one of \"plain\"" tar_mcmc_backend(; fallback = "fancy")
-    @test_throws "needs `using Term` first" tar_mcmc_backend(; fallback = "term")
+    @test tar_mcmc_reporter(; footer = false) isa PlainTextBackend
+    @test tar_mcmc_reporter(; footer = false, fallback = "none") == ()
+    @test tar_mcmc_reporter(; fallback = "none").fallback === nothing
+    @test_throws "one of \"plain\"" tar_mcmc_reporter(; fallback = "fancy")
+    @test_throws "needs `using Term` first" tar_mcmc_reporter(; fallback = "term")
 end
 
 @testitem "tar_make draws a target's MCMC run under it" setup = [SourceFixtures] begin
     code = """
     using MCMCProgress
     function sample()
-        backend = tar_mcmc_backend(; fallback = "none")
+        backend = tar_mcmc_reporter(; fallback = "none")
         progress(; label = "model A", nchains = 2, backend) do run
             @sync for c in 1:2
                 Threads.@spawn begin

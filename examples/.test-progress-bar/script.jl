@@ -10,13 +10,13 @@
 # Run in a terminal (the footer is only drawn when stdout is a TTY), with threads
 # so the jobs overlap and the footer ticks on the interactive thread:
 #
-#     julia --project=. -t 4,1 script.jl footer   # tar_mcmc_backend: runs under their target
-#     julia --project=. -t 4,1 script.jl lines    # tar_mcmc_backend, Archer footer off
+#     julia --project=. -t 4,1 script.jl footer   # tar_mcmc_reporter: runs under their target
+#     julia --project=. -t 4,1 script.jl lines    # tar_mcmc_reporter, Archer footer off
 #     julia --project=. -t 4,1 script.jl term     # MCMCProgress TermBackend
 #     julia --project=. -t 4,1 script.jl logging  # MCMCProgress ProgressLoggingBackend
 #
-# Outside the live footer (`lines`), `tar_mcmc_backend` hands runs to the backend
-# named by the `mcmc_progress` preference in LocalPreferences.toml: Term here.
+# Outside the live footer (`lines`), `tar_mcmc_reporter` hands runs to the backend
+# named by the `mcmc_reporter` preference in LocalPreferences.toml: Term here.
 
 using MCMCProgress
 using Term
@@ -57,7 +57,7 @@ function fake_sampler(backend, label)
     return DRAWS
 end
 
-sample_footer(label) = fake_sampler(tar_mcmc_backend(), label)
+sample_footer(label) = fake_sampler(tar_mcmc_reporter(), label)
 sample_term(label) = fake_sampler(TermBackend(), label)
 sample_logging(label) = with_logger(
     () -> fake_sampler(ProgressLoggingBackend(), label),

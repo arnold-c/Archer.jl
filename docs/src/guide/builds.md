@@ -183,11 +183,11 @@ them with `@info`.
 
 A target that samples with a sampler reporting through
 [MCMCProgress.jl](https://github.com/JuliaBayes/MCMCProgress.jl) can show the run under
-itself in the live footer. Give the sampler [`tar_mcmc_backend`](@ref)`()` as its backend
+itself in the live footer. Give the sampler [`tar_mcmc_reporter`](@ref)`()` as its backend
 (with `using MCMCProgress`):
 
 ```julia
-progress(; label = "model A", nchains = 4, backend = tar_mcmc_backend()) do run
+progress(; label = "model A", nchains = 4, backend = tar_mcmc_reporter()) do run
     # ... open_phase!, advance!, close_phase! for each chain
 end
 ```
@@ -211,8 +211,8 @@ in `LocalPreferences.toml`:
 
 ```toml
 [Archer]
-mcmc_progress = "term"         # "plain" (default), "term", "logging" or "none"
-mcmc_progress_footer = true    # false: always use `mcmc_progress`
+mcmc_reporter = "term"         # "plain" (default), "term", "logging" or "none"
+mcmc_reporter_footer = true    # false: always use `mcmc_reporter`
 ```
 
 `"term"` needs `using Term`, and `"logging"` needs `using ProgressLogging, TerminalLoggers`.
@@ -223,7 +223,7 @@ Code that only shows progress is left out of what Archer hashes, both in a targe
 code and in the functions it calls, so adding, removing or changing it rebuilds nothing:
 
 - a keyword argument whose value makes a progress display: `progress = tar_reporter(n)`,
-  `backend = tar_mcmc_backend()`, or one of MCMCProgress.jl's backends
+  `backend = tar_mcmc_reporter()`, or one of MCMCProgress.jl's backends
   (`TermBackend(...)`, `PlainTextBackend(...)`, `ProgressLoggingBackend()`), alone or in a
   tuple;
 - a progress macro, hashed as the code it wraps: ProgressMeter.jl's `@showprogress`,

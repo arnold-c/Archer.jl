@@ -1,0 +1,7 @@
+[deps]
+CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
+Distributed = "8ba89e20-285c-5b6f-9357-94700520ee1b"
+Archer = "ccd79084-dcf1-4aa0-8fea-6744ff5e7af6"
+
+[sources]
+Archer = {path = "/Volumes/External4TB/Documents/Repos/Targets.jl"}

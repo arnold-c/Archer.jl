@@ -302,7 +302,7 @@ done, and logs a message above the footer. `tar_make(pipeline =
 | `tar_poll(pipeline = :progress_macros)` | in another session while a build runs: a summary every few seconds |
 
 Samplers that report through [MCMCProgress.jl](https://github.com/JuliaBayes/MCMCProgress.jl)
-can draw under their target with `backend = tar_mcmc_backend()`.
+can draw under their target with `backend = tar_mcmc_reporter()`.
 
 ### Storage and cues
 
