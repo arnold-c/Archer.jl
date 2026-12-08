@@ -39,7 +39,40 @@ example_forms(feature) = Markdown.MD([
     Markdown.Paragraph([":::"]),
 ])
 
+## Terminal recordings, played by the AsciinemaPlayer component (docs/src/components)
+
+"Registers the docs' own Vue components in DocumenterVitepress's theme."
+struct DocsComponents <: Documenter.Plugin end
+DocumenterVitepress.vitepress_components(::DocsComponents) = [
+    (name = "AsciinemaPlayer", import_path = "@/AsciinemaPlayer.vue"),
+]
+
+"""
+    warn_unrecorded_casts(src = joinpath(@__DIR__, "src"))
+
+Warn about every recording a page plays that is not in `docs/src/public/casts/` yet. Pages
+show a note in its place until `just casts` (docs/casts.jl) records it.
+"""
+function warn_unrecorded_casts(src = joinpath(@__DIR__, "src"))
+    for (root, _, files) in walkdir(src), file in filter(endswith(".md"), files)
+        page = joinpath(root, file)
+        # names only, so that a placeholder such as `/casts/<name>.cast` is not a recording
+        for m in eachmatch(
+                r"<AsciinemaPlayer src=\"/(casts/[\w.-]+\.cast)\"",
+                read(page, String),
+            )
+            name = relpath(page, src)
+            isfile(joinpath(src, "public", m[1])) ||
+                @warn "$(m[1]) is not recorded yet: run `just casts`" page = name
+        end
+    end
+    return nothing
+end
+
+warn_unrecorded_casts()
+
 makedocs(;
+    plugins = [DocsComponents()],
     modules = [Archer],
     authors = "Callum Arnold",
     sitename = "Archer.jl",

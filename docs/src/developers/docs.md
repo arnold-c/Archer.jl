@@ -53,3 +53,34 @@ Main.example_source("src/basics.jl")   # any file under examples/
 When you add an example to `examples/`, add a page for it under `docs/src/examples/`, list
 it in the table of `docs/src/examples/index.md` and in `pages` in `docs/make.jl`, and link
 to it from the guide pages about its feature.
+
+## Terminal recordings
+
+Some pages play recordings of a build in a terminal (asciicasts), with
+[asciinema-player](https://docs.asciinema.org/manual/player/), so readers can see the live
+footer move:
+
+````md
+```@raw html
+<AsciinemaPlayer src="/casts/<name>.cast" />
+```
+````
+
+The recordings live in `docs/src/public/casts/` and are made by `docs/casts.jl`, which runs
+each example in a real terminal under [asciinema](https://docs.asciinema.org/manual/cli/installation/)
+3 or later. Run it in a terminal:
+
+```sh
+just casts                  # every recording
+just casts chains-footer    # only those named
+```
+
+- **Record again** whenever the footer or the log of `tar_make` changes, so the recordings
+  match what readers will see.
+- **To add one**, add an entry to `CASTS` in `docs/casts.jl`, record it, and play it on a
+  page as above. `src` is relative to the site's root.
+- **Until a recording is made**, the page shows a note in its place, and building the docs
+  warns about it.
+- The player is `docs/src/components/AsciinemaPlayer.vue`, which `docs/make.jl` registers
+  with the theme. It takes `idleTimeLimit` (default 1 s), `speed` and `poster` (default
+  the frame at 5 s), as `<AsciinemaPlayer src="..." :speed="2" />`.

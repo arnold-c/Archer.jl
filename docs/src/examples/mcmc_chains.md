@@ -56,7 +56,26 @@ tar_make(pipeline = :progress_macros, jobs = 3)
 
 Below the log, `tar_make` keeps a footer of what is running. The map's chains are grouped
 under one heading, with a bar for the whole map, then each chain with its own bar and its
-acceptance rate, and a count of the targets done, running and queued:
+acceptance rate, and a count of the targets done, running and queued. The second recording
+is the same build with `progress = :lines`, as outside a terminal:
+
+:::tabs
+
+== Live footer
+
+```@raw html
+<AsciinemaPlayer src="/casts/chains-footer.cast" />
+```
+
+== progress = :lines
+
+```@raw html
+<AsciinemaPlayer src="/casts/chains-lines.cast" />
+```
+
+:::
+
+A moment of the live footer:
 
 ```
 ⠼ draws · 3 running  ━━━━━━━━━━━━━━━─────  1/4 done   73%  ~6.9s left  4.8s

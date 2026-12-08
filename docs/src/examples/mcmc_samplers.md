@@ -50,6 +50,36 @@ julia --project=. -t 4,1 script.jl term      # MCMCProgress's TermBackend, for c
 julia --project=. -t 4,1 script.jl logging   # MCMCProgress's ProgressLoggingBackend
 ```
 
+Each mode, recorded:
+
+:::tabs
+
+== footer
+
+```@raw html
+<AsciinemaPlayer src="/casts/samplers-footer.cast" />
+```
+
+== lines
+
+```@raw html
+<AsciinemaPlayer src="/casts/samplers-lines.cast" />
+```
+
+== term
+
+```@raw html
+<AsciinemaPlayer src="/casts/samplers-term.cast" />
+```
+
+== logging
+
+```@raw html
+<AsciinemaPlayer src="/casts/samplers-logging.cast" />
+```
+
+:::
+
 With `footer`, each run is drawn under its target, a line per chain with its phase and
 diagnostics:
 
