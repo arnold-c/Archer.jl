@@ -628,8 +628,15 @@ end
             joinpath(root, "pipelines", "prep", "_targets.jl"),
             "tar_pipeline(target(:x, () -> 20), target(:y, x -> x + 1))",
         )
-        @test_logs (:warn, r"`x` \(command_changed\)") tar_read(:x; pipeline = :prep)
-        @test tar_read(:x) == 1 # the default pipeline is unaffected
+        # default store-only check does not reload the pipeline script
+        @test (@test_logs tar_read(:x; pipeline = :prep)) == 2
+        # opt-in pipeline check reloads prep's script and detects code edits
+        @test_logs (:warn, r"`x` \(command_changed\)") tar_read(
+            :x;
+            pipeline = :prep,
+            check = :pipeline,
+        )
+        @test tar_read(:x; check = :pipeline) == 1 # the default pipeline is unaffected
         tar_delete(; names = :y, pipeline = :prep)
         @test [r.name for r in tar_meta(; pipeline = :prep)] == ["x"]
         @test tar_destroy(; pipeline = :prep, ask = false)

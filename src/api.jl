@@ -1,5 +1,6 @@
 """
     tar_read(name; pipeline = nothing, store = nothing, script = nothing,
+             check = script === nothing ? :store : :pipeline,
              on_outdated = default_on_outdated(), on_cache = default_on_cache(),
              cache = nothing, cache_dir = nothing)
 
@@ -8,9 +9,18 @@ of paths), relative to the project root; for a branching target it is the vector
 of its branch values in pattern order.
 
 The value is the last one stored, even if the target is no longer up to date.
-`on_outdated` says what happens then: `:warn` (the default), `:error`, or
-`:ignore` (which also skips the check and `on_cache`). Set the default for a
-project with the `on_outdated` preference, e.g. in `LocalPreferences.toml`:
+`check` controls how staleness is checked:
+
+- `:store` (the default when `script` is not given): fast store-only check
+  (missing/invalidated metadata, failed last build, or an object modified
+  outside Archer), without loading or evaluating the pipeline script.
+- `:pipeline` (the default when `script` is passed): loads the pipeline script
+  recorded in the store (or `script`) and runs [`tar_outdated`](@ref), so code
+  edits and cached historical entries count.
+
+`on_outdated` says what happens when a target is stale: `:warn` (the default),
+`:error`, or `:ignore` (which skips the check and `on_cache`). Set the default
+for a project with the `on_outdated` preference, e.g. in `LocalPreferences.toml`:
 
 ```toml
 [Archer]
@@ -18,8 +28,9 @@ on_outdated = "error"
 on_cache = "restore"
 ```
 
-When caching is enabled and a requested target has a matching entry in the cache
-(reason `:cached`), `on_cache` says what to do before reading:
+When `check = :pipeline`, caching is enabled, and a requested target has a
+matching entry in the cache (reason `:cached`), `on_cache` says what to do
+before reading:
 
 - `:ask` (the default): in an interactive terminal, prompt `[y/n/exit]` to run
   [`tar_restore`](@ref) on the whole pipeline first (`y` restores and returns
@@ -29,11 +40,6 @@ When caching is enabled and a requested target has a matching entry in the cache
 - `:restore`: run [`tar_restore`](@ref) automatically and return the restored value.
 - `:warn`: warn that a cached value is available and return the active stored value.
 - `:error`: throw an error asking to run [`tar_restore`](@ref).
-
-The check is [`tar_outdated`](@ref) on the script of the pipeline that built
-the store (or on `script`), so code edits count. Otherwise (a store with no
-script to check against), and for targets no longer in the pipeline, only an
-invalidated target (one with no build record) counts as outdated.
 
 `pipeline` names the pipeline whose store to read, `_targets/<name>/`; `store`
 gives a store instead. Without either, it is the current pipeline's. In a Quarto
@@ -50,7 +56,7 @@ tar_read(name::Symbol; kwargs...) = only(read_targets([name]; kwargs...))
 
 """
     @tar_load names...
-    @tar_load pipeline = :prep store = path script = path on_outdated = :error on_cache = :restore names...
+    @tar_load pipeline = :prep store = path script = path check = :pipeline on_outdated = :error on_cache = :restore names...
 
 Assign the stored value of each target to a variable of the same name in the
 caller's scope, so it works at the REPL, inside functions and inside modules.
@@ -64,7 +70,7 @@ macro tar_load(args...)
             Meta.isexpr(names[1], :(=)) &&
             is_option(
                 names[1].args[1],
-                (:pipeline, :store, :script, :on_outdated, :on_cache, :cache, :cache_dir),
+                (:pipeline, :store, :script, :check, :on_outdated, :on_cache, :cache, :cache_dir),
             )
         opt = popfirst!(names)
         push!(options, Expr(:kw, opt.args[1], esc(opt.args[2])))
@@ -82,12 +88,19 @@ macro tar_load(args...)
     return Expr(:block, :($values = $read), loads..., nothing)
 end
 
+const READ_CHECKS = (:store, :pipeline)
+
+check_read_mode(mode::Symbol) = mode in READ_CHECKS ?
+    mode :
+    throw(ArgumentError("check must be one of $READ_CHECKS, got `$mode`"))
+
 "The stored values of `names`, after checking them together (see [`tar_read`](@ref))."
 function read_targets(
     names::Vector{Symbol};
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Store, AbstractString} = store_of(pipeline),
     script::Union{Nothing, AbstractString} = nothing,
+    check::Symbol = script === nothing ? :store : :pipeline,
     on_outdated::Symbol = default_on_outdated(),
     on_cache::Symbol = default_on_cache(),
     cache::Union{Nothing, Bool, Cache} = nothing,
@@ -96,12 +109,20 @@ function read_targets(
     io::IO = stdout,
     interactive::Bool = isinteractive() && input isa Base.TTY,
 )
+    check_mode = check_read_mode(check)
     outdated_mode = check_on_outdated(on_outdated)
     cache_mode = check_on_cache(on_cache)
     s = as_store(store)
     outdated_mode === :ignore && return [retrieve_value(s, n) for n in names]
 
-    p, rootdir, cached, stale = inspect_reads(s, names, script; cache, cache_dir)
+    p, rootdir, cached, stale = inspect_reads(
+        s,
+        names,
+        script;
+        check = check_mode,
+        cache,
+        cache_dir,
+    )
     if !isempty(cached) && p !== nothing
         handle_cached_reads!(
             p,
@@ -177,9 +198,13 @@ function inspect_reads(
     s::Store,
     names::Vector{Symbol},
     script;
+    check::Symbol = script === nothing ? :store : :pipeline,
     cache::Union{Nothing, Bool, Cache} = nothing,
     cache_dir::Union{Nothing, AbstractString} = nothing,
 )
+    if check === :store
+        return nothing, "", Tuple{Symbol, Symbol}[], store_outdated(s, names)
+    end
     found = read_script(s, script)
     if found === nothing
         return nothing, "", Tuple{Symbol, Symbol}[], store_outdated(s, names)
@@ -194,8 +219,8 @@ function inspect_reads(
 end
 
 "`(name, reason)` for each of `names` whose stored value is not up to date."
-function outdated_reads(s::Store, names::Vector{Symbol}, script)
-    _, _, cached, stale = inspect_reads(s, names, script)
+function outdated_reads(s::Store, names::Vector{Symbol}, script; check::Symbol = script === nothing ? :store : :pipeline)
+    _, _, cached, stale = inspect_reads(s, names, script; check)
     return vcat(cached, stale)
 end
 
@@ -215,12 +240,22 @@ function pipeline_outdated(
     ]
 end
 
-# Without the pipeline, only a missing build record (an invalidated target) shows.
-store_outdated(s::Store, names) = Tuple{Symbol, Symbol}[
-    (n, :missing)
+# Store-only staleness check: missing/invalidated metadata, failed last build,
+# or an object modified outside Archer. Never loads or evaluates `_targets.jl`.
+function store_outdated(s::Store, names)
+    stale = Tuple{Symbol, Symbol}[]
     for n in names
-    if read_meta(s, n) === nothing
-]
+        rec = read_meta(s, n)
+        if rec === nothing
+            push!(stale, (n, :missing))
+        elseif !isempty(rec.error)
+            push!(stale, (n, :errored))
+        elseif object_changed(s, n, rec)
+            push!(stale, (n, :object_changed))
+        end
+    end
+    return stale
+end
 
 function outdated_read_message(outdated::Vector{Tuple{Symbol, Symbol}})
     return "read stored values that are not up to date: " *
@@ -939,5 +974,26 @@ end
         store = joinpath(dir, "_targets")
         tar_make(p; store, root = dir, io = devnull)
         @test_throws "no stored object" tar_read(:bad; store, on_outdated = :ignore)
+    end
+end
+
+
+@testitem "tar_read defaults to fast store-only check; check = :pipeline checks code" begin
+    using Archer: open_store, object_path
+    mktempdir() do dir
+        write(joinpath(dir, "Project.toml"), "name = \"Demo\"\n")
+        script = joinpath(dir, "_targets.jl")
+        write(script, "tar_pipeline(target(:x, () -> 1))\n")
+        store = joinpath(dir, "_targets", "default")
+        tar_make(; script, store, root = dir, io = devnull)
+        # Replace script with something that throws if loaded: default store-only
+        # check must not execute the script.
+        write(script, "error(\"should not be loaded\")\n")
+        @test (@test_logs tar_read(:x; store)) == 1
+        @test_throws ArgumentError tar_read(:x; store, check = :bogus)
+        # Store-only check still catches an object modified outside Archer
+        p = object_path(open_store(store), :x)
+        write(p, vcat(read(p), UInt8(' ')))
+        @test_throws "not up to date" tar_read(:x; store, on_outdated = :error)
     end
 end
