@@ -88,48 +88,17 @@ pipeline current.
 
 ## Functions or macros
 
-With functions, a target's dependencies are the argument names of its function. With
-macros, they are the targets its expression refers to:
-
-```julia
-# pipelines/basics_functions/_targets.jl
-tar_pipeline(
-    target(:numbers_file, () -> "data/numbers.txt"; format = :file),
-    target(:numbers, numbers_file -> read_numbers(numbers_file)),
-    target(:clean, numbers -> drop_missing(numbers)),
-    ...
-)
-
-# pipelines/basics_macros/_targets.jl
-@pipeline begin
-    @target numbers_file = "data/numbers.txt" format = :file
-    @target numbers = read_numbers(numbers_file)
-    @target clean = drop_missing(numbers)
-    ...
-end
-```
-
-With macros, the options of `target(...; option = value)` are written after the
-expression: `@target name = expression option = value`.
+Each page shows both forms as tabs. They differ only in how dependencies are found: from
+a function's argument names, or from the names an expression refers to (see [Declaring
+pipelines](../guide/pipelines.md)). [`check.jl`](#Checking-every-example) checks that the
+two forms of each pipeline store the same values.
 
 ## Calls for any pipeline
 
-These work on every example:
-
-| Call | Gives |
-| --- | --- |
-| `tar_make()` | builds what is outdated; a second call builds nothing |
-| `tar_outdated()` | what would rebuild, and why |
-| `tar_read(:name)`, `@tar_load name` | a stored value; `@tar_load` assigns it to a variable of the same name |
-| `tar_status()`, `tar_list()` | the targets in build order, with their status |
-| `tar_manifest()`, `tar_meta()` | the declared targets, and what the store records about them |
-| `print(tar_dot())` | the pipeline as Graphviz DOT, coloured by status |
-| `tar_visnetwork()` | the pipeline as a figure; needs a Makie backend (`Pkg.add("GLMakie")`, then `using GLMakie`), and is interactive with GLMakie or WGLMakie |
-| `tar_invalidate(names = [:name])`, `tar_delete(names = [:name])` | make a target rebuild (keeping or deleting its value) |
-| `tar_picker()` | pick targets in a fuzzy finder, then build, invalidate or show them |
-| `tar_make(fresh = true)` | builds in a new Julia process, so nothing from your session leaks in |
-
-See [Inspecting a pipeline](../guide/inspecting.md) for more.
+Besides what each page suggests, every example can be explored with `tar_outdated()`,
+`tar_status()`, `print(tar_dot())` and the other helpers in [Inspecting a
+pipeline](../guide/inspecting.md). `tar_visnetwork()` needs a Makie backend, which the
+examples project does not include: `Pkg.add("GLMakie")`, then `using GLMakie`.
 
 ## Checking every example
 

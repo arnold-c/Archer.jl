@@ -3,10 +3,8 @@
 Pipelines `imports_macros` and `imports_functions`, and the script
 [`scripts/compare_forms.jl`](https://github.com/arnold-c/Archer.jl/blob/main/examples/scripts/compare_forms.jl).
 
-The examples project is itself [several pipelines](../guide/multiple_pipelines.md), each
-with its own store. `imports_*` imports `clean` from the basics pipeline of the same form:
-the value is read from that pipeline's store, and never built here. Its consumers rebuild
-when it changes there.
+`imports_*` uses `clean`, the cleaned numbers of the [basics](basics.md) pipeline of the same
+form, without building it: the value is read from that pipeline's store.
 
 ## The pipeline
 
@@ -16,30 +14,32 @@ Main.example_forms("imports")
 
 ## Build it
 
-The import must be built in its own pipeline first:
-
 ```julia
-tar_make(pipeline = :basics_macros)
+tar_make(pipeline = :basics_macros)    # first: builds clean
 tar_make(pipeline = :imports_macros)
 tar_read(:largest_two; pipeline = :imports_macros)   # [4.0, 3.0]
 ```
 
+The import follows `clean` as basics last built it, not the files it was built from, so
+only a build of basics can make `largest_two` outdated:
+
 | Call or change | Gives |
 | --- | --- |
-| `tar_make(pipeline = :imports_macros)` before building `basics_macros` | an error: build `clean` in `basics_macros` first |
-| `tar_make(pipeline = :basics_macros)`, then `tar_make(pipeline = :imports_macros)` | `clean` (imported) and `largest_two` |
-| add a number to `data/numbers.txt` and build `basics_macros` | `tar_outdated(pipeline = :imports_macros)` gives `clean` as `:import_changed` |
+| `tar_make(pipeline = :imports_macros)` before building `basics_macros` | an error, before anything runs: build `clean` in `basics_macros` first |
+| add `9.0` to `data/numbers.txt` | nothing here yet: `tar_outdated(pipeline = :imports_macros)` is empty until basics is rebuilt |
+| then `tar_make(pipeline = :basics_macros)` | `clean` here is `:import_changed`, and the next build of `imports_macros` rebuilds `largest_two`: `[9.0, 4.0]` |
+| rewrite `drop_missing` as `filter(x -> !isnan(x), xs)`, then build basics | nothing here: `clean`'s value is unchanged, so early cutoff reaches across pipelines too |
 
 ## Reading pipelines from a script
 
-A script that reads results, as an analysis or figure script would, chooses its pipeline
-with [`tar_use_locally!`](@ref), which lasts only while the script runs. Build both basics
-pipelines, then run it with `include("scripts/compare_forms.jl")`:
+`compare_forms.jl` reads `summary` from both basics pipelines, as an analysis or figure
+script would. Build both, then run it with `include("scripts/compare_forms.jl")`:
 
 ```@eval
 Main.example_source("scripts/compare_forms.jl")
 ```
 
-See [Importing a target from another
-pipeline](../guide/multiple_pipelines.md#Importing-a-target-from-another-pipeline) and [The
-current pipeline](../guide/multiple_pipelines.md#The-current-pipeline).
+`tar_use_locally!` makes `basics_macros` current for this file only, so `@tar_load` reads
+from it. Once the `include` returns, calls at the REPL use the session's pipeline again, as
+if the script had never chosen one. See [The current
+pipeline](../guide/multiple_pipelines.md#The-current-pipeline) for which choice wins.

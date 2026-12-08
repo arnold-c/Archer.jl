@@ -3,9 +3,9 @@
 Pipelines `storage_macros` and `storage_functions`, with helpers in
 [`src/storage.jl`](https://github.com/arnold-c/Archer.jl/blob/main/examples/src/storage.jl).
 
-A target's `format` says how its value is stored: with JLD2 by default, with Julia's
-`Serialization` (`:jls`), as a path to a file (`:file`), or as a table (`:arrow`,
-`:parquet`, `:csv`). Its `cue` changes when it counts as outdated.
+`table` is stored with `Serialization` rather than the default JLD2, and `table_file` writes
+it out as a CSV file. The other targets each have a `cue` that changes when they count as
+outdated.
 
 ## The pipeline
 
@@ -28,11 +28,25 @@ tar_make()
 | --- | --- |
 | `tar_make()`, twice | the second rebuilds only `build_time` (`cue = :always`) |
 | `tar_outdated()` a minute later | `checked_at` is `:expired` (`cue = cue_age(Minute(1))`) |
-| edit `expensive_total` in `src/storage.jl` | `total` is not rebuilt: `Cue(code = false)` ignores edits to the code it calls |
-| change `table`'s format to `:jld2` | `table` rebuilds (`:format_changed`) |
-| delete `output/storage_macros.csv` | `table_file` rebuilds |
+| edit `expensive_total` in `src/storage.jl` | nothing: `Cue(code = false)` ignores edits to the code `total` calls |
+| change `make_table(1000)` to `make_table(500)` | `table`, `table_file` and `total`: `Cue(code = false)` still follows changes upstream |
+| change `table`'s format to `:jld2` | `table` (`:format_changed`), then `table_file` and `total` |
+| delete `output/storage_macros.csv` | `table_file` |
 
-Tables can also be stored as `:arrow`, `:parquet` or `:csv`, once Arrow.jl, Parquet2.jl or
-CSV.jl is added to the environment and loaded in `_targets.jl`. See [Kinds of
-targets](../guide/target_kinds.md) for the formats, and [Cues](../guide/rebuilds.md#Cues)
-for the cues.
+Changing a format also rebuilds the consumers, even though the table itself is the same.
+A value is compared by the hash of its stored file, and the same table stored another way
+gives a different file.
+
+`Cue(code = false)` is for code you trust not to change results, such as a refactor of a
+slow simulation. Archer does not tell you when it skipped an edit: `tar_outdated()` does
+not list `total`. When an edit does change results, rebuild it yourself with
+`tar_make(names = [:total], force = true)`.
+
+## Tables
+
+`make_table` returns a vector of named tuples, which is a table to
+[Tables.jl](https://github.com/JuliaData/Tables.jl), so it can also be stored as Arrow,
+Parquet or CSV. For CSV, add CSV.jl to the examples project (`Pkg.add("CSV")`), add
+`using CSV` to the pipeline's `_targets.jl`, and set `format = :csv`. `tar_read(:table)` then
+returns a `CSV.File` rather than the vector. See [Kinds of
+targets](../guide/target_kinds.md#Values) for every format.

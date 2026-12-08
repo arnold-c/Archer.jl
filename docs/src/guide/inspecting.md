@@ -51,8 +51,8 @@ on_cache = "restore"             # tar_read of a cached value: "ask" (default), 
 Each of these takes `pipeline = :name` to look at a pipeline other than the current one.
 
 `names` restricts a view to those targets and their ancestors; `descendants = true` adds
-everything downstream of them. Each [example](../examples/index.md#Calls-for-any-pipeline)
-is a pipeline to try them on.
+everything downstream of them. Each [example](../examples/index.md) is a
+pipeline to try them on.
 
 ## Plotting the graph
 

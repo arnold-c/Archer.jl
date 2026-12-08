@@ -3,10 +3,9 @@
 Pipelines `parallel_macros` and `parallel_functions`, with helpers in
 [`src/parallel.jl`](https://github.com/arnold-c/Archer.jl/blob/main/examples/src/parallel.jl).
 
-`squares` has 8 branches of half a second each, so how long it takes shows how many ran at
-once. Per-target options decide how a target shares the build's jobs: `exclusive` takes all
-of them (`slots = :all`), and `on_main` runs in the task that called `tar_make`
-(`deployment = :main`).
+`squares` has 8 branches that each take half a second, so the time it takes shows how many
+ran at once. `exclusive` and `on_main` show the options that decide how a target shares the
+build with others, and `noise` that random results do not depend on how the build ran.
 
 ## The pipeline
 
@@ -17,6 +16,11 @@ Main.example_forms("parallel")
 ```@eval
 Main.example_source("src/parallel.jl")
 ```
+
+`slow_square` sleeps rather than computes, so its branches overlap even without threads:
+`jobs = 4` is about four times faster in a session started without `-t`. A target that keeps
+a CPU busy only runs in parallel with Julia threads (see [Jobs and
+threads](../guide/parallel.md#Jobs-and-threads)).
 
 ## Build it
 
@@ -29,15 +33,14 @@ tar_make(jobs = 4)
 
 | Call | Gives |
 | --- | --- |
-| `tar_make(jobs = 1, force = true)` | 8 branches of `squares` one at a time: about 4 s |
-| `tar_make(jobs = 4, force = true)` | 4 at a time: about 1 s |
-| `tar_read(:exclusive)` | `4` after `jobs = 4`: `slots = :all` took every job, so nothing ran alongside it |
-| `tar_read(:noise)` | the same numbers whatever `jobs`: seeds do not depend on the order |
+| `tar_make(jobs = 1, force = true)` | `squares` one branch at a time: about 4 s |
+| `tar_make(jobs = 4, force = true)` | 4 branches at a time: about 1 s |
+| `tar_read(:exclusive)` | `4` after `jobs = 4`: `slots = :all` gave it every slot, so nothing ran alongside it |
+| `tar_read(:on_main)` | `"ran in the task that called tar_make"` |
+| `tar_read(:noise)` | the same 3 numbers whatever `jobs` |
 | `tar_make(jobs = 4, force = true, check_mutation = true)` | also checks that no target modifies its arguments |
 
 ## On worker processes
-
-Each worker loads the current pipeline's script, so choose the pipeline first:
 
 ```julia
 using Distributed
@@ -46,5 +49,15 @@ tar_use_globally!(:parallel_macros)
 tar_make(executor = DistributedExecutor(workers()), force = true)
 ```
 
-[Parallel and distributed builds](../guide/parallel.md) explains jobs, threads, slots and
-workers, and [Running on a Slurm cluster](../guide/slurm.md) how to run on a cluster.
+- Each worker loads the current pipeline's script itself, so make the pipeline current
+  with `tar_use_globally!` before the build.
+- `tar_read(:exclusive)` is now `1`: a target runs on one worker, which has one slot by
+  default. `slots = :all` still keeps the other worker idle while it runs.
+- `on_main` still runs in your session, not on a worker.
+- `noise` is the same again: seeds do not depend on where a target runs.
+- After editing `src/`, start new workers (`rmprocs(workers())`, then `addprocs` again).
+  Workers keep the code they loaded, and the build refuses to start when their code
+  differs from your session's.
+
+See [Worker processes](../guide/parallel.md#Worker-processes) for how the work is shared
+out, and [Running on a Slurm cluster](../guide/slurm.md) for clusters.

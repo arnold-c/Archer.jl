@@ -3,9 +3,8 @@
 Pipelines `branching_macros` and `branching_functions`, with helpers in
 [`src/branching.jl`](https://github.com/arnold-c/Archer.jl/blob/main/examples/src/branching.jl).
 
-`draws` runs once per element of `sizes` (a *branch* each), and `means` once per branch of
-`draws`. Pattern combinators combine the elements of several targets. A consumer of a
-branching target that is not itself branching receives the vector of its branch values.
+`draws` runs once per element of `sizes`, `means` once per branch of `draws`, and the
+last three targets combine the elements of `sizes` and `rates` in different ways.
 
 ## The pipeline
 
@@ -17,6 +16,10 @@ Main.example_forms("branching")
 Main.example_source("src/branching.jl")
 ```
 
+Inside a branching target, the pattern's name means one element: `exponential_draws(sizes)`
+is called with `10`, then `100`, then `1000`. In `grid_means`, both `sizes` and `rates` are
+single elements, so `exponential_draws(sizes, rates)` gets one size and one rate.
+
 ## Build it
 
 ```julia
@@ -26,12 +29,13 @@ tar_make()
 
 | Call or change | Gives |
 | --- | --- |
-| `tar_read(:means)` | 3 means, one per size |
-| `tar_read(:grid_means)` | 6 means: `cross(sizes, rates)` / `Cross(:sizes, :rates)` |
-| `tar_read(:paired)` | `[(10, 0.5), (100, 2.0)]`: `map(head(sizes, 2), rates)` / `Map(Head(:sizes, 2), :rates)` |
-| `tar_read(:picked)` | two sizes, `sample(sizes, 2)` / `Sample(:sizes, 2)`, the same two on every build |
-| add `10000` to `sizes` | one new branch of `draws` and of `means`, two of `grid_means`, and `overall_mean`; the existing branches are kept |
+| `tar_read(:draws)` | a vector of 3 vectors, of 10, 100 and 1000 draws |
+| `tar_read(:means)` | 3 means, one per size, in the order of `sizes` |
+| `tar_read(:overall_mean)` | one number: `overall_mean` is not branching, so it receives all of `means` |
+| `tar_read(:grid_means)` | 6 means, for `(10, 0.5)`, `(10, 2.0)`, `(100, 0.5)`, ...: the last pattern varies fastest |
+| `tar_read(:paired)` | `[(10, 0.5), (100, 2.0)]`: the first two sizes, paired with the rates by position |
+| `tar_read(:picked)` | two of the sizes, the same two on every build, since the sample uses the target's seed |
+| add `10000` to `sizes` | one new branch each of `draws` and `means`, two of `grid_means`, then `overall_mean`, and `picked` if the sample from the longer list differs; the existing branches are kept |
 
-Branches are named after a hash of their element (`draws/3931e98c`), so reordering or
-extending `sizes` rebuilds only what is new. See [Branching](../guide/branching.md) for
-the patterns, and for when to choose static branching instead.
+`tar_meta()` lists each branch with its name, such as `draws/3931e98c`. See
+[Branching](../guide/branching.md) for the patterns and branch names.

@@ -16,13 +16,16 @@ numbers_file → numbers → clean → scaled → summary → summary_file
 Main.example_forms("basics")
 ```
 
-`numbers_file` and `summary_file` are [file targets](../guide/target_kinds.md#Files): their
-value is a path, and the file's contents decide what rebuilds. The functions they call are
-in the `ArcherExamples` package:
-
 ```@eval
 Main.example_source("src/basics.jl")
 ```
+
+The input file is a target of its own, `numbers_file`, rather than a path written into
+`numbers`. As a [file target](../guide/target_kinds.md#Files), its value is the path but its
+contents are tracked, so editing `data/numbers.txt` rebuilds `numbers`. A path written
+inside `numbers` would be only a string to Archer, and edits to the file would go unseen.
+
+`write_summary` returns the path it wrote, since that is a file target's value.
 
 ## Build it
 
@@ -38,20 +41,16 @@ doubles the rest.
 
 ## What rebuilds
 
-Make one change at a time, look at `tar_outdated()`, then `tar_make()`. Edits to `src/`
-reach both basics pipelines, since they share the helpers. They need Revise loaded before
-the first build: without it, the session keeps running the code it loaded, while
-`tar_make` hashes the edited files. Restart Julia, or build with `fresh = true`, if you
-started without it.
+Make one change at a time, look at `tar_outdated()`, then `tar_make()`. Load Revise before
+the first build, so that edits to `src/` reach the session (see the warning in [Running
+builds](../guide/builds.md)). Both basics pipelines call the same helpers,
+so an edit to `src/basics.jl` outdates both.
 
 | Change | Rebuilds |
 | --- | --- |
-| nothing | nothing |
 | add a comment or blank lines to `src/basics.jl` | nothing: comments and layout are not code |
 | in `rescale`, change the factor `2` to `3` | `scaled` (`:code_changed`), then `summary` and `summary_file` |
 | rewrite `drop_missing` as `filter(x -> !isnan(x), xs)` | `clean` only: its value is unchanged, so its consumers are not rebuilt (*early cutoff*) |
 | add a number to `data/numbers.txt` | `numbers_file` and everything after it |
 | `touch("data/numbers.txt")` | nothing: contents decide, not modification times |
-| delete `output/basics_macros.txt` | `summary_file` |
-
-[What triggers a rebuild](../guide/rebuilds.md) gives the full rules.
+| edit or delete `output/basics_macros.txt` | `summary_file`, which writes it again |
