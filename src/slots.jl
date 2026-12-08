@@ -6,7 +6,7 @@
 """
     SlotPool
 
-The slots of a build ([`slot_pool`](@ref) of its executor): `fits(pool,
+The slots of a build (`Archer.slot_pool` of its executor): `fits(pool,
 slots)` says whether a job needing `slots` may start now, `acquire!(pool, key,
 slots)` reserves them and returns `(; place, slots)` (where the job runs, and
 the slots it is granted there), `release!(pool, key)` gives them back,

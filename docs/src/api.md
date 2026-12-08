@@ -57,9 +57,21 @@ cue_force
 
 ```@docs
 StorageFormat
+ExternalFormat
+FileFormat
+URLFormat
 ArrowFormat
 ParquetFormat
 CSVFormat
+```
+
+## Storage backends
+
+```@docs
+AbstractBlobStore
+LocalBlobStore
+AbstractMetaStore
+TomlMetaStore
 ```
 
 ## Several pipelines
@@ -80,7 +92,14 @@ outdated_targets
 Executor
 TaskExecutor
 DistributedExecutor
+BuildInfo
+SlotPool
+SharedSlots
+WorkerSlots
+Job
 JobResult
+WorkerLost
+Unloaded
 target_slots
 target_seed
 ```
@@ -120,13 +139,18 @@ target_workspace
 rerun_target
 ```
 
-## Progress
+## Progress and display
 
 ```@docs
 target_progress
 poll_targets
 progress_reporter
 mcmc_progress_reporter
+BuildDisplay
+PlainDisplay
+LiveDisplay
+ProgressReporter
+BuildEvent
 ```
 
 ## Viewing the pipeline

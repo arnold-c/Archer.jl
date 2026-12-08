@@ -98,14 +98,6 @@ function read_events(s::Store)
     return events
 end
 
-"""
-    target_progress(; pipeline = nothing, store = nothing)
-
-The latest run's progress: a vector of `(; key, status, seconds)` with the most
-recent status of every target and branch it touched, in the order they first
-appeared. Works while a build runs in another session. The store is
-`pipeline`'s, or `store`, or the current pipeline's.
-"""
 function latest_run_rows(events::Vector{ProgressEvent})
     isempty(events) && return NamedTuple{
         (:key, :status, :seconds),
@@ -125,6 +117,14 @@ function latest_run_rows(events::Vector{ProgressEvent})
     ]
 end
 
+"""
+    target_progress(; pipeline = nothing, store = nothing)
+
+The latest run's progress: a vector of `(; key, status, seconds)` with the most
+recent status of every target and branch it touched, in the order they first
+appeared. Works while a build runs in another session. The store is
+`pipeline`'s, or `store`, or the current pipeline's.
+"""
 function target_progress(;
     pipeline::Union{Nothing, Symbol} = nothing,
     store::Union{Store, AbstractString} = store_of(pipeline),

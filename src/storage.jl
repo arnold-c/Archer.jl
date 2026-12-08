@@ -113,7 +113,7 @@ end
 """
     AbstractMetaStore
 
-Supertype of metadata stores holding per-target [`Record`](@ref) values.
+Supertype of metadata stores holding per-target `Archer.Record` values.
 Subtypes implement `meta_read`, `meta_write!`, `meta_delete!`, and `meta_list`.
 """
 abstract type AbstractMetaStore end
