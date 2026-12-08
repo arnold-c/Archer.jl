@@ -271,7 +271,11 @@ end
 
 function warn_deprecated_block_macros(deprecations::Vector{Tuple{Symbol, Symbol}})
     for (old, new) in deprecations
-        Base.depwarn("`$old` inside @pipeline/@targets is deprecated, use `$new` instead.", old)
+        Base.depwarn(
+            "`$old` inside @pipeline/@targets is deprecated, use `$new` instead.",
+            old;
+            force = true,
+        )
     end
     return nothing
 end

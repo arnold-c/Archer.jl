@@ -1,72 +1,113 @@
 ## Deprecated aliases from 0.2 (scheduled for removal in 0.4)
+##
+## Uses `Base.depwarn(...; force = true)` so everyday REPL and script users see
+## deprecation warnings without passing `--depwarn=yes` (Base.depwarn still
+## deduplicates per call site).
+
+macro deprecate_alias(old::Symbol, new::Symbol, zeroarg::Bool = false)
+    msg = "`$old` is deprecated, use `$new` instead."
+    if zeroarg
+        return esc(quote
+            export $old
+            @noinline function $old()
+                Base.depwarn($msg, $(QuoteNode(old)); force = true)
+                return $new()
+            end
+        end)
+    end
+    return esc(quote
+        export $old
+        @noinline function $old(args...; kwargs...)
+            Base.depwarn($msg, $(QuoteNode(old)); force = true)
+            return $new(args...; kwargs...)
+        end
+    end)
+end
 
 # Functions
-Base.@deprecate tar_pipeline(args...; kwargs...) assemble_pipeline(args...; kwargs...)
-Base.@deprecate tar_map(args...; kwargs...) map_targets(args...; kwargs...)
-Base.@deprecate tar_combine(args...; kwargs...) combine_targets(args...; kwargs...)
-Base.@deprecate tar_read(args...; kwargs...) read_target(args...; kwargs...)
-Base.@deprecate tar_dot(args...; kwargs...) dot_graph(args...; kwargs...)
-Base.@deprecate tar_visnetwork(args...; kwargs...) plot_graph(args...; kwargs...)
-Base.@deprecate tar_meta(args...; kwargs...) target_metadata(args...; kwargs...)
-Base.@deprecate tar_status(args...; kwargs...) target_status(args...; kwargs...)
-Base.@deprecate tar_list(args...; kwargs...) target_list(args...; kwargs...)
-Base.@deprecate tar_rep(args...; kwargs...) replicate_targets(args...; kwargs...)
-Base.@deprecate tar_map_rep(args...; kwargs...) map_replicate_targets(args...; kwargs...)
-Base.@deprecate tar_quarto(args...; kwargs...) quarto_target(args...; kwargs...)
-Base.@deprecate tar_seed() target_seed()
-Base.@deprecate tar_destroy(args...; kwargs...) destroy_target_store(args...; kwargs...)
-Base.@deprecate tar_make(args...; kwargs...) make_targets(args...; kwargs...)
-Base.@deprecate tar_outdated(args...; kwargs...) outdated_targets(args...; kwargs...)
-Base.@deprecate tar_invalidate(args...; kwargs...) invalidate_targets(args...; kwargs...)
-Base.@deprecate tar_delete(args...; kwargs...) delete_targets(args...; kwargs...)
-Base.@deprecate tar_prune(args...; kwargs...) prune_targets(args...; kwargs...)
-Base.@deprecate tar_restore(args...; kwargs...) restore_targets(args...; kwargs...)
-Base.@deprecate tar_rerun(args...; kwargs...) rerun_target(args...; kwargs...)
-Base.@deprecate tar_errored(args...; kwargs...) errored_targets(args...; kwargs...)
-Base.@deprecate tar_traceback(args...; kwargs...) target_traceback(args...; kwargs...)
-Base.@deprecate tar_workspace(args...; kwargs...) target_workspace(args...; kwargs...)
-Base.@deprecate tar_progress(args...; kwargs...) target_progress(args...; kwargs...)
-Base.@deprecate tar_poll(args...; kwargs...) poll_targets(args...; kwargs...)
-Base.@deprecate tar_slots() target_slots()
-Base.@deprecate tar_picker(args...; kwargs...) pick_targets(args...; kwargs...)
-Base.@deprecate tar_manifest(args...; kwargs...) target_manifest(args...; kwargs...)
-Base.@deprecate tar_pipelines(args...; kwargs...) pipeline_list(args...; kwargs...)
-Base.@deprecate tar_use_globally!(args...; kwargs...) use_pipeline_globally!(args...; kwargs...)
-Base.@deprecate tar_use_locally!(args...; kwargs...) use_pipeline_locally!(args...; kwargs...)
-Base.@deprecate tar_cache_info(args...; kwargs...) target_cache_info(args...; kwargs...)
-Base.@deprecate tar_cache_prune(args...; kwargs...) prune_target_cache(args...; kwargs...)
-Base.@deprecate tar_cache_clear(args...; kwargs...) clear_target_cache(args...; kwargs...)
-Base.@deprecate tar_reporter(args...; kwargs...) progress_reporter(args...; kwargs...)
-Base.@deprecate tar_mcmc_reporter(args...; kwargs...) mcmc_progress_reporter(args...; kwargs...)
+@deprecate_alias tar_pipeline assemble_pipeline
+@deprecate_alias tar_map map_targets
+@deprecate_alias tar_combine combine_targets
+@deprecate_alias tar_read read_target
+@deprecate_alias tar_dot dot_graph
+@deprecate_alias tar_visnetwork plot_graph
+@deprecate_alias tar_meta target_metadata
+@deprecate_alias tar_status target_status
+@deprecate_alias tar_list target_list
+@deprecate_alias tar_rep replicate_targets
+@deprecate_alias tar_map_rep map_replicate_targets
+@deprecate_alias tar_quarto quarto_target
+@deprecate_alias tar_seed target_seed true
+@deprecate_alias tar_destroy destroy_target_store
+@deprecate_alias tar_make make_targets
+@deprecate_alias tar_outdated outdated_targets
+@deprecate_alias tar_invalidate invalidate_targets
+@deprecate_alias tar_delete delete_targets
+@deprecate_alias tar_prune prune_targets
+@deprecate_alias tar_restore restore_targets
+@deprecate_alias tar_rerun rerun_target
+@deprecate_alias tar_errored errored_targets
+@deprecate_alias tar_traceback target_traceback
+@deprecate_alias tar_workspace target_workspace
+@deprecate_alias tar_progress target_progress
+@deprecate_alias tar_poll poll_targets
+@deprecate_alias tar_slots target_slots true
+@deprecate_alias tar_picker pick_targets
+@deprecate_alias tar_manifest target_manifest
+@deprecate_alias tar_pipelines pipeline_list
+@deprecate_alias tar_use_globally! use_pipeline_globally!
+@deprecate_alias tar_use_locally! use_pipeline_locally!
+@deprecate_alias tar_cache_info target_cache_info
+@deprecate_alias tar_cache_prune prune_target_cache
+@deprecate_alias tar_cache_clear clear_target_cache
+@deprecate_alias tar_reporter progress_reporter
+@deprecate_alias tar_mcmc_reporter mcmc_progress_reporter
 
 # Macros
 export @tar_load, @tar_workspace, @map, @rep, @quarto
 
 macro tar_load(args...)
-    Base.depwarn("`@tar_load` is deprecated, use `@load_targets` instead.", Symbol("@tar_load"))
+    Base.depwarn(
+        "`@tar_load` is deprecated, use `@load_targets` instead.",
+        Symbol("@tar_load");
+        force = true,
+    )
     return var"@load_targets"(__source__, __module__, args...)
 end
 
 macro tar_workspace(args...)
     Base.depwarn(
         "`@tar_workspace` is deprecated, use `@target_workspace` instead.",
-        Symbol("@tar_workspace"),
+        Symbol("@tar_workspace");
+        force = true,
     )
     return var"@target_workspace"(__source__, __module__, args...)
 end
 
 macro map(args...)
-    Base.depwarn("`@map` is deprecated, use `@map_targets` instead.", Symbol("@map"))
+    Base.depwarn(
+        "`@map` is deprecated, use `@map_targets` instead.",
+        Symbol("@map");
+        force = true,
+    )
     return var"@map_targets"(__source__, __module__, args...)
 end
 
 macro rep(args...)
-    Base.depwarn("`@rep` is deprecated, use `@replicate_targets` instead.", Symbol("@rep"))
+    Base.depwarn(
+        "`@rep` is deprecated, use `@replicate_targets` instead.",
+        Symbol("@rep");
+        force = true,
+    )
     return var"@replicate_targets"(__source__, __module__, args...)
 end
 
 macro quarto(args...)
-    Base.depwarn("`@quarto` is deprecated, use `@quarto_target` instead.", Symbol("@quarto"))
+    Base.depwarn(
+        "`@quarto` is deprecated, use `@quarto_target` instead.",
+        Symbol("@quarto");
+        force = true,
+    )
     return var"@quarto_target"(__source__, __module__, args...)
 end
 
