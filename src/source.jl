@@ -48,6 +48,35 @@ function is_kwbody_of(owner_methods, ft)
     return false
 end
 
+function check_kwbody_owner(v, ft)
+    if v isa Type
+        dt = Base.unwrap_unionall(v)
+        dt isa DataType || return nothing
+        is_kwbody_of(methods(dt.name.wrapper), ft) && return dt
+        matches = Base._methods_by_ftype(
+            Tuple{Type{<:dt.name.wrapper}, Vararg{Any}},
+            -1,
+            Base.get_world_counter(),
+        )
+        ms = matches isa AbstractVector ? Method[mt.method for mt in matches] : Method[]
+        is_kwbody_of(ms, ft) && return dt
+    elseif v isa Function
+        is_kwbody_of(methods(v), ft) && return v
+    end
+    return nothing
+end
+
+function collect_module_refs!(out::Vector{Symbol}, x, mod::Module)
+    if x isa GlobalRef
+        x.mod === mod && push!(out, x.name)
+    elseif x isa Expr
+        for a in x.args
+            collect_module_refs!(out, a, mod)
+        end
+    end
+    return out
+end
+
 "The function or type whose keyword body method is `m`, or `nothing`."
 function kwbody_owner(m::Method)
     ft = method_function_type(m)
@@ -57,20 +86,43 @@ function kwbody_owner(m::Method)
     for i in 2:length(sig.parameters)
         p = Base.unwrap_unionall(sig.parameters[i])
         if p isa DataType && p <: Type && length(p.parameters) == 1
-            dt = Base.unwrap_unionall(p.parameters[1])
-            dt isa DataType || continue
-            is_kwbody_of(methods(dt.name.wrapper), ft) && return dt
-            matches = Base._methods_by_ftype(
-                Tuple{Type{<:dt.name.wrapper}, Vararg{Any}},
-                -1,
-                Base.get_world_counter(),
-            )
-            ms = matches isa AbstractVector ? Method[mt.method for mt in matches] : Method[]
-            is_kwbody_of(ms, ft) && return dt
+            owner = check_kwbody_owner(p.parameters[1], ft)
+            owner === nothing || return owner
         elseif p isa DataType && p <: Function && isdefined(p, :instance)
-            f = p.instance
-            is_kwbody_of(methods(f), ft) && return f
+            owner = check_kwbody_owner(p.instance, ft)
+            owner === nothing || return owner
         end
+    end
+    # Fallback when lowering omits the owner's specific type from `m.sig`
+    # (e.g. `DataType` or `Any`): check candidate names from `m.name` / `ft`
+    # and references in `m`'s own module from its lowered code.
+    mod = m.module
+    candidates = Symbol[]
+    for raw in (String(m.name), String(nameof(ft)))
+        for part in split(raw, '#')
+            (isempty(part) || all(isdigit, part)) && continue
+            push!(candidates, Symbol(part))
+        end
+    end
+    ast = try
+        Base.uncompressed_ast(m)
+    catch e
+        e isa InterruptException && rethrow()
+        nothing
+    end
+    if ast isa Core.CodeInfo
+        for stmt in ast.code
+            collect_module_refs!(candidates, stmt, mod)
+        end
+    end
+    seen = Set{Symbol}()
+    for sym in candidates
+        sym in seen && continue
+        push!(seen, sym)
+        latest_isdefined(mod, sym) || continue
+        v = latest_getglobal(mod, sym)
+        owner = check_kwbody_owner(v, ft)
+        owner === nothing || return owner
     end
     return nothing
 end
@@ -299,7 +351,6 @@ function method_function_type(m::Method)
 end
 
 function constructor_owner_type(m::Method)
-    m.file === :none && return nothing
     ft = method_function_type(m)
     if ft isa DataType &&
             ft <: Type &&
@@ -658,10 +709,17 @@ end
     )
     kw_method = only(meth for meth in methods(m.K) if !isempty(Base.kwarg_decl(meth)))
     body = Base.bodyfunction(kw_method)
-    kwdef = [
-        method_source.(methods(m.K))
-        [method_source(only(methods(body)))]
-    ]
+    kw_methods = [collect(methods(m.K)); [only(methods(body))]]
+    kwdef = map(kw_methods) do meth
+        src = method_source(meth)
+        if src === nothing
+            @warn "method_source returned nothing for @kwdef method" meth name = meth.name file =
+                meth.file line = meth.line sig = meth.sig loc =
+                Archer.method_location(meth) defname = Archer.definition_name(meth) owner =
+                Archer.kwbody_owner(meth)
+        end
+        src
+    end
     # constructors and keyword body: the macro call, which wraps the struct but
     # not its docstring
     @test all(src -> only(src).head == :macrocall, kwdef)
