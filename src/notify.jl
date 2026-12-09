@@ -202,42 +202,58 @@ end
     @test_call check_notify(:osc777)
 
     mktempdir() do dir
-        write(
-            joinpath(dir, "Project.toml"),
-            "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
-        )
-        prefer(body) = write(joinpath(dir, "LocalPreferences.toml"), "[Archer]\n" * body)
-        pushfirst!(LOAD_PATH, dir)
-        try
-            prefer("notify = true\nnotify_min_seconds = 15\n")
+        # Fresh project directory per case so Base.TOML_CACHE cannot serve a
+        # stale parse when rapid overwrites on Windows keep the same mtime/size.
+        function with_prefs(f, body)
+            mktempdir(dir) do pref_dir
+                write(
+                    joinpath(pref_dir, "Project.toml"),
+                    "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+                )
+                write(joinpath(pref_dir, "LocalPreferences.toml"), "[Archer]\n" * body)
+                pushfirst!(LOAD_PATH, pref_dir)
+                try
+                    return f()
+                finally
+                    popfirst!(LOAD_PATH)
+                end
+            end
+        end
+
+        with_prefs("notify = true\nnotify_min_seconds = 15\n") do
             @test notify_preference() === :auto
             @test notify_min_seconds_preference() == 15.0
+        end
 
-            prefer("notify = false\nnotify_min_seconds = 2.5\n")
+        with_prefs("notify = false\nnotify_min_seconds = 2.5\n") do
             @test notify_preference() === :off
             @test notify_min_seconds_preference() == 2.5
+        end
 
-            for mode in ("off", "auto", "osc9", "osc777", "osc99", "bell")
-                prefer("notify = \"$mode\"\n")
+        for mode in ("off", "auto", "osc9", "osc777", "osc99", "bell")
+            with_prefs("notify = \"$mode\"\n") do
                 @test notify_preference() === Symbol(mode)
             end
+        end
 
-            prefer("notify = \"toast\"\n")
+        with_prefs("notify = \"toast\"\n") do
             @test_throws "the `notify` preference" notify_preference()
+        end
 
-            prefer("notify = 9\n")
+        with_prefs("notify = 9\n") do
             @test_throws "the `notify` preference" notify_preference()
+        end
 
-            prefer("notify_min_seconds = -1\n")
+        with_prefs("notify_min_seconds = -1\n") do
             @test_throws "the `notify_min_seconds` preference" notify_min_seconds_preference()
+        end
 
-            prefer("notify_min_seconds = true\n")
+        with_prefs("notify_min_seconds = true\n") do
             @test_throws "the `notify_min_seconds` preference" notify_min_seconds_preference()
+        end
 
-            prefer("notify_min_seconds = \"fast\"\n")
+        with_prefs("notify_min_seconds = \"fast\"\n") do
             @test_throws "the `notify_min_seconds` preference" notify_min_seconds_preference()
-        finally
-            popfirst!(LOAD_PATH)
         end
     end
 end
@@ -373,42 +389,44 @@ end
         @test !occursin("\e]777;", String(take!(buf)))
 
         # LocalPreferences.toml controls notify and notify_min_seconds
-        write(
-            joinpath(dir, "Project.toml"),
-            "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
-        )
-        write(
-            joinpath(dir, "LocalPreferences.toml"),
-            "[Archer]\nnotify = \"osc777\"\nnotify_min_seconds = 60\n",
-        )
-        pushfirst!(LOAD_PATH, dir)
-        try
-            # Below min_seconds: suppressed
+        function with_prefs(f, body)
+            mktempdir(dir) do pref_dir
+                write(
+                    joinpath(pref_dir, "Project.toml"),
+                    "[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+                )
+                write(joinpath(pref_dir, "LocalPreferences.toml"), "[Archer]\n" * body)
+                pushfirst!(LOAD_PATH, pref_dir)
+                try
+                    return f()
+                finally
+                    popfirst!(LOAD_PATH)
+                end
+            end
+        end
+
+        # Below min_seconds: suppressed
+        with_prefs("notify = \"osc777\"\nnotify_min_seconds = 60\n") do
             buf = IOBuffer()
             Archer.with(Archer.NOTIFY_NON_TTY => true) do
                 make_targets(p; store, root = dir, io = buf)
             end
             @test !occursin("\e]777;", String(take!(buf)))
+        end
 
-            # min_seconds = 0: emits from preference
-            write(
-                joinpath(dir, "LocalPreferences.toml"),
-                "[Archer]\nnotify = \"osc777\"\nnotify_min_seconds = 0\n",
-            )
+        # min_seconds = 0: emits from preference, and explicit notify = false overrides
+        with_prefs("notify = \"osc777\"\nnotify_min_seconds = 0\n") do
             buf = IOBuffer()
             Archer.with(Archer.NOTIFY_NON_TTY => true) do
                 make_targets(p; store, root = dir, io = buf)
             end
             @test occursin("\e]777;notify;", String(take!(buf)))
 
-            # Explicit notify = false overrides preference
             buf = IOBuffer()
             Archer.with(Archer.NOTIFY_NON_TTY => true) do
                 make_targets(p; store, root = dir, io = buf, notify = false)
             end
             @test !occursin("\e]777;", String(take!(buf)))
-        finally
-            popfirst!(LOAD_PATH)
         end
 
         @test_call make_targets(p; store, root = dir, io = devnull, notify = :osc777)

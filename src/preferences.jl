@@ -191,7 +191,7 @@ function notify_preference()
     val = Preferences.load_preference(@__MODULE__, "notify", false)
     val isa Bool && return check_notify(val)
     if val isa AbstractString
-        sym = Symbol(val)
+        sym = Symbol(val)::Symbol
         sym in NOTIFY_MODES && return sym
     end
     allowed = join(repr.(String.(NOTIFY_MODES)), ", ")
