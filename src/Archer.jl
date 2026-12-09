@@ -137,6 +137,8 @@ include("imports.jl")
 include("errors.jl")
 export target_workspace, @target_workspace, rerun_target, errored_targets, target_traceback
 
+include("notify.jl")
+
 include("replicate.jl")
 export replicate_targets, map_replicate_targets
 
