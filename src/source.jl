@@ -29,10 +29,120 @@ end
 # closure before Julia 1.11); `#12` and `#f##12` are anonymous functions.
 const KWBODY_NAME = r"^#?([^\d#][^#]*)#\d+$"
 
+function safe_bodyfunction(m::Method)
+    isempty(Base.kwarg_decl(m)) && return nothing
+    try
+        return Base.invokelatest(Base.bodyfunction, m)
+    catch e
+        e isa InterruptException && rethrow()
+        return nothing
+    end
+end
+
+function is_kwbody_of(owner_methods, ft)
+    for km in owner_methods
+        bf = safe_bodyfunction(km)
+        bf === nothing && continue
+        Base.unwrap_unionall(typeof(bf)) === ft && return true
+    end
+    return false
+end
+
+function check_kwbody_owner(v, ft)
+    if v isa Type
+        dt = Base.unwrap_unionall(v)
+        dt isa DataType || return nothing
+        is_kwbody_of(methods(dt.name.wrapper), ft) && return dt
+        matches = Base._methods_by_ftype(
+            Tuple{Type{<:dt.name.wrapper}, Vararg{Any}},
+            -1,
+            Base.get_world_counter(),
+        )
+        ms = matches isa AbstractVector ? Method[mt.method for mt in matches] : Method[]
+        is_kwbody_of(ms, ft) && return dt
+    elseif v isa Function
+        is_kwbody_of(methods(v), ft) && return v
+    end
+    return nothing
+end
+
+function collect_module_refs!(out::Vector{Symbol}, x, mod::Module)
+    if x isa GlobalRef
+        x.mod === mod && push!(out, x.name)
+    elseif x isa Expr
+        for a in x.args
+            collect_module_refs!(out, a, mod)
+        end
+    end
+    return out
+end
+
+"The function or type whose keyword body method is `m`, or `nothing`."
+function kwbody_owner(m::Method)
+    ft = method_function_type(m)
+    ft === nothing && return nothing
+    sig = Base.unwrap_unionall(m.sig)
+    sig isa DataType || return nothing
+    for i in 2:length(sig.parameters)
+        p = Base.unwrap_unionall(sig.parameters[i])
+        if p isa DataType && p <: Type && length(p.parameters) == 1
+            owner = check_kwbody_owner(p.parameters[1], ft)
+            owner === nothing || return owner
+        elseif p isa DataType && p <: Function && isdefined(p, :instance)
+            owner = check_kwbody_owner(p.instance, ft)
+            owner === nothing || return owner
+        end
+    end
+    # Fallback when lowering omits the owner's specific type from `m.sig`
+    # (e.g. `DataType` or `Any`): check candidate names from `m.name` / `ft`
+    # and references in `m`'s own module from its lowered code.
+    mod = m.module
+    candidates = Symbol[]
+    for raw in (String(m.name), String(nameof(ft)))
+        for part in split(raw, '#')
+            (isempty(part) || all(isdigit, part)) && continue
+            push!(candidates, Symbol(part))
+        end
+    end
+    ast = try
+        Base.uncompressed_ast(m)
+    catch e
+        e isa InterruptException && rethrow()
+        nothing
+    end
+    if ast isa Core.CodeInfo
+        for stmt in ast.code
+            collect_module_refs!(candidates, stmt, mod)
+        end
+    end
+    seen = Set{Symbol}()
+    for sym in candidates
+        sym in seen && continue
+        push!(seen, sym)
+        latest_isdefined(mod, sym) || continue
+        v = latest_getglobal(mod, sym)
+        owner = check_kwbody_owner(v, ft)
+        owner === nothing || return owner
+    end
+    return nothing
+end
+
+function kwbody_owner_name(m::Method)
+    owner = kwbody_owner(m)
+    return owner === nothing ? nothing : nameof(owner)
+end
+
 function definition_name(m::Method)
     s = string(m.name)
+    if startswith(s, "#")
+        owner = kwbody_owner_name(m)
+        owner !== nothing && return owner
+    end
     km = match(KWBODY_NAME, s)
-    km !== nothing && return Symbol(km.captures[1])
+    if km !== nothing
+        name = Symbol(km.captures[1])
+        name !== :_ && return name
+    end
     return startswith(s, "#") ? nothing : m.name
 end
 
@@ -183,6 +293,14 @@ function generating_form(node::SyntaxNode, line::Integer, parent = nothing)
         start <= line <= stop || return nothing
         wrapped = k == K"struct" && parent !== nothing && kind(parent) == K"macrocall"
         found = wrapped ? parent : node
+    elseif k == K"doc"
+        start = source_location(node)[1]
+        stop = source_location(node.source, last_byte(node))[1]
+        start <= line <= stop || return nothing
+        kids = children(node)
+        if kids !== nothing && length(kids) >= 2 && kind(kids[end]) in GENERATING_KINDS
+            found = kids[end]
+        end
     end
     kids = children(node)
     kids === nothing && return found
@@ -232,15 +350,62 @@ function method_function_type(m::Method)
     return Base.unwrap_unionall(sig.parameters[1])
 end
 
+function constructor_owner_type(m::Method)
+    ft = method_function_type(m)
+    if ft isa DataType &&
+            ft <: Type &&
+            length(ft.parameters) == 1 &&
+            !isempty(Base.kwarg_decl(m))
+        dt = Base.unwrap_unionall(ft.parameters[1])
+        return dt isa DataType ? dt : nothing
+    end
+    owner = kwbody_owner(m)
+    return owner isa DataType ? owner : nothing
+end
+
+"""
+Fallback for keyword constructors and their body methods generated by a struct
+macro such as `Base.@kwdef` when lowering records the macro's own file (e.g.
+`util.jl`) instead of the call site: locate the macro call via one of the
+struct's sibling constructors.
+"""
+function macro_constructor_source(m::Method)
+    dt = constructor_owner_type(m)
+    dt === nothing && return nothing
+    name = nameof(dt)
+    for sibling in methods(dt.name.wrapper)
+        sibling === m && continue
+        loc = try
+            method_location(sibling)
+        catch
+            nothing
+        end
+        loc === nothing && continue
+        file, line = loc
+        isfile(file) || continue
+        generated = try
+            generating_form(parsed_file(file), line)
+        catch e
+            e isa InterruptException && rethrow()
+            nothing
+        end
+        generated === nothing && continue
+        kind(generated) == K"macrocall" || continue
+        expr = Expr(generated)
+        generates(expr, name) && return Expr[expr]
+    end
+    return nothing
+end
+
 function method_source(m::Method)
     loc = try
         method_location(m)
     catch
         nothing
     end
-    loc === nothing && return nothing
+    loc === nothing && return macro_constructor_source(m)
     file, line = loc
-    isfile(file) || return nothing
+    isfile(file) || return macro_constructor_source(m)
     candidates = try
         collect_candidates!(Any[], parsed_file(file), line)
     catch e
@@ -260,9 +425,11 @@ function method_source(m::Method)
     moved = moved_closure_source(m, file, name, actual)
     moved === nothing || return moved
     generated = generating_form(parsed_file(file), line)
-    generated === nothing && return nothing
-    expr = Expr(generated)
-    return generates(expr, name) ? Expr[expr] : nothing
+    if generated !== nothing
+        expr = Expr(generated)
+        generates(expr, name) && return Expr[expr]
+    end
+    return macro_constructor_source(m)
 end
 
 """
@@ -280,7 +447,7 @@ the closure differently. `nothing` unless exactly one definition matches and
 function moved_closure_source(m::Method, file, name::Symbol, argnames)
     is_generated_function_type(method_function_type(m)) || return nothing
     matching = filter(
-        e -> positional_match(definition_argnames(e), argnames),
+        e -> positional_match(e, argnames),
         collect_named!(Expr[], parsed_file(file), name),
     )
     length(matching) == 1 || return nothing
@@ -288,18 +455,25 @@ function moved_closure_source(m::Method, file, name::Symbol, argnames)
 end
 
 """
-Whether a definition with positional argument names `candidate` can define a
-method with argument names `actual`: the same names, or for a keyword body,
-whose arguments are the keywords, an unnamed separator, then the positional
-ones, the same names at the end.
+Whether a definition `e` can define a method with argument names `actual`: the
+same positional names, or for a keyword body, whose arguments are the keywords,
+a self-argument separator (unnamed in flisp lowering, named in JuliaLowering),
+then the positional ones.
 """
-function positional_match(candidate, actual::Vector{Symbol})
+function positional_match(e::Expr, actual::Vector{Symbol})
+    candidate = definition_argnames(e)
     candidate === nothing && return true
     p, n = length(candidate), length(actual)
     n == p && return names_match(candidate, actual)
-    return n > p &&
-        actual[n - p] === Symbol("") &&
-        names_match(candidate, actual[(n - p + 1):n])
+    n > p || return false
+    names_match(candidate, actual[(n - p + 1):n]) || return false
+    kws = definition_kwnames(e)
+    if kws !== nothing && !isempty(kws)
+        k = length(kws)
+        return n == k + 1 + p && names_match(kws, actual[1:k])
+    end
+    sep = actual[n - p]
+    return sep === Symbol("") || startswith(String(sep), '#')
 end
 
 """
@@ -323,12 +497,12 @@ function newest_closure_method(m::Method)
     T = method_function_type(m)
     mod = parentmodule(T)
     own = stable_name(nameof(T))
-    argnames = _argnames(m)
+    argnames = stable_name.(_argnames(m))
     newest = m
     for n in names(mod; all = true)
         stable_name(n) === own || continue
         for g in closure_methods(GlobalRef(mod, n))
-            (same_method_name(g, m) && _argnames(g) == argnames) || continue
+            (same_method_name(g, m) && stable_name.(_argnames(g)) == argnames) || continue
             g.primary_world > newest.primary_world && (newest = g)
         end
     end
@@ -369,6 +543,18 @@ function definition_argnames(e::Expr)
     end
     (sig isa Expr && sig.head == :call) || return nothing
     return argnames_from_list(sig.args[2:end])
+end
+
+"Keyword argument names of a named definition; `nothing` entries are unnamed or destructured."
+function definition_kwnames(e::Expr)
+    sig = e.args[1]
+    while sig isa Expr && sig.head in (:where, :(::))
+        sig = sig.args[1]
+    end
+    (sig isa Expr && sig.head == :call) || return nothing
+    i = findfirst(a -> a isa Expr && a.head == :parameters, sig.args)
+    i === nothing && return Union{Symbol, Nothing}[]
+    return Union{Symbol, Nothing}[lambda_arg(a) for a in sig.args[i].args]
 end
 
 """
@@ -521,11 +707,19 @@ end
     end
     """,
     )
-    body = only(n for n in names(m; all = true) if occursin(r"^#K#\d+$", string(n)))
-    kwdef = [
-        method_source.(methods(m.K))
-        [method_source(only(methods(getfield(m, body))))]
-    ]
+    kw_method = only(meth for meth in methods(m.K) if !isempty(Base.kwarg_decl(meth)))
+    body = Base.bodyfunction(kw_method)
+    kw_methods = [collect(methods(m.K)); [only(methods(body))]]
+    kwdef = map(kw_methods) do meth
+        src = method_source(meth)
+        if src === nothing
+            @warn "method_source returned nothing for @kwdef method" meth name = meth.name file =
+                meth.file line = meth.line sig = meth.sig loc =
+                Archer.method_location(meth) defname = Archer.definition_name(meth) owner =
+                Archer.kwbody_owner(meth)
+        end
+        src
+    end
     # constructors and keyword body: the macro call, which wraps the struct but
     # not its docstring
     @test all(src -> only(src).head == :macrocall, kwdef)

@@ -9,6 +9,8 @@ on:
     types:
       - published
 
+  workflow_dispatch:
+
 permissions:
   contents: write
 
@@ -37,7 +39,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
           cache-dependency-path: docs/package-lock.json
 
@@ -49,8 +51,19 @@ jobs:
         working-directory: docs
         run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
 
-      - name: Build and deploy documentation
+      - name: Build and push documentation
         working-directory: docs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: julia --project=. make.jl
+
+      - name: Deploy documentation to Cloudflare Workers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          git fetch origin docs-page
+          rm -rf _docs-page
+          mkdir -p _docs-page
+          git archive FETCH_HEAD | tar -x -C _docs-page
+          npx --yes wrangler@4 deploy --assets _docs-page --name archer-jl --compatibility-date 2026-08-19

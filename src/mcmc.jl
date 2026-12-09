@@ -66,7 +66,15 @@ end
             ]
             advance!(phases[1], 50)
             advance!(phases[2], 100)
-            sleep(0.35) # a few of MCMCProgress's refreshes
+            timedwait(
+                () -> lock(
+                    () -> haskey(d.nested, "draws") &&
+                        any(l -> occursin("100/200", l), d.nested["draws"]),
+                    d.lock,
+                ),
+                10.0;
+                pollint = 0.02,
+            )
             lock(() -> String.(d.nested["draws"]), d.lock)
         end
     end
@@ -100,7 +108,15 @@ end
         progress(; label = "chain 1", nchains = 1, backend, diagnostics) do run
             p = open_phase!(chain_at(run, 1), "Sampling", Determinate(200))
             advance!(p, 50)
-            sleep(0.35) # a few of MCMCProgress's refreshes
+            timedwait(
+                () -> lock(
+                    () -> haskey(d.statuses, "chain_1") &&
+                        occursin("50/200", d.statuses["chain_1"]),
+                    d.lock,
+                ),
+                10.0;
+                pollint = 0.02,
+            )
             String.(footer_lines(d, 1.0))
         end
     end
