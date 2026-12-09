@@ -213,8 +213,8 @@ Base.@deprecate_binding LocalCache LocalTargetCache
         @test (@test_logs (:warn, r"tar_destroy.*destroy_target_store") match_mode = :any tar_destroy(; store, ask = false))
 
         # Seed, slots, reporters, plotting, pipelines
-        @test Archer.call_target(() -> (@test_logs (:warn, r"tar_seed.*target_seed") match_mode = :any tar_seed()), (), UInt64(42)) == UInt64(42)
-        @test Archer.with(() -> (@test_logs (:warn, r"tar_slots.*target_slots") match_mode = :any tar_slots()), Archer.CURRENT_SLOTS => 2) == 2
+        @test (@test_logs (:warn, r"tar_seed.*target_seed") match_mode = :any Archer.call_target(tar_seed, (), UInt64(42))) == UInt64(42)
+        @test (@test_logs (:warn, r"tar_slots.*target_slots") match_mode = :any Archer.with(tar_slots, Archer.CURRENT_SLOTS => 2)) == 2
         @test (@test_logs (:warn, r"tar_reporter.*progress_reporter") match_mode = :any tar_reporter(5)) isa ProgressReporter
         @test_logs (:warn, r"tar_visnetwork.*plot_graph") match_mode = :any @test_throws Exception tar_visnetwork(
             p;

@@ -29,11 +29,60 @@ end
 # closure before Julia 1.11); `#12` and `#f##12` are anonymous functions.
 const KWBODY_NAME = r"^#?([^\d#][^#]*)#\d+$"
 
+function safe_bodyfunction(m::Method)
+    isempty(Base.kwarg_decl(m)) && return nothing
+    try
+        return Base.invokelatest(Base.bodyfunction, m)
+    catch e
+        e isa InterruptException && rethrow()
+        return nothing
+    end
+end
+
+function is_kwbody_of(owner_methods, ft)
+    for km in owner_methods
+        bf = safe_bodyfunction(km)
+        bf === nothing && continue
+        Base.unwrap_unionall(typeof(bf)) === ft && return true
+    end
+    return false
+end
+
+"Name of the function or type whose keyword body method is `m`, or `nothing`."
+function kwbody_owner_name(m::Method)
+    ft = method_function_type(m)
+    ft === nothing && return nothing
+    sig = Base.unwrap_unionall(m.sig)
+    sig isa DataType || return nothing
+    for i in 2:length(sig.parameters)
+        p = Base.unwrap_unionall(sig.parameters[i])
+        if p isa DataType && p <: Type && length(p.parameters) == 1
+            dt = Base.unwrap_unionall(p.parameters[1])
+            dt isa DataType || continue
+            matches = Base._methods_by_ftype(
+                Tuple{Type{<:dt.name.wrapper}, Vararg{Any}},
+                -1,
+                Base.get_world_counter(),
+            )
+            ms = matches isa AbstractVector ? Method[mt.method for mt in matches] : Method[]
+            is_kwbody_of(ms, ft) && return nameof(dt)
+        elseif p isa DataType && p <: Function && isdefined(p, :instance)
+            f = p.instance
+            is_kwbody_of(methods(f), ft) && return nameof(f)
+        end
+    end
+    return nothing
+end
+
 function definition_name(m::Method)
     s = string(m.name)
     km = match(KWBODY_NAME, s)
-    km !== nothing && return Symbol(km.captures[1])
-    return startswith(s, "#") ? nothing : m.name
+    if km !== nothing
+        name = Symbol(km.captures[1])
+        name !== :_ && return name
+    end
+    startswith(s, "#") || return m.name
+    return kwbody_owner_name(m)
 end
 
 "Name of the function defined by call signature `sig`, or `nothing`."
@@ -280,7 +329,7 @@ the closure differently. `nothing` unless exactly one definition matches and
 function moved_closure_source(m::Method, file, name::Symbol, argnames)
     is_generated_function_type(method_function_type(m)) || return nothing
     matching = filter(
-        e -> positional_match(definition_argnames(e), argnames),
+        e -> positional_match(e, argnames),
         collect_named!(Expr[], parsed_file(file), name),
     )
     length(matching) == 1 || return nothing
@@ -288,18 +337,25 @@ function moved_closure_source(m::Method, file, name::Symbol, argnames)
 end
 
 """
-Whether a definition with positional argument names `candidate` can define a
-method with argument names `actual`: the same names, or for a keyword body,
-whose arguments are the keywords, an unnamed separator, then the positional
-ones, the same names at the end.
+Whether a definition `e` can define a method with argument names `actual`: the
+same positional names, or for a keyword body, whose arguments are the keywords,
+a self-argument separator (unnamed in flisp lowering, named in JuliaLowering),
+then the positional ones.
 """
-function positional_match(candidate, actual::Vector{Symbol})
+function positional_match(e::Expr, actual::Vector{Symbol})
+    candidate = definition_argnames(e)
     candidate === nothing && return true
     p, n = length(candidate), length(actual)
     n == p && return names_match(candidate, actual)
-    return n > p &&
-        actual[n - p] === Symbol("") &&
-        names_match(candidate, actual[(n - p + 1):n])
+    n > p || return false
+    names_match(candidate, actual[(n - p + 1):n]) || return false
+    kws = definition_kwnames(e)
+    if kws !== nothing && !isempty(kws)
+        k = length(kws)
+        return n == k + 1 + p && names_match(kws, actual[1:k])
+    end
+    sep = actual[n - p]
+    return sep === Symbol("") || startswith(String(sep), '#')
 end
 
 """
@@ -323,12 +379,12 @@ function newest_closure_method(m::Method)
     T = method_function_type(m)
     mod = parentmodule(T)
     own = stable_name(nameof(T))
-    argnames = _argnames(m)
+    argnames = stable_name.(_argnames(m))
     newest = m
     for n in names(mod; all = true)
         stable_name(n) === own || continue
         for g in closure_methods(GlobalRef(mod, n))
-            (same_method_name(g, m) && _argnames(g) == argnames) || continue
+            (same_method_name(g, m) && stable_name.(_argnames(g)) == argnames) || continue
             g.primary_world > newest.primary_world && (newest = g)
         end
     end
@@ -369,6 +425,18 @@ function definition_argnames(e::Expr)
     end
     (sig isa Expr && sig.head == :call) || return nothing
     return argnames_from_list(sig.args[2:end])
+end
+
+"Keyword argument names of a named definition; `nothing` entries are unnamed or destructured."
+function definition_kwnames(e::Expr)
+    sig = e.args[1]
+    while sig isa Expr && sig.head in (:where, :(::))
+        sig = sig.args[1]
+    end
+    (sig isa Expr && sig.head == :call) || return nothing
+    i = findfirst(a -> a isa Expr && a.head == :parameters, sig.args)
+    i === nothing && return Union{Symbol, Nothing}[]
+    return Union{Symbol, Nothing}[lambda_arg(a) for a in sig.args[i].args]
 end
 
 """
@@ -521,10 +589,11 @@ end
     end
     """,
     )
-    body = only(n for n in names(m; all = true) if occursin(r"^#K#\d+$", string(n)))
+    kw_method = only(meth for meth in methods(m.K) if !isempty(Base.kwarg_decl(meth)))
+    body = Base.bodyfunction(kw_method)
     kwdef = [
         method_source.(methods(m.K))
-        [method_source(only(methods(getfield(m, body))))]
+        [method_source(only(methods(body)))]
     ]
     # constructors and keyword body: the macro call, which wraps the struct but
     # not its docstring
