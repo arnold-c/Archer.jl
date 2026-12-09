@@ -385,6 +385,9 @@ seed with `@pipeline seed = 2026 begin ... end` or `assemble_pipeline(...; seed 
 
 To follow a build from another session, `target_progress()` gives the latest status of every
 target and branch, and `poll_targets()` prints a summary every few seconds until it finishes.
+To get a desktop notification when a build finishes or fails (including over SSH), pass
+`notify = :auto` (or `:osc777` / `:osc9` / `:osc99` / `:bell`) or set `notify` in
+`LocalPreferences.toml` (see [Build notifications](docs/src/guide/builds.md#build-notifications)).
 
 ## Helpers
 
@@ -423,6 +426,8 @@ target and branch, and `poll_targets()` prints a summary every few seconds until
   cache = true            # keep earlier results in the historical cache
   cache_keep_last = 5     # versions of each target the cache keeps after a build
   on_cache = "restore"    # read_target of a cached value: "ask" (default), "restore", "warn", "error"
+  notify = "auto"         # terminal notification on build end: false/"off" (default), true/"auto", "osc9", "osc777", "osc99", "bell"
+  notify_min_seconds = 10 # skip notifications for builds shorter than this (default 0)
   ```
 
 - Put functions and types in a **named module or package**. Values are stored with

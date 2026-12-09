@@ -7,6 +7,7 @@ const ON_ERROR = ("stop", "continue")
 const ON_OUTDATED = (:warn, :error, :ignore)
 const ON_CACHE = (:ask, :restore, :warn, :error)
 const MCMC_REPORTER_FALLBACKS = ("plain", "term", "logging", "none")
+const NOTIFY_MODES = (:off, :auto, :osc9, :osc777, :osc99, :bell)
 
 function pref_bool(key::AbstractString, default::Bool)
     val = Preferences.load_preference(@__MODULE__, key, default)
@@ -169,3 +170,47 @@ mcmc_reporter_preference() = pref_string_in("mcmc_reporter", "plain", MCMC_REPOR
 
 "The `mcmc_reporter_footer` preference of Archer: whether MCMC runs are drawn in the live footer."
 mcmc_reporter_footer_preference() = pref_bool("mcmc_reporter_footer", true)
+
+check_notify(mode::Bool) = mode ? :auto : :off
+function check_notify(mode::Symbol)
+    mode in NOTIFY_MODES && return mode
+    throw(ArgumentError(
+        "notify must be a boolean or one of $(join(repr.(NOTIFY_MODES), ", ")), got `$(repr(mode))`",
+    ))
+end
+
+"""
+    notify_preference() -> Symbol
+
+Whether and how [`make_targets`](@ref) emits a terminal notification when a build
+ends: the `notify` preference of Archer (e.g. in `LocalPreferences.toml`),
+`false` / `"off"` (the default), `true` / `"auto"`, `"osc9"`, `"osc777"`,
+`"osc99"`, or `"bell"`.
+"""
+function notify_preference()
+    val = Preferences.load_preference(@__MODULE__, "notify", false)
+    val isa Bool && return check_notify(val)
+    if val isa AbstractString
+        sym = Symbol(val)::Symbol
+        sym in NOTIFY_MODES && return sym
+    end
+    allowed = join(repr.(String.(NOTIFY_MODES)), ", ")
+    throw(ArgumentError(
+        "the `notify` preference of Archer must be a boolean or one of $allowed, got `$(repr(val))`",
+    ))
+end
+
+"""
+    notify_min_seconds_preference() -> Float64
+
+Minimum build duration in seconds before [`make_targets`](@ref) emits a terminal
+notification: the `notify_min_seconds` preference of Archer (a non-negative
+number), or `0.0` (notify for every build when `notify` is enabled).
+"""
+function notify_min_seconds_preference()
+    val = Preferences.load_preference(@__MODULE__, "notify_min_seconds", 0.0)
+    (val isa Real && !(val isa Bool) && isfinite(val) && val >= 0) && return Float64(val)
+    throw(ArgumentError(
+        "the `notify_min_seconds` preference of Archer must be a non-negative number, got `$(repr(val))`",
+    ))
+end

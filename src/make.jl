@@ -302,12 +302,15 @@ chosen_keep_going(keep_going) = keep_going === nothing ?
     on_error_preference() === :continue :
     keep_going
 
+"`notify` as given to `make_targets`, or from the `notify` preference when it is `nothing` (only then is the preference read)."
+chosen_notify(notify) = notify === nothing ? notify_preference() : check_notify(notify)
+
 """
     make_targets(p::Pipeline; names = nothing, force = false, store = default_store_path(),
              root = nothing, keep_going = nothing, track_manifest = false,
              check_stale = true, jobs = nothing, executor = nothing,
              check_mutation = false, cache = nothing, cache_dir = nothing,
-             io = stdout, progress = :auto)
+             io = stdout, progress = :auto, notify = nothing)
 
 Build the targets of `p` that are outdated, in dependency order, and return a
 [`BuildSummary`](@ref). With `names`, only those targets and everything they
@@ -386,6 +389,20 @@ what targets print straight to `stdout` can disturb it until the next redraw.
 MCMC samplers reporting through MCMCProgress.jl can show their runs under their
 target in the footer: see [`mcmc_progress_reporter`](@ref).
 With `progress = :lines`, a `▶ name (reason)` line also marks each start.
+
+With `notify` (or the `notify` preference in `LocalPreferences.toml`, off by
+default), a terminal notification is emitted to `io` when the build finishes or
+fails, provided `io` is a terminal: `true` or `:auto` detects the terminal's
+protocol, or choose `:osc9`, `:osc777`, `:osc99`, `:bell`, or `false`/`:off`.
+Inside `tmux` or GNU `screen`, OSC payloads are wrapped in DCS passthrough.
+Set `notify_min_seconds` in `LocalPreferences.toml` to skip notifications for
+short runs:
+
+```toml
+[Archer]
+notify = "auto"          # or "osc777", "osc9", "osc99", "bell", false
+notify_min_seconds = 10
+```
 """
 make_targets(p::Pipeline; kwargs...) = Base.invokelatest(build_pipeline, p; kwargs...)
 
@@ -410,6 +427,7 @@ function build_pipeline(p::Pipeline;
     check_mutation::Bool = false,
     io::IO = stdout,
     progress::Union{Symbol, BuildDisplay} = :auto,
+    notify::Union{Nothing, Bool, Symbol} = nothing,
     observe::Function = ctx -> nothing,
     owner::Union{
         Nothing,
@@ -418,6 +436,8 @@ function build_pipeline(p::Pipeline;
 )
     exec = executor === nothing ? TaskExecutor(chosen_jobs(jobs)) : executor
     continues = chosen_keep_going(keep_going)
+    notify_mode = chosen_notify(notify)
+    min_notify = notify_mode === :off ? 0.0 : notify_min_seconds_preference()
     slots = capacity(exec)
     lookahead = prefetch === nothing ? slots : Int(prefetch)
     lookahead >= 0 || throw(ArgumentError("prefetch must be non-negative, got $lookahead"))
@@ -456,6 +476,7 @@ function build_pipeline(p::Pipeline;
             events_io,
             ReentrantLock(),
         )
+        t0 = time()
         try
             prepare!(ctx, selected; check_stale)
             union!(
@@ -514,7 +535,30 @@ function build_pipeline(p::Pipeline;
                     "$(length(sm.errored)) errored, $(length(sm.blocked)) blocked" *
                     (isempty(ctx.warned) ? "" : ", $(length(ctx.warned)) with warnings"),
             )
+            notify_build_done(
+                io,
+                notify_mode,
+                min_notify,
+                sm,
+                ctx.warned,
+                rootdir,
+                owner,
+                time() - t0,
+            )
             return sm
+        catch e
+            if !(e isa InterruptException)
+                notify_build_failed(
+                    io,
+                    notify_mode,
+                    min_notify,
+                    e,
+                    rootdir,
+                    owner,
+                    time() - t0,
+                )
+            end
+            rethrow()
         finally
             close_build_logs!(ctx)
         end
@@ -657,10 +701,13 @@ function make_targets_fresh(
     check_mutation::Bool = false,
     io::IO = stdout,
     progress::Union{Symbol, BuildDisplay} = :auto,
+    notify::Union{Nothing, Bool, Symbol} = nothing,
 )
     progress isa Symbol ||
         throw(ArgumentError("`fresh = true` requires `progress` to be a Symbol (`:auto`, `:live`, or `:lines`)"))
     check_progress(progress)
+    notify_mode = chosen_notify(notify)
+    notify_mode === :off || notify_min_seconds_preference()
     summary_path = tempname()
     store_path = store isa Store ? store.root : String(store)
     cache_arg = cache isa LocalTargetCache ? true : cache
@@ -684,6 +731,7 @@ function make_targets_fresh(
         prefetch = $(repr(prefetch)),
         check_mutation = $(repr(check_mutation)),
         progress = $(repr(progress)),
+        notify = $(repr(notify_mode)),
     )
     Archer.write_summary($(repr(summary_path)), summary)
     """

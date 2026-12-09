@@ -9,6 +9,7 @@ make_targets(names = [:model])          # model and everything it depends on
 make_targets(force = true)              # rebuild the selection whatever its status
 make_targets(keep_going = true)         # carry on with independent targets after a failure
 make_targets(fresh = true)              # build in a new Julia process
+make_targets(notify = :auto)            # emit a terminal notification when the build ends
 ```
 
 - `names` takes target names; a [`map_targets`](@ref) template name stands for all of its
@@ -288,6 +289,45 @@ any module.
 target_progress()      # the latest status of every target and branch of the latest run
 poll_targets()          # print a one-line summary every few seconds until the run finishes
 ```
+
+## Build notifications
+
+[`make_targets`](@ref) can emit a terminal notification (OSC 9, OSC 777, OSC 99, or BEL) when
+a build finishes or fails. Because OSC sequences travel in-band over the TTY, notifications
+also work over SSH from a remote server back to your local terminal.
+
+Notifications are off by default. Enable them per machine in `LocalPreferences.toml`:
+
+```toml
+[Archer]
+notify = "auto"          # false / "off" (default), true / "auto", "osc9", "osc777", "osc99", or "bell"
+notify_min_seconds = 10  # optional: skip notifications for builds shorter than 10s (default 0)
+```
+
+An explicit `notify` keyword on `make_targets` overrides the preference for that call (e.g.
+`make_targets(notify = :osc777)` or `make_targets(notify = false)`). With `fresh = true`, the
+chosen mode is forwarded to the child process so a single notification is emitted.
+
+| `notify` | Protocol | Typical terminals |
+| --- | --- | --- |
+| `false` / `:off` (default) | Disabled | — |
+| `true` / `:auto` | Detected from `TERM` / `TERM_PROGRAM` | Picks one of the protocols below (falls back to `:osc9`) |
+| `:osc777` | OSC 777 (`title` + `body`) | Ghostty / libghostty terminals (e.g. Rex), WezTerm, Foot, Warp, VTE, urxvt |
+| `:osc9` | OSC 9 (`body`) | iTerm2, Ghostty / Rex, WezTerm, Windows Terminal, ConEmu |
+| `:osc99` | OSC 99 (Kitty notification protocol) | Kitty, WezTerm, Foot |
+| `:bell` | BEL (`\a`) | Universal fallback (e.g. macOS Terminal.app) |
+
+Notifications include the project (and non-default pipeline) name, the [`BuildSummary`](@ref)
+counts (or error message on failure), and elapsed time.
+
+- **Terminals only:** nothing is emitted when `io` is not a terminal (pipes, log files,
+  `devnull`, or tests), and Ctrl-C interrupts never notify.
+- **Multiplexers:** inside `tmux` or GNU `screen`, OSC payloads are wrapped in DCS
+  passthrough automatically (`tmux` requires `set -g allow-passthrough on` in `~/.tmux.conf`).
+- **Focus & SSH:** most terminals suppress OSC notifications while their window is focused.
+  Over SSH, `TERM_PROGRAM` is usually not forwarded; if your remote `TERM` is generic (such
+  as `xterm-256color`), `:auto` falls back to `:osc9`, or you can pin `"osc777"` / `"osc9"`
+  in the remote machine's `LocalPreferences.toml`.
 
 ## One build per store
 

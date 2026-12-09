@@ -75,7 +75,8 @@ assemble_pipeline(
   several parameters.
 - [Kinds of targets](guide/target_kinds.md): values, storage formats, files, URLs and Quarto
   reports.
-- [Running builds](guide/builds.md): selecting targets, fresh builds, errors and seeds.
+- [Running builds](guide/builds.md): selecting targets, fresh builds, errors, seeds and
+  notifications.
 - [Parallel and distributed builds](guide/parallel.md): jobs, tasks, threads, slots and
   worker processes, and how they fit together.
 - [Running on a Slurm cluster](guide/slurm.md): workers from a Slurm allocation, with
