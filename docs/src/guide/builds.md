@@ -105,12 +105,13 @@ example](../examples/parallel.md) shows the difference `jobs` makes.
 ## Errors and retries
 
 By default an error stops the build: nothing new starts, jobs that are already running
-finish and are recorded, and then the error is rethrown. With `keep_going = true`, targets
-that do not depend on a failed one are still built, the failed targets' descendants are
-blocked, and nothing is rethrown. The [`BuildSummary`](@ref) then reports every failure:
-`errored` names the failed targets, and `errors` maps each failed target or branch
-(`"name/id"`) to its error message; the log ends with the same list. To make
-that the default for a project, set the `on_error` preference in its
+finish and are recorded, and then a [`TargetError`](@ref) is thrown containing the failed
+target's name, the original exception, and its trimmed stacktrace (`user_frames`). With
+`keep_going = true`, targets that do not depend on a failed one are still built, the failed
+targets' descendants are blocked, and nothing is rethrown. The [`BuildSummary`](@ref) then
+reports every failure: `errored` names the failed targets, and `errors` maps each failed
+target or branch (`"name/id"`) to its error message; the log ends with the same list. To
+make that the default for a project, set the `on_error` preference in its
 `LocalPreferences.toml` (an explicit `keep_going` still wins):
 
 ```toml
@@ -141,9 +142,33 @@ To investigate a failure:
 ```julia
 errored_targets()               # what failed, with the error and when
 target_traceback(:model)       # the stack frames of its last failure, from its own code inward
+pick_errors()                  # interactive terminal viewer for browsing all failed targets
 target_workspace(:model)       # the arguments it failed with, as a NamedTuple
 @target_workspace model        # the same, assigned to variables named after them
 rerun_target(:model)           # call its current function on those arguments, in this session
+```
+
+When multiple targets fail (for example under `keep_going = true` or `error = :continue`),
+[`pick_errors`](@ref) lets you fuzzy-filter the failed targets and inspect their
+stacktraces one at a time. Press `Enter` on a target to view its full stacktrace, `Esc` to
+return to the list, `Ctrl-U`/`Ctrl-D` to jump half-pages, `Ctrl-E`/`Ctrl-Y` to scroll line
+by line, and `q` to exit. Pass `layout = :horizontal` or `layout = :vertical` (with `split`
+between `0.1` and `0.9`) if you prefer a live split preview. On exit you can print all
+stacktraces to `stdout` (`p`), write them as plain text to `./.targets.log` (`l`), do both
+(`b`), or just quit (`q`/`Enter`).
+
+To launch the viewer automatically (or print/log all tracebacks directly) when a build
+finishes with errors, pass `error_viewer` / `error_log` to `make_targets` or set them in
+`LocalPreferences.toml`:
+
+```toml
+[Archer]
+on_error = "continue"
+error_viewer = "picker"              # "none" (default), "picker", "print", "log", or "both"
+error_viewer_layout = "fullscreen"   # "fullscreen" (default), "horizontal", or "vertical"
+error_viewer_split = 0.4             # list proportion in split layouts (0.1 to 0.9)
+error_viewer_on_exit = "ask"         # "ask" (default), "none", "print", "log", or "both"
+error_log = ".targets.log"           # log file path (relative to project root if not absolute)
 ```
 
 The [errors example](../examples/errors.md) fails in each mode, retries, and debugs a

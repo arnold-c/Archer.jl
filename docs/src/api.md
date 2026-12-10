@@ -132,8 +132,10 @@ clear_target_cache
 ## Failures
 
 ```@docs
+TargetError
 errored_targets
 target_traceback
+pick_errors
 target_workspace
 @target_workspace
 rerun_target

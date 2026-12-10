@@ -51,8 +51,20 @@ that succeeded.
 | `read_target(:connection)` | `"connected"`, on the second attempt |
 | `errored_targets()` | the failures, with their errors: `roots` and its failed branch, `value` and `strict` |
 | `target_traceback(:strict)` | the failure's stack frames, from `checked_sqrt` inward |
+| `pick_errors()` | interactively browse failed targets, inspect stacktraces (`Enter`/`Esc`/`q`), and print or log them (`p`/`l`/`b`) |
 | `target_workspace("roots/9ce1146a")` | the arguments of a failed branch: `(inputs = -1.0,)`; take the branch's name from `errored_targets()` |
 | `rerun_target(:strict)` | runs `strict` again in your session, with the same arguments and seed, so you can debug it, e.g. with Debugger.jl or Infiltrator.jl |
+
+## Interactive error picker
+
+When several targets fail in one run, [`pick_errors`](@ref) opens a terminal picker to
+inspect each failure's stacktrace without flooding the console, and lets you print or log
+all stacktraces (to `.targets.log` by default) on exit. Set `error_viewer = "picker"` in
+`LocalPreferences.toml` to open it automatically after builds that finish with errors.
+
+```@raw html
+<AsciinemaPlayer src="/casts/errors-picker.cast" />
+```
 
 ## Fix it
 
