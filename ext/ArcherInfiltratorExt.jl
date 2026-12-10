@@ -8,8 +8,6 @@ module ArcherInfiltratorExt
 using Infiltrator: Infiltrator
 using Archer: Archer, entry_method_of
 
-Archer.debugger_backend_available(::Val{:infiltrator}) = true
-
 function Archer.run_target_debugger(
     ::Val{:infiltrator},
     f,

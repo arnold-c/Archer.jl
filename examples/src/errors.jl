@@ -69,7 +69,7 @@ end
 
 @noinline function rescale_window(cleaned::Vector{Float64}, stage::Int, fold::Int)
     offset = 0.5 * (stage - 1) + 0.25 * (fold - 1)
-    return refine_window(cleaned, 3, offset)
+    return refine_window(cleaned, 12, offset)
 end
 
 @noinline function score_batch(cleaned::Vector{Float64}, stage::Int, fold::Int)
@@ -113,4 +113,60 @@ stacktrace scrolling and `debug_target` (`Debugger.jl` / `Infiltrator.jl`).
 function analyze_series(xs)
     cleaned = preprocess_series(xs)
     return run_analysis_stages(cleaned; n_stages = 2)
+end
+
+## Second nested failure: collinear design matrix in a small linear fit
+
+@noinline function check_invertible(gram::Matrix{Float64}, col_stds::Vector{Float64})
+    diag_vals = [gram[i, i] for i in 1:size(gram, 1)]
+    min_diag = minimum(diag_vals)
+    min_diag > 1e-12 || throw(
+        ArgumentError(
+            "singular Gram matrix: column with near-zero variance (min_diag = $min_diag, col_stds = $col_stds)",
+        ),
+    )
+    return gram
+end
+
+@noinline function solve_normal_equations(
+    Z::Matrix{Float64},
+    y::Vector{Float64},
+    col_stds::Vector{Float64},
+)
+    gram = Z' * Z
+    rhs = Z' * y
+    check_invertible(gram, col_stds)
+    return gram \ rhs
+end
+
+@noinline function standardize_columns(X::Matrix{Float64})
+    n, p = size(X)
+    col_means = [sum(@view X[:, j]) / n for j in 1:p]
+    col_stds = [sqrt(sum((X[i, j] - col_means[j])^2 for i in 1:n) / n) for j in 1:p]
+    Z = zeros(Float64, n, p)
+    for j in 1:p
+        s = col_stds[j]
+        for i in 1:n
+            Z[i, j] = s == 0.0 ? 0.0 : (X[i, j] - col_means[j]) / s
+        end
+    end
+    return Z, col_means, col_stds
+end
+
+@noinline function prepare_design(X::Matrix{Float64}, y::Vector{Float64})
+    size(X, 1) == length(y) ||
+        throw(DimensionMismatch("X has $(size(X, 1)) rows but y has $(length(y))"))
+    return standardize_columns(X)
+end
+
+"""
+    fit_regression(X, y)
+
+Nested linear-model helper that fails with a descriptive `ArgumentError` when
+a predictor column has zero variance, leaving `X`, `y`, `col_means`, `col_stds`,
+and `gram` ready to inspect across frames in `debug_target(:model_fit)`.
+"""
+function fit_regression(X::Matrix{Float64}, y::Vector{Float64})
+    Z, col_means, col_stds = prepare_design(X, y)
+    return solve_normal_equations(Z, y, col_stds)
 end

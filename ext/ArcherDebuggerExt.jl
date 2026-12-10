@@ -8,8 +8,6 @@ module ArcherDebuggerExt
 using Debugger: Debugger
 using Archer: Archer, compute_debugger_plan
 
-Archer.debugger_backend_available(::Val{:debugger}) = true
-
 function Archer.run_target_debugger(
     ::Val{:debugger},
     f,

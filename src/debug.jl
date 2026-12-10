@@ -11,8 +11,10 @@
 ##   bound, at native speed.
 
 "Whether the interactive debugger extension for `backend` is loaded."
-debugger_backend_available(::Val{:debugger}) = false
-debugger_backend_available(::Val{:infiltrator}) = false
+debugger_backend_available(::Val{:debugger}) =
+    Base.get_extension(@__MODULE__, :ArcherDebuggerExt) !== nothing
+debugger_backend_available(::Val{:infiltrator}) =
+    Base.get_extension(@__MODULE__, :ArcherInfiltratorExt) !== nothing
 
 function resolve_debugger_backend(backend::Symbol)
     check_debugger_backend(backend)
@@ -39,7 +41,7 @@ function resolve_debugger_backend(backend::Symbol)
 end
 
 function run_target_debugger(
-    ::Val{:debugger},
+    ::Val{B},
     f,
     args::Vector{Any},
     target_mod::Module,
@@ -48,26 +50,17 @@ function run_target_debugger(
     traceback::Vector{String},
     root::String,
     compile::Symbol,
-)
-    error(
-        "Debugger.jl is not loaded: run `using Debugger` to use `debug_target(..., backend = :debugger)`",
-    )
-end
-
-function run_target_debugger(
-    ::Val{:infiltrator},
-    f,
-    args::Vector{Any},
-    target_mod::Module,
-    ws::Dict{String, Any},
-    key::String,
-    traceback::Vector{String},
-    root::String,
-    compile::Symbol,
-)
-    error(
-        "Infiltrator.jl is not loaded: run `using Infiltrator` to use `debug_target(..., backend = :infiltrator)`",
-    )
+) where {B}
+    if B === :debugger
+        error(
+            "Debugger.jl is not loaded: run `using Debugger` to use `debug_target(..., backend = :debugger)`",
+        )
+    elseif B === :infiltrator
+        error(
+            "Infiltrator.jl is not loaded: run `using Infiltrator` to use `debug_target(..., backend = :infiltrator)`",
+        )
+    end
+    error("unsupported debugger backend `:$B`")
 end
 
 callable_module(f::Function) = parentmodule(f)
@@ -105,7 +98,7 @@ function parse_trace_frame(frame::AbstractString)
     raw_func = String(c1)
     raw_file = String(c2)
     short_func = last(split(raw_func, '.'))
-    isempty(short_func) && return nothing
+    (isempty(short_func) || short_func == "kwcall") && return nothing
     return (func = Symbol(short_func), file = basename(raw_file))
 end
 
@@ -169,12 +162,20 @@ function entry_method_of(f, args::Vector{Any})
     end
 end
 
-function push_method_with_kwbody!(found::Set{Method}, m::Method)
+function push_method_with_kwbody!(found::Set{Method}, m::Method, val = nothing)
     push!(found, m)
+    isempty(Base.kwarg_decl(m)) && return nothing
     bf = Base.bodyfunction(m)
     if bf isa Function
         for bm in methods(bf)
-            push!(found, bm)
+            if bm.module === m.module && startswith(string(bm.name), "#")
+                push!(found, bm)
+            end
+        end
+    end
+    if val !== nothing
+        for km in methods(Core.kwcall, Tuple{Any, Core.Typeof(val), Vararg{Any}})
+            km.module === m.module && push!(found, km)
         end
     end
     return nothing
@@ -216,8 +217,9 @@ function resolve_trace_methods(
             end
             (val isa Function || val isa Type) || continue
             for m in methods(val)
+                m.module === mod || continue
                 if isempty(p.file) || basename(string(m.file)) == p.file
-                    push_method_with_kwbody!(found, m)
+                    push_method_with_kwbody!(found, m, val)
                 end
             end
         end
