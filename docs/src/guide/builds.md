@@ -153,24 +153,29 @@ When multiple targets fail (for example under `keep_going = true` or `error = :c
 [`pick_errors`](@ref) lets you fuzzy-filter the failed targets and inspect their
 stacktraces one at a time. Press `Enter` on a target to view its full stacktrace, `Esc` to
 return to the list, `Ctrl-U`/`Ctrl-D` to jump half-pages, `Ctrl-E`/`Ctrl-Y` to scroll line
-by line, `d` to jump into [`debug_target`](@ref), `r` to call [`rerun_target`](@ref), and
-`q` to exit. Pass `layout = :horizontal` or `layout = :vertical` (with `split` between
-`0.1` and `0.9`) if you prefer a live split preview. On exit you can print all stacktraces
-to `stdout` (`p`), write them as plain text to `./.targets.log` (`l`), do both (`b`), or
-just quit (`q`/`Enter`).
+by line, `d` to jump into [`debug_target`](@ref) (default `break_on(:error)`), `s` to
+step-debug from entry to the failing function (`stop = :failing_frame`), `r` to call
+[`rerun_target`](@ref), and `q` to exit. Pass `layout = :horizontal` or
+`layout = :vertical` (with `split` between `0.1` and `0.9`) if you prefer a live split
+preview. On exit you can print all stacktraces to `stdout` (`p`), write them as plain text
+to `./.targets.log` (`l`), do both (`b`), or just quit (`q`/`Enter`).
 
 ### Interactive debugging (`Debugger.jl` and `Infiltrator.jl`)
 
 [`debug_target`](@ref) replays a failed target on its saved workspace arguments, seed, and
 project root via optional package extensions (zero cost unless loaded):
 
-- **`using Debugger`**: activates `ArcherDebuggerExt`, turns on `break_on(:error)`, and
-  enters the target directly without editing source code. By default
-  `debugger_compile = "trace_guided"` compiles every loaded module except the target's
-  script module and the specific user methods recorded in [`target_traceback`](@ref), so
-  unrelated helpers and packages run at native speed while `break_on(:error)` still traps
-  inside the failing call chain. Other compilation modes are `"user_only"`,
+- **`using Debugger`**: activates `ArcherDebuggerExt` and enters the target directly without
+  editing source code. By default `debugger_compile = "trace_guided"` compiles every loaded
+  module except the target's script module and the specific user methods recorded in
+  [`target_traceback`](@ref), so unrelated helpers and packages run at native speed while
+  the failing call chain is interpreted. Other compilation modes are `"user_only"`,
   `"all_interpreted"`, and `"all_compiled"`.
+  Because `break_on(:error)` pauses *after* an uncaught throw (allowing inspection via `bt`,
+  `up`/`down`, `fr`, and `` ` ``, but not stepping forward), pass `stop = :failing_frame`
+  (or press `s` in [`pick_errors`](@ref)) to set a temporary breakpoint at the entry of the
+  innermost failing user function so you can step with `n`/`s`/`u`/`c`, or `stop = :entry`
+  to pause at the start of the target.
 - **`using Infiltrator`**: activates `ArcherInfiltratorExt` and drops into `infil>` at
   native speed with the saved workspace arguments, seed, error, traceback, and `_rerun()`
   bound as locals. You can also place `@infiltrate` (or `@bp`) directly in your functions
@@ -191,6 +196,7 @@ error_viewer_on_exit = "ask"         # "ask" (default), "none", "print", "log", 
 error_log = ".targets.log"           # log file path (relative to project root if not absolute)
 debugger = "auto"                    # "auto" (default), "debugger", or "infiltrator"
 debugger_compile = "trace_guided"    # "trace_guided" (default), "user_only", "all_interpreted", "all_compiled"
+debugger_stop = "error"              # "error" (default), "failing_frame", or "entry"
 hash_debug_macros = false            # false (default) ignores @infiltrate/@exfiltrate/@bp in hashes
 ```
 

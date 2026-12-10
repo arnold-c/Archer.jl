@@ -16,13 +16,180 @@ struct TargetError <: Exception
     traceback::Vector{String}
 end
 
+"""
+    print_colored_frame(io::IO, text::AbstractString)
+
+Render a formatted stacktrace frame line with syntax-like terminal colors when
+`io` supports color: dim frame index and `::Type` annotations, bold cyan
+function name, green source file, bold yellow line number, and magenta
+`[inlined]` tags. Falls back to plain `print` when color is disabled.
+"""
+function print_colored_frame(io::IO, text::AbstractString)
+    s = String(text)::String
+    if !(get(io, :color, false)::Bool)
+        print(io, s)
+        return nothing
+    end
+    pos = firstindex(s)
+    last_idx = lastindex(s)
+
+    # 1. Optional leading frame index, e.g. "  [12] "
+    m_idx = match(r"^(\s*\[\d+\]\s)", s)
+    if m_idx !== nothing
+        c1 = m_idx.captures[1]
+        if c1 !== nothing
+            printstyled(io, c1; color = :light_black)
+            pos = nextind(s, ncodeunits(c1))
+        end
+    end
+    pos > last_idx && return nothing
+    rest = SubString(s, pos, last_idx)
+
+    # 2. Split off trailing " at file:line [inlined]" if present
+    loc_range = findlast(" at ", rest)
+    sig_part = loc_range === nothing ? rest : SubString(rest, firstindex(rest), prevind(rest, first(loc_range)))
+    loc_part = loc_range === nothing ? SubString(rest, 1, 0) : SubString(rest, first(loc_range), lastindex(rest))
+
+    # 3. Color the signature: function name + arguments with dim ::Type annotations
+    if !isempty(sig_part)
+        print_colored_signature(io, sig_part)
+    end
+
+    # 4. Color the location: " at " + file + ":" + line + optional " [inlined]"
+    if !isempty(loc_part)
+        m_loc = match(r"^(\s+at\s+)(.+?)(:\d+|:\?)(\s+\[[^\]]+\])?$", loc_part)
+        if m_loc === nothing
+            printstyled(io, loc_part; color = :light_black)
+        else
+            at_str = m_loc.captures[1]
+            file_str = m_loc.captures[2]
+            line_str = m_loc.captures[3]
+            tag_str = m_loc.captures[4]
+            at_str === nothing || printstyled(io, at_str; color = :light_black)
+            if file_str !== nothing
+                file_color = file_str == "none" ? :light_black : :green
+                printstyled(io, file_str; color = file_color)
+            end
+            if line_str !== nothing
+                line_color = line_str == ":?" ? :light_black : :yellow
+                printstyled(io, line_str; color = line_color, bold = line_color === :yellow)
+            end
+            tag_str === nothing || printstyled(io, tag_str; color = :magenta)
+        end
+    end
+    return nothing
+end
+
+"Color a stack frame's function name and `(arg::Type, ...)` signature."
+function print_colored_signature(io::IO, sig::AbstractString)
+    s = String(sig)::String
+    # Continuation lines (leading whitespace) jump straight into arg/type coloring
+    if startswith(s, ' ')
+        print_colored_arglist(io, s)
+        return nothing
+    end
+    # Anonymous closure prefix "(::Main.ArcherScript.var\"#45#46\")(...)"
+    if startswith(s, "(::")
+        depth = 0
+        split_at = 0
+        i = firstindex(s)
+        while i <= lastindex(s)
+            c = s[i]
+            c == '(' && (depth += 1)
+            if c == ')'
+                depth -= 1
+                if depth == 0
+                    split_at = i
+                    break
+                end
+            end
+            i = nextind(s, i)
+        end
+        if split_at > 0
+            printstyled(io, SubString(s, firstindex(s), split_at); color = :light_black, bold = true)
+            next_i = nextind(s, split_at)
+            next_i <= lastindex(s) && print_colored_arglist(io, SubString(s, next_i, lastindex(s)))
+            return nothing
+        end
+    end
+    paren = findfirst('(', s)
+    if paren === nothing
+        fn_color = s == "kwcall" ? :light_black : :cyan
+        printstyled(io, s; color = fn_color, bold = true)
+        return nothing
+    end
+    fn_name = SubString(s, firstindex(s), prevind(s, paren))
+    fn_color = fn_name == "kwcall" ? :light_black : :cyan
+    printstyled(io, fn_name; color = fn_color, bold = true)
+    print_colored_arglist(io, SubString(s, paren, lastindex(s)))
+    return nothing
+end
+
+"Color an argument list, dimming punctuation and `::Type` annotations (respecting nested `{}`/`()`)."
+function print_colored_arglist(io::IO, s::AbstractString)
+    str = String(s)::String
+    i = firstindex(str)
+    last_idx = lastindex(str)
+    while i <= last_idx
+        c = str[i]
+        if c == ':' && nextind(str, i) <= last_idx && str[nextind(str, i)] == ':'
+            # Consume ::Type up to top-level ',' / ';' / ')'
+            start_i = i
+            i = nextind(str, nextind(str, i))
+            depth_brace = 0
+            depth_paren = 0
+            while i <= last_idx
+                ch = str[i]
+                if ch == '{'
+                    depth_brace += 1
+                elseif ch == '}'
+                    depth_brace = max(depth_brace - 1, 0)
+                elseif ch == '('
+                    depth_paren += 1
+                elseif ch == ')'
+                    depth_paren == 0 && depth_brace == 0 && break
+                    depth_paren = max(depth_paren - 1, 0)
+                elseif (ch == ',' || ch == ';') && depth_brace == 0 && depth_paren == 0
+                    break
+                end
+                i = nextind(str, i)
+            end
+            end_i = i <= last_idx ? prevind(str, i) : last_idx
+            printstyled(io, SubString(str, start_i, end_i); color = :light_black)
+        elseif c in ('(', ')', ',', ';')
+            printstyled(io, c; color = :light_black)
+            i = nextind(str, i)
+        else
+            start_i = i
+            i = nextind(str, i)
+            while i <= last_idx
+                ch = str[i]
+                (ch in ('(', ')', ',', ';') || (ch == ':' && nextind(str, i) <= last_idx && str[nextind(str, i)] == ':')) && break
+                i = nextind(str, i)
+            end
+            end_i = i <= last_idx ? prevind(str, i) : last_idx
+            print(io, SubString(str, start_i, end_i))
+        end
+    end
+    return nothing
+end
+
 function Base.showerror(io::IO, e::TargetError)
-    print(io, "Target `", e.target, "` failed: ")
+    if get(io, :color, false)::Bool
+        printstyled(io, "Target `", e.target, "` failed: "; color = :red, bold = true)
+    else
+        print(io, "Target `", e.target, "` failed: ")
+    end
     showerror(io, e.exception)
     if !isempty(e.traceback)
-        print(io, "\nTarget stacktrace:")
+        if get(io, :color, false)::Bool
+            printstyled(io, "\nTarget stacktrace:"; color = :cyan, bold = true)
+        else
+            print(io, "\nTarget stacktrace:")
+        end
         for (i, frame) in enumerate(e.traceback)
-            print(io, "\n  [", i, "] ", frame)
+            print(io, "\n")
+            print_colored_frame(io, "  [$i] $frame")
         end
     end
     return nothing

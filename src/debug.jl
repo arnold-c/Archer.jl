@@ -50,6 +50,7 @@ function run_target_debugger(
     traceback::Vector{String},
     root::String,
     compile::Symbol,
+    stop::Symbol,
 ) where {B}
     if B === :debugger
         error(
@@ -228,6 +229,42 @@ function resolve_trace_methods(
 end
 
 """
+    resolve_failing_method(f, args, traceback, mods) -> Union{Nothing, Method}
+
+Return the innermost non-system `Method` appearing in `traceback` (for
+`stop = :failing_frame` breakpoints), or the entry method of `f(args...)`.
+"""
+function resolve_failing_method(
+    f,
+    args::Vector{Any},
+    traceback::AbstractVector{<:AbstractString},
+    mods::Set{Module},
+)
+    for frame in traceback
+        p = parse_trace_frame(frame)
+        p === nothing && continue
+        for mod in mods
+            is_system_or_archer_module(mod) && continue
+            isdefined(mod, p.func) || continue
+            Base.isdeprecated(mod, p.func) && continue
+            val = try
+                getfield(mod, p.func)
+            catch
+                continue
+            end
+            (val isa Function || val isa Type) || continue
+            for m in methods(val)
+                m.module === mod || continue
+                if isempty(p.file) || basename(string(m.file)) == p.file
+                    return m
+                end
+            end
+        end
+    end
+    return entry_method_of(f, args)
+end
+
+"""
     compute_debugger_plan(compile, f, args, traceback, root) -> (; compiled_modules, interpreted_methods)
 
 Decide which modules `JuliaInterpreter` should run natively (`compiled_modules`)
@@ -333,12 +370,24 @@ extension automatically.
   - `:all_compiled`: compiles all callees and interprets only the target's
     entry method.
 
-Defaults for `backend` and `compile` can be set in `LocalPreferences.toml`:
+- `stop` (for `Debugger.jl`):
+  - `:error` (default): enables `break_on(:error)` and runs straight to the
+    throwing expression (post-mortem inspection via `bt`, `up`/`down`, `fr`,
+    `` ` ``; stepping forward is disabled after an uncaught throw).
+  - `:failing_frame`: sets a temporary breakpoint on entry to the innermost
+    failing user function from [`target_traceback`](@ref) and runs to it,
+    pausing *before* the throw so you can step with `n`/`s`/`u`/`c`.
+  - `:entry`: pauses immediately at the start of the target function so you can
+    step from the beginning or add conditional breakpoints (`bp add ...`).
+
+Defaults for `backend`, `compile`, and `stop` can be set in
+`LocalPreferences.toml`:
 
 ```toml
 [Archer]
 debugger = "auto"                  # "auto", "debugger", or "infiltrator"
 debugger_compile = "trace_guided"  # "trace_guided", "user_only", "all_interpreted", "all_compiled"
+debugger_stop = "error"            # "error", "failing_frame", or "entry"
 ```
 """
 function debug_target(
@@ -348,6 +397,7 @@ function debug_target(
     root::Union{Nothing, AbstractString} = nothing,
     backend::Union{Nothing, Symbol} = nothing,
     compile::Union{Nothing, Symbol} = nothing,
+    stop::Union{Nothing, Symbol} = nothing,
 )
     chosen_backend = resolve_debugger_backend(
         backend === nothing ? debugger_preference() : check_debugger_backend(backend),
@@ -355,6 +405,9 @@ function debug_target(
     chosen_compile = compile === nothing ?
         debugger_compile_preference() :
         check_debugger_compile(compile)
+    chosen_stop = stop === nothing ?
+        debugger_stop_preference() :
+        check_debugger_stop(stop)
     s = as_store(store)
     ws = load_workspace(s, key)
     t = get_target(p, target_of(key))
@@ -378,6 +431,7 @@ function debug_target(
                 tb,
                 rootdir,
                 chosen_compile,
+                chosen_stop,
             )
         end
     end
@@ -391,6 +445,7 @@ function debug_target(
     root::Union{Nothing, AbstractString} = nothing,
     backend::Union{Nothing, Symbol} = nothing,
     compile::Union{Nothing, Symbol} = nothing,
+    stop::Union{Nothing, Symbol} = nothing,
 )
     chosen = load_chosen(; pipeline, script, store, root)
     return debug_target(
@@ -400,6 +455,7 @@ function debug_target(
         root,
         backend,
         compile,
+        stop,
     )
 end
 
@@ -407,18 +463,24 @@ end
     using Archer:
         debugger_preference,
         debugger_compile_preference,
+        debugger_stop_preference,
         check_debugger_backend,
         check_debugger_compile,
+        check_debugger_stop,
         parse_trace_frame,
+        resolve_failing_method,
         compute_debugger_plan,
         resolve_debugger_backend
 
     @test debugger_preference() === :auto
     @test debugger_compile_preference() === :trace_guided
+    @test debugger_stop_preference() === :error
     @test_throws ArgumentError check_debugger_backend(:gdb)
     @test_throws ArgumentError check_debugger_compile(:fast)
+    @test_throws ArgumentError check_debugger_stop(:never)
     @test_call debugger_preference()
     @test_call debugger_compile_preference()
+    @test_call debugger_stop_preference()
 
     # Without Debugger/Infiltrator loaded, resolve_debugger_backend reports a clear message
     @test_throws "no interactive debugger is loaded" resolve_debugger_backend(:auto)
@@ -469,6 +531,7 @@ end
     @test mid_m in plan_tg.interpreted_methods
     @test mid_kw_m in plan_tg.interpreted_methods # keyword body method included too
     @test !(unrelated_m in plan_tg.interpreted_methods)
+    @test resolve_failing_method(entry, Any[3], tb, Set{Module}([mod])) === leaf_m
 
     plan_ai = compute_debugger_plan(:all_interpreted, entry, Any[3], tb, pwd())
     @test isempty(plan_ai.compiled_modules) && isempty(plan_ai.interpreted_methods)

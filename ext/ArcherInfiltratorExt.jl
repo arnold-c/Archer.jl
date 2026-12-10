@@ -18,6 +18,7 @@ function Archer.run_target_debugger(
     traceback::Vector{String},
     root::String,
     compile::Symbol,
+    stop::Symbol,
 )
     locals = Dict{Symbol, Any}()
     for (k, v) in pairs(ws["args"])

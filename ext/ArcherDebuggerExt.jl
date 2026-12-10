@@ -6,7 +6,7 @@ module ArcherDebuggerExt
 # (`:trace_guided` by default).
 
 using Debugger: Debugger
-using Archer: Archer, compute_debugger_plan
+using Archer: Archer, compute_debugger_plan, collect_loaded_modules, resolve_failing_method
 
 function Archer.run_target_debugger(
     ::Val{:debugger},
@@ -18,6 +18,7 @@ function Archer.run_target_debugger(
     traceback::Vector{String},
     root::String,
     compile::Symbol,
+    stop::Symbol,
 )
     JI = Debugger.JuliaInterpreter
     plan = compute_debugger_plan(compile, f, args, traceback, root; target_mod)
@@ -25,6 +26,7 @@ function Archer.run_target_debugger(
     saved_compiled = copy(JI.compiled_modules)
     saved_interpreted = copy(JI.interpreted_methods)
     saved_break_on_error = JI.break_on_error[]
+    temp_bp = nothing
 
     try
         empty!(JI.compiled_modules)
@@ -32,6 +34,15 @@ function Archer.run_target_debugger(
         empty!(JI.interpreted_methods)
         union!(JI.interpreted_methods, plan.interpreted_methods)
         Debugger.break_on(:error)
+
+        if stop === :failing_frame
+            all_mods = collect_loaded_modules(Module[target_mod])
+            leaf_m = resolve_failing_method(f, args, traceback, all_mods)
+            if leaf_m !== nothing
+                push!(JI.interpreted_methods, leaf_m)
+                temp_bp = JI.breakpoint(leaf_m)
+            end
+        end
 
         frame = Base.invokelatest(JI.enter_call, f, args...)
         frame === nothing && error(
@@ -41,12 +52,14 @@ function Archer.run_target_debugger(
         frame = JI.maybe_step_through_kwprep!(frame)
         frame = JI.maybe_step_through_wrapper!(frame)
 
+        initial_continue = stop !== :entry
         println(
             "Debugging target `$key` with Debugger.jl " *
-                "(compile = :$compile, break_on(:error); type `q` to quit)...",
+                "(compile = :$compile, stop = :$stop; type `q` to quit)...",
         )
-        return Debugger.RunDebugger(frame; initial_continue = true)
+        return Debugger.RunDebugger(frame; initial_continue)
     finally
+        temp_bp === nothing || JI.remove(temp_bp)
         empty!(JI.compiled_modules)
         union!(JI.compiled_modules, saved_compiled)
         empty!(JI.interpreted_methods)

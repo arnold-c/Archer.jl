@@ -91,8 +91,8 @@ function write_error_report(
             if use_color
                 printstyled(io, "\nStacktrace:\n"; color = :cyan, bold = true)
                 for (i, frame) in enumerate(entry.traceback)
-                    printstyled(io, "  [", i, "] "; color = :light_black)
-                    print(io, frame, "\n")
+                    print_colored_frame(io, "  [$i] $frame")
+                    print(io, "\n")
                 end
             else
                 print(io, "\nStacktrace:\n")
@@ -406,6 +406,8 @@ function handle_viewer_key!(
             return :exit
         elseif key === 'd' || key === 'D'
             return :debug
+        elseif key === 's' || key === 'S'
+            return :step_debug
         elseif key === 'r' || key === 'R'
             return :rerun
         elseif key === :half_page_down
@@ -487,13 +489,7 @@ function print_viewer_line(io::IO, vl::ViewerLine, width::Int)
     elseif vl.kind === :dim
         printstyled(io, text; color = :light_black)
     elseif vl.kind === :frame
-        m = match(r"^(\s*\[\d+\]\s)(.*)$", text)
-        if m === nothing
-            print(io, text)
-        else
-            printstyled(io, m.captures[1]; color = :light_black)
-            print(io, m.captures[2])
-        end
+        print_colored_frame(io, text)
     end
     return nothing
 end
@@ -549,7 +545,7 @@ function render_detail_fullscreen(
         printstyled(io, String(clip(collect(left), w)); color = :red, bold = true)
     end
     print(io, "\n")
-    hint = "  esc: back · d: debug · r: rerun · q: exit · ctrl-u/d: page · ctrl-e/y: scroll"
+    hint = "  esc: back · d: debug · s: step · r: rerun · q: exit · ctrl-u/d: page · ctrl-e/y: scroll"
     printstyled(io, String(clip(collect(hint), w)); color = :light_black)
 
     for row in 1:body_h
@@ -859,9 +855,16 @@ function run_picker_target_action(
     io::IO,
 )
     try
-        if action === :debug
+        if action === :debug || action === :step_debug
+            stop_arg = action === :step_debug ? :failing_frame : nothing
             if ctx.pipeline_obj !== nothing
-                debug_target(ctx.pipeline_obj, key; store = ctx.store, root = ctx.root)
+                debug_target(
+                    ctx.pipeline_obj,
+                    key;
+                    store = ctx.store,
+                    root = ctx.root,
+                    stop = stop_arg,
+                )
             else
                 debug_target(
                     key;
@@ -869,6 +872,7 @@ function run_picker_target_action(
                     script = ctx.script,
                     store = ctx.store,
                     root = ctx.root,
+                    stop = stop_arg,
                 )
             end
         elseif action === :rerun
@@ -894,7 +898,11 @@ function run_picker_target_action(
     end
     printstyled(io, "\nPress any key to return to error picker... "; color = :light_black)
     flush(io)
-    eof(input) || with_raw_mode(input) do
+    if input isa Base.TTY
+        with_raw_mode(input) do
+            read_viewer_key(input)
+        end
+    elseif !eof(input)
         read_viewer_key(input)
     end
     println(io)
@@ -941,12 +949,12 @@ function run_error_picker(
                 end
             end
         end
-        if outcome === :debug || outcome === :rerun
+        if outcome === :debug || outcome === :step_debug || outcome === :rerun
             idx = current(v.finder)
             if idx !== nothing && target_ctx !== nothing
                 run_picker_target_action(outcome, v.entries[idx].key, target_ctx, input, io)
             end
-            eof(input) && return :cancel
+            !(input isa Base.TTY) && eof(input) && return :cancel
             continue
         end
         break
@@ -990,6 +998,9 @@ stacktrace view:
 - `d` suspends the picker and launches [`debug_target`](@ref) on the target
   (using `Debugger.jl` or `Infiltrator.jl` if loaded), returning to the picker
   when you exit the debugger;
+- `s` suspends the picker and launches `debug_target(...; stop = :failing_frame)`
+  so you pause at entry to the failing function *before* it throws and can step
+  with `n`/`s`/`c`;
 - `r` suspends the picker and calls [`rerun_target`](@ref) in this session
   (useful with Revise and `@infiltrate`);
 - `q` exits the stacktrace viewer;
@@ -1311,8 +1322,20 @@ end
         @test v.mode === :list
         @test Archer.handle_viewer_key!(v, :enter, rows, cols) === :continue
         @test Archer.handle_viewer_key!(v, 'd', rows, cols) === :debug
+        @test Archer.handle_viewer_key!(v, 's', rows, cols) === :step_debug
         @test Archer.handle_viewer_key!(v, 'r', rows, cols) === :rerun
         @test Archer.handle_viewer_key!(v, 'q', rows, cols) === :exit
+
+        # Colored frame output emits ANSI escapes when :color => true and stays plain otherwise
+        sample_frame = "  [2] scale_element(idx::Int64, val::Vector{Float64}) at errors.jl:51 [inlined]"
+        plain_frame = sprint(Archer.print_colored_frame, sample_frame)
+        @test plain_frame == sample_frame
+        colored_frame = sprint(Archer.print_colored_frame, sample_frame; context = :color => true)
+        @test occursin("\e[", colored_frame)
+        @test occursin("scale_element", colored_frame)
+        @test occursin("errors.jl", colored_frame)
+        @test occursin(":51", colored_frame)
+        @test occursin("[inlined]", colored_frame)
 
         # Pressing 'r' reruns the target and returns to the picker; 'd' shows the hint when unloaded
         res_r, out_r = run_picker("bet\rr q" * "q"; pipeline_obj = p)

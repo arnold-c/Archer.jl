@@ -15,6 +15,7 @@ const DEFAULT_ERROR_VIEWER_SPLIT = 0.4
 const DEFAULT_ERROR_LOG = ".targets.log"
 const DEBUGGER_BACKENDS = (:auto, :debugger, :infiltrator)
 const DEBUGGER_COMPILE_MODES = (:trace_guided, :user_only, :all_interpreted, :all_compiled)
+const DEBUGGER_STOP_MODES = (:error, :failing_frame, :entry)
 
 function pref_bool(key::AbstractString, default::Bool)
     val = Preferences.load_preference(@__MODULE__, key, default)
@@ -377,4 +378,23 @@ Compilation strategy for `Debugger.jl` in [`debug_target`](@ref): the
 """
 debugger_compile_preference() = Symbol(
     pref_string_in("debugger_compile", "trace_guided", String.(DEBUGGER_COMPILE_MODES)),
+)
+
+function check_debugger_stop(mode::Symbol)
+    mode in DEBUGGER_STOP_MODES && return mode
+    throw(ArgumentError(
+        "stop must be one of $(join(repr.(DEBUGGER_STOP_MODES), ", ")), got `$(repr(mode))`",
+    ))
+end
+
+"""
+    debugger_stop_preference() -> Symbol
+
+Where `Debugger.jl` pauses in [`debug_target`](@ref): the `debugger_stop`
+preference of Archer (`:error` default — `break_on(:error)`, `:failing_frame` —
+break at entry of the innermost failing user function so stepping works, or
+`:entry` — pause at the start of the target).
+"""
+debugger_stop_preference() = Symbol(
+    pref_string_in("debugger_stop", "error", String.(DEBUGGER_STOP_MODES)),
 )
