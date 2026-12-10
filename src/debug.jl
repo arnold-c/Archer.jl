@@ -380,14 +380,12 @@ extension automatically.
   - `:entry`: pauses immediately at the start of the target function so you can
     step from the beginning or add conditional breakpoints (`bp add ...`).
 
-Defaults for `backend`, `compile`, and `stop` can be set in
-`LocalPreferences.toml`:
+Defaults for `backend` and `compile` can be set in `LocalPreferences.toml`:
 
 ```toml
 [Archer]
 debugger = "auto"                  # "auto", "debugger", or "infiltrator"
 debugger_compile = "trace_guided"  # "trace_guided", "user_only", "all_interpreted", "all_compiled"
-debugger_stop = "error"            # "error", "failing_frame", or "entry"
 ```
 """
 function debug_target(
@@ -397,7 +395,7 @@ function debug_target(
     root::Union{Nothing, AbstractString} = nothing,
     backend::Union{Nothing, Symbol} = nothing,
     compile::Union{Nothing, Symbol} = nothing,
-    stop::Union{Nothing, Symbol} = nothing,
+    stop::Symbol = :error,
 )
     chosen_backend = resolve_debugger_backend(
         backend === nothing ? debugger_preference() : check_debugger_backend(backend),
@@ -405,9 +403,7 @@ function debug_target(
     chosen_compile = compile === nothing ?
         debugger_compile_preference() :
         check_debugger_compile(compile)
-    chosen_stop = stop === nothing ?
-        debugger_stop_preference() :
-        check_debugger_stop(stop)
+    chosen_stop = check_debugger_stop(stop)
     s = as_store(store)
     ws = load_workspace(s, key)
     t = get_target(p, target_of(key))
@@ -445,7 +441,7 @@ function debug_target(
     root::Union{Nothing, AbstractString} = nothing,
     backend::Union{Nothing, Symbol} = nothing,
     compile::Union{Nothing, Symbol} = nothing,
-    stop::Union{Nothing, Symbol} = nothing,
+    stop::Symbol = :error,
 )
     chosen = load_chosen(; pipeline, script, store, root)
     return debug_target(
@@ -463,7 +459,6 @@ end
     using Archer:
         debugger_preference,
         debugger_compile_preference,
-        debugger_stop_preference,
         check_debugger_backend,
         check_debugger_compile,
         check_debugger_stop,
@@ -474,13 +469,11 @@ end
 
     @test debugger_preference() === :auto
     @test debugger_compile_preference() === :trace_guided
-    @test debugger_stop_preference() === :error
     @test_throws ArgumentError check_debugger_backend(:gdb)
     @test_throws ArgumentError check_debugger_compile(:fast)
     @test_throws ArgumentError check_debugger_stop(:never)
     @test_call debugger_preference()
     @test_call debugger_compile_preference()
-    @test_call debugger_stop_preference()
 
     # Without Debugger/Infiltrator loaded, resolve_debugger_backend reports a clear message
     @test_throws "no interactive debugger is loaded" resolve_debugger_backend(:auto)

@@ -53,23 +53,28 @@ that succeeded.
 | `read_target(:connection)` | `"connected"`, on the second attempt |
 | `errored_targets()` | the failures, with their errors: `analysis`, `model_fit`, `roots` and its failed branch, `value`, and `strict` |
 | `target_traceback(:analysis)` | the deeply nested failure's stack frames (`checked_sqrt` → `compute_deviation` → `scale_element` → `normalize_window` → `refine_window` → … → `analyze_series`) |
-| `pick_errors()` | interactively browse failed targets, inspect stacktraces (`Enter`/`Esc`/`q`), debug or rerun (`d`/`r`), and print or log them (`p`/`l`/`b`) |
+| `pick_errors()` | interactively browse failed targets, inspect stacktraces (`Enter`/`Esc`/`q`), debug (`d`), step-debug (`s`), or rerun (`r`), and print or log them (`p`/`l`/`b`) |
 | `target_workspace("roots/9ce1146a")` | the arguments of a failed branch: `(inputs = -1.0,)`; take the branch's name from `errored_targets()` |
 | `rerun_target(:analysis)` | runs `analysis` again in your session, with the same arguments and seed, so you can debug it (e.g. with `@infiltrate`) |
-| `debug_target(:model_fit)` | with `using Debugger` (or `using Infiltrator`), replays `model_fit` directly in `debug>` (trace-guided `break_on(:error)`) or `infil>` to inspect `X`, `col_stds`, and `gram` |
+| `debug_target(:analysis)` | with `using Debugger` (or `using Infiltrator`), replays `analysis` in `debug>` (trace-guided `break_on(:error)`) or `infil>` |
+| `debug_target(:model_fit; stop = :failing_frame)` | pauses at entry to `check_invertible` *before* it throws so you can step line-by-line (`n`/`s`/`fr`/`bt`) through `diag_vals`, `min_diag`, `col_stds`, and `gram` |
 
 ## Interactive error picker & debugging
 
-When several targets fail in one run, [`pick_errors`](@ref) opens a terminal picker to
-inspect each failure's stacktrace without flooding the console, rerun (`r`) or launch
-[`debug_target`](@ref) (`d`) on the selected failure, and print or log all stacktraces (to
-`.targets.log` by default) on exit. Set `error_viewer = "picker"` in
-`LocalPreferences.toml` to open it automatically after builds that finish with errors.
+When several targets fail in one run, [`pick_errors`](@ref) opens a full-screen terminal
+picker to inspect each failure's colour-coded stacktrace without flooding the console,
+launch [`debug_target`](@ref) (`d` for `break_on(:error)` post-mortem inspection, or `s`
+for `stop = :failing_frame` to pause at the entry of the failing function and step with
+`n`/`s`/`c`), rerun the target (`r`), and print or log all stacktraces (to `.targets.log`
+by default) on exit. Set `error_viewer = "picker"` in `LocalPreferences.toml` to open it
+automatically after builds that finish with errors.
 
-Try `analysis` with `Debugger.jl` (`using Debugger; debug_target(:analysis)`)—under the
-default `debugger_compile = "trace_guided"`, `preprocess_series` runs compiled while
-`break_on(:error)` traps right inside `scale_element` with `idx`, `val`, and `mean_val`
-ready to inspect.
+Try `analysis` with `d` (`using Debugger; debug_target(:analysis)`)—under the default
+`debugger_compile = "trace_guided"`, `preprocess_series` runs compiled while
+`break_on(:error)` traps right at the throw so you can move `up` through the 25-frame stack
+to inspect `idx`, `val`, and `mean_val`. Then try `model_fit` with `s`
+(`debug_target(:model_fit; stop = :failing_frame)`) to step through `check_invertible`
+before it throws.
 
 ```@raw html
 <AsciinemaPlayer src="/casts/errors-picker.cast" />

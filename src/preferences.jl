@@ -386,15 +386,3 @@ function check_debugger_stop(mode::Symbol)
         "stop must be one of $(join(repr.(DEBUGGER_STOP_MODES), ", ")), got `$(repr(mode))`",
     ))
 end
-
-"""
-    debugger_stop_preference() -> Symbol
-
-Where `Debugger.jl` pauses in [`debug_target`](@ref): the `debugger_stop`
-preference of Archer (`:error` default — `break_on(:error)`, `:failing_frame` —
-break at entry of the innermost failing user function so stepping works, or
-`:entry` — pause at the start of the target).
-"""
-debugger_stop_preference() = Symbol(
-    pref_string_in("debugger_stop", "error", String.(DEBUGGER_STOP_MODES)),
-)

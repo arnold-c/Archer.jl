@@ -856,7 +856,7 @@ function run_picker_target_action(
 )
     try
         if action === :debug || action === :step_debug
-            stop_arg = action === :step_debug ? :failing_frame : nothing
+            stop_arg = action === :step_debug ? :failing_frame : :error
             if ctx.pipeline_obj !== nothing
                 debug_target(
                     ctx.pipeline_obj,

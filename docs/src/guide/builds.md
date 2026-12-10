@@ -196,7 +196,6 @@ error_viewer_on_exit = "ask"         # "ask" (default), "none", "print", "log", 
 error_log = ".targets.log"           # log file path (relative to project root if not absolute)
 debugger = "auto"                    # "auto" (default), "debugger", or "infiltrator"
 debugger_compile = "trace_guided"    # "trace_guided" (default), "user_only", "all_interpreted", "all_compiled"
-debugger_stop = "error"              # "error" (default), "failing_frame", or "entry"
 hash_debug_macros = false            # false (default) ignores @infiltrate/@exfiltrate/@bp in hashes
 ```
 
