@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Archer is in beta: until 1.0, a release that breaks existing code or
 stores bumps the minor version.
 
+## [0.3.3] - 2026-12-10
+
+### Changed
+
+- **CI coverage reporting**: added `julia-actions/julia-processcoverage` and
+  `codecov/codecov-action` steps to CI, and added a Codecov badge to the README.
+- **Concise README**: trimmed `README.md` down to the package overview, a short
+  example and links to the full documentation, and removed a dead link to
+  `multiple-pipelines.md`.
+
+## [0.3.2] - 2026-12-09
+
+### Added
+
+- **Optional terminal notifications on build completion**: added `notify`
+  (`false`/`"off"`, `true`/`"auto"`, `"osc9"`, `"osc777"`, `"osc99"`, `"bell"`)
+  and `notify_min_seconds` preferences, plus a `notify` keyword on
+  `make_targets`, with terminal protocol auto-detection and tmux/screen
+  passthrough support.
+
+### Fixed
+
+- Narrowed `Symbol(val)::Symbol` in `notify_preference()` for JET compatibility
+  and isolated preference test directories on Windows.
+
+## [0.3.1] - 2026-12-09
+
+### Fixed
+
+- Stabilized live-footer MCMC progress tests in `src/mcmc.jl` by polling with
+  `timedwait` instead of using a fixed sleep, resolving macOS CI races.
+- Resolved Julia LTS (`@test_logs` with `ScopedValues`) and nightly
+  (`JuliaLowering` `@kwdef` and keyword-body source lookup) CI test failures.
+
 ## [0.3.0] - 2026-12-08
 
 Drops the R-style `tar_` prefix in favour of descriptive names that avoid

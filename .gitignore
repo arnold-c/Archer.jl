@@ -5,3 +5,7 @@ docs/build/
 examples/_targets/
 examples/output/
 examples/.version_check/
+*.jl.cov
+*.jl.*.cov
+*.jl.mem
+lcov.info
