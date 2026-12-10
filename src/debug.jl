@@ -169,11 +169,23 @@ function entry_method_of(f, args::Vector{Any})
     end
 end
 
+function push_method_with_kwbody!(found::Set{Method}, m::Method)
+    push!(found, m)
+    bf = Base.bodyfunction(m)
+    if bf isa Function
+        for bm in methods(bf)
+            push!(found, bm)
+        end
+    end
+    return nothing
+end
+
 """
     resolve_trace_methods(f, args, traceback, mods) -> Set{Method}
 
 Find the entry method of `f(args...)` plus any non-Base/non-Core methods across
-`mods` matching the function names and source files in `traceback`.
+`mods` matching the function names and source files in `traceback` (including
+keyword-argument body functions from `Base.bodyfunction`).
 """
 function resolve_trace_methods(
     f,
@@ -183,7 +195,7 @@ function resolve_trace_methods(
 )
     found = Set{Method}()
     entry = entry_method_of(f, args)
-    entry === nothing || push!(found, entry)
+    entry === nothing || push_method_with_kwbody!(found, entry)
 
     parsed = NamedTuple{(:func, :file), Tuple{Symbol, String}}[]
     for frame in traceback
@@ -205,7 +217,7 @@ function resolve_trace_methods(
             (val isa Function || val isa Type) || continue
             for m in methods(val)
                 if isempty(p.file) || basename(string(m.file)) == p.file
-                    push!(found, m)
+                    push_method_with_kwbody!(found, m)
                 end
             end
         end
@@ -428,21 +440,22 @@ end
             begin
                 unrelated_fast(x) = x * 2
                 failing_leaf(x) = error("boom $x")
-                failing_mid(x) = failing_leaf(x) + 1
-                entry_fn(x) = (y = unrelated_fast(x); failing_mid(y))
+                failing_mid(x; scale = 1) = failing_leaf(x) + scale
+                entry_fn(x) = (y = unrelated_fast(x); failing_mid(y; scale = 2))
             end
         ),
     )
     entry = getfield(mod, :entry_fn)
     leaf_m = only(methods(getfield(mod, :failing_leaf)))
     mid_m = only(methods(getfield(mod, :failing_mid)))
+    mid_kw_m = only(methods(Base.bodyfunction(mid_m)))
     unrelated_m = only(methods(getfield(mod, :unrelated_fast)))
     entry_m = only(methods(entry))
     file_base = basename(string(leaf_m.file))
     tb = [
         "error(s::String) at error.jl:44",
         "failing_leaf(x::Int64) at $file_base:$(leaf_m.line)",
-        "failing_mid(x::Int64) at $file_base:$(mid_m.line)",
+        "failing_mid(x::Int64; scale::Int64) at $file_base:$(mid_m.line)",
     ]
 
     plan_tg = compute_debugger_plan(:trace_guided, entry, Any[3], tb, pwd())
@@ -452,6 +465,7 @@ end
     @test entry_m in plan_tg.interpreted_methods
     @test leaf_m in plan_tg.interpreted_methods
     @test mid_m in plan_tg.interpreted_methods
+    @test mid_kw_m in plan_tg.interpreted_methods # keyword body method included too
     @test !(unrelated_m in plan_tg.interpreted_methods)
 
     plan_ai = compute_debugger_plan(:all_interpreted, entry, Any[3], tb, pwd())

@@ -51,7 +51,7 @@ that succeeded.
 | `read_target(:value_text)` | `"no value"` |
 | `read_target(:connection)` | `"connected"`, on the second attempt |
 | `errored_targets()` | the failures, with their errors: `analysis`, `roots` and its failed branch, `value`, and `strict` |
-| `target_traceback(:analysis)` | the multi-step failure's stack frames (`checked_sqrt` → `scale_element` → `normalize_series` → `analyze_series`) |
+| `target_traceback(:analysis)` | the deeply nested failure's stack frames (`checked_sqrt` → `compute_deviation` → `scale_element` → `normalize_window` → `refine_window` → … → `analyze_series`) |
 | `pick_errors()` | interactively browse failed targets, inspect stacktraces (`Enter`/`Esc`/`q`), debug or rerun (`d`/`r`), and print or log them (`p`/`l`/`b`) |
 | `target_workspace("roots/9ce1146a")` | the arguments of a failed branch: `(inputs = -1.0,)`; take the branch's name from `errored_targets()` |
 | `rerun_target(:analysis)` | runs `analysis` again in your session, with the same arguments and seed, so you can debug it (e.g. with `@infiltrate`) |

@@ -28,33 +28,89 @@ end
 
 "Helper that succeeds before the failing step (stays compiled under `trace_guided`)."
 @noinline function preprocess_series(xs::AbstractVector{<:Real})
-    return [float(x) for x in xs if isfinite(x)]
+    cleaned = [float(x) for x in xs if isfinite(x)]
+    # A small smoothing pass that succeeds cleanly; runs natively under `trace_guided`.
+    acc = 0.0
+    for _ in 1:20_000
+        for v in cleaned
+            acc = 0.99 * acc + 0.01 * v
+        end
+    end
+    return acc >= 0 ? cleaned : cleaned
 end
 
-"Inner step that fails when an element falls below the series mean."
-@noinline function scale_element(idx::Int, val::Float64, mean_val::Float64)
-    delta = val - mean_val
+"Leaf calculation that passes a negative deviation into `checked_sqrt`."
+@noinline function compute_deviation(idx::Int, centered::Float64, offset::Float64)
+    delta = centered - offset
     return checked_sqrt(delta)
 end
 
-@noinline function normalize_series(cleaned::Vector{Float64})
-    mean_val = sum(cleaned) / length(cleaned)
-    out = Vector{Float64}(undef, length(cleaned))
-    for (i, v) in enumerate(cleaned)
-        out[i] = scale_element(i, v, mean_val)
+"Inner per-element scaling step with local variables to inspect in `debug>`."
+@noinline function scale_element(idx::Int, val::Float64, mean_val::Float64, offset::Float64)
+    centered = val - mean_val
+    return compute_deviation(idx, centered, offset)
+end
+
+@noinline function normalize_window(window::Vector{Float64}, offset::Float64)
+    window_mean = sum(window) / length(window)
+    out = Vector{Float64}(undef, length(window))
+    for (i, v) in enumerate(window)
+        out[i] = scale_element(i, v, window_mean, offset)
     end
     return out
+end
+
+"Recursive refinement passes so the call stack is deep enough to scroll and step through."
+@noinline function refine_window(window::Vector{Float64}, depth::Int, offset::Float64)
+    depth <= 0 && return normalize_window(window, offset)
+    adjusted = [v + 0.1 * depth for v in window]
+    return refine_window(adjusted, depth - 1, offset)
+end
+
+@noinline function rescale_window(cleaned::Vector{Float64}, stage::Int, fold::Int)
+    offset = 0.5 * (stage - 1) + 0.25 * (fold - 1)
+    return refine_window(cleaned, 3, offset)
+end
+
+@noinline function score_batch(cleaned::Vector{Float64}, stage::Int, fold::Int)
+    batch_size = length(cleaned)
+    batch_size == 0 && error("empty batch")
+    return rescale_window(cleaned, stage, fold)
+end
+
+@noinline function evaluate_fold(cleaned::Vector{Float64}, stage::Int, fold::Int)
+    return score_batch(cleaned, stage, fold)
+end
+
+@noinline function evaluate_stage(cleaned::Vector{Float64}, stage::Int)
+    total = 0.0
+    for fold in 1:2
+        scores = evaluate_fold(cleaned, stage, fold)
+        total += sum(scores)
+    end
+    return total
+end
+
+@noinline function run_analysis_stages(cleaned::Vector{Float64}; n_stages::Int = 2)
+    results = Float64[]
+    for stage in 1:n_stages
+        push!(results, evaluate_stage(cleaned, stage))
+    end
+    return results
 end
 
 """
     analyze_series(xs)
 
-Multi-step helper for exercising `pick_errors` stacktrace scrolling and
-`debug_target` (`Debugger.jl` / `Infiltrator.jl`). `preprocess_series` finishes
-normally before `normalize_series -> scale_element -> checked_sqrt` fails on an
-element below the mean.
+Deeply nested multi-step helper for exercising `pick_errors` full-screen
+stacktrace scrolling and `debug_target` (`Debugger.jl` / `Infiltrator.jl`).
+`preprocess_series` finishes normally (and stays compiled under
+`debugger_compile = "trace_guided"`) before the nested analysis chain
+(`run_analysis_stages` → `evaluate_stage` → `evaluate_fold` → `score_batch` →
+`rescale_window` → `refine_window` → `normalize_window` → `scale_element` →
+`compute_deviation` → `checked_sqrt`) fails on an element below the window mean.
 """
 function analyze_series(xs)
     cleaned = preprocess_series(xs)
-    return normalize_series(cleaned)
+    return run_analysis_stages(cleaned; n_stages = 2)
 end

@@ -62,9 +62,11 @@ function errors_picker_cast(; size = "100x22")
     sleep(0.5)
     feeder = Base.BufferStream()
     steps = [
-        (0.9, "\\r"),     # Enter: inspect `analysis` (multi-step stacktrace)
-        (1.0, "\\x05"),   # Ctrl-E: scroll down
-        (0.4, "\\x19"),   # Ctrl-Y: scroll up
+        (0.9, "\\r"),     # Enter: inspect `analysis` (deep nested stacktrace)
+        (0.9, "\\x04"),   # Ctrl-D: jump half-page down
+        (0.6, "\\x05"),   # Ctrl-E: scroll down one line
+        (0.5, "\\x19"),   # Ctrl-Y: scroll up one line
+        (0.6, "\\x15"),   # Ctrl-U: jump half-page up
         (0.6, "r"),       # r: rerun `analysis` on its saved workspace
         (1.2, " "),       # return to error picker
         (0.6, "\\e"),     # Esc: back to list of broken targets

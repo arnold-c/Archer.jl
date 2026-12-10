@@ -316,16 +316,18 @@ function sync_selected_entry!(v::ErrorViewer)
     return new_idx
 end
 
-function detail_body_height(v::ErrorViewer, rows::Int)
-    avail = max(rows - 1, 5)
+avail_rows(rows::Int, full_screen::Bool) = full_screen ? max(rows, 6) : max(rows - 1, 6)
+
+function detail_body_height(v::ErrorViewer, rows::Int; full_screen::Bool = false)
+    avail = avail_rows(rows, full_screen)
     if v.mode === :detail || v.layout === :vertical
-        return max(avail - 2, 1)
+        return max(avail - 3, 1)
     elseif v.layout === :horizontal
-        list_total = clamp(round(Int, (avail - 1) * v.split), 3, max(3, avail - 4))
-        preview_total = max(avail - 1 - list_total, 2)
+        list_total = clamp(round(Int, (avail - 2) * v.split), 3, max(3, avail - 5))
+        preview_total = max(avail - 2 - list_total, 2)
         return max(preview_total - 1, 1)
     end
-    return max(avail - 2, 1)
+    return max(avail - 3, 1)
 end
 
 function detail_width(v::ErrorViewer, cols::Int)
@@ -337,49 +339,66 @@ function detail_width(v::ErrorViewer, cols::Int)
     return max(w - left_w - 3, 10)
 end
 
-function list_pane_height(v::ErrorViewer, rows::Int)
-    avail = max(rows - 1, 5)
+function list_pane_height(v::ErrorViewer, rows::Int; full_screen::Bool = false)
+    avail = avail_rows(rows, full_screen)
     if v.layout === :horizontal && v.mode === :list
-        list_total = clamp(round(Int, (avail - 1) * v.split), 3, max(3, avail - 4))
+        list_total = clamp(round(Int, (avail - 2) * v.split), 3, max(3, avail - 5))
         return max(list_total - 2, 1)
     end
-    return max(avail - 2, 1)
+    return max(avail - 3, 1)
 end
 
-function scroll_detail!(v::ErrorViewer, delta::Int, rows::Int, cols::Int)
+function scroll_detail!(
+    v::ErrorViewer,
+    delta::Int,
+    rows::Int,
+    cols::Int;
+    full_screen::Bool = false,
+)
     idx = current(v.finder)
     idx === nothing && return nothing
-    body_h = detail_body_height(v, rows)
+    body_h = detail_body_height(v, rows; full_screen)
     total = length(build_detail_lines(v.entries[idx], detail_width(v, cols)))
     max_scroll = max(total - body_h, 0)
     v.scroll = clamp(v.scroll + delta, 0, max_scroll)
     return nothing
 end
 
-function scroll_to_bottom!(v::ErrorViewer, rows::Int, cols::Int)
+function scroll_to_bottom!(
+    v::ErrorViewer,
+    rows::Int,
+    cols::Int;
+    full_screen::Bool = false,
+)
     idx = current(v.finder)
     idx === nothing && return nothing
-    body_h = detail_body_height(v, rows)
+    body_h = detail_body_height(v, rows; full_screen)
     total = length(build_detail_lines(v.entries[idx], detail_width(v, cols)))
     v.scroll = max(total - body_h, 0)
     return nothing
 end
 
-function move_list!(v::ErrorViewer, delta::Int, rows::Int)
+function move_list!(v::ErrorViewer, delta::Int, rows::Int; full_screen::Bool = false)
     f = v.finder
     isempty(f.matches) && return nothing
-    h = list_pane_height(v, rows)
+    h = list_pane_height(v, rows; full_screen)
     f.cursor = clamp(f.cursor + delta, 1, length(f.matches))
     f.offset = clamp(f.offset, f.cursor - h, f.cursor - 1)
     sync_selected_entry!(v)
     return nothing
 end
 
-function handle_viewer_key!(v::ErrorViewer, key::Union{Char, Symbol}, rows::Int, cols::Int)
+function handle_viewer_key!(
+    v::ErrorViewer,
+    key::Union{Char, Symbol},
+    rows::Int,
+    cols::Int;
+    full_screen::Bool = false,
+)
     key === :cancel && return :cancel
     key === :eof && return :cancel
     if v.mode === :detail
-        body_h = detail_body_height(v, rows)
+        body_h = detail_body_height(v, rows; full_screen)
         half = max(1, body_h ÷ 2)
         if key === :escape
             v.mode = :list
@@ -390,21 +409,21 @@ function handle_viewer_key!(v::ErrorViewer, key::Union{Char, Symbol}, rows::Int,
         elseif key === 'r' || key === 'R'
             return :rerun
         elseif key === :half_page_down
-            scroll_detail!(v, half, rows, cols)
+            scroll_detail!(v, half, rows, cols; full_screen)
         elseif key === :half_page_up
-            scroll_detail!(v, -half, rows, cols)
+            scroll_detail!(v, -half, rows, cols; full_screen)
         elseif key === :pagedown
-            scroll_detail!(v, body_h, rows, cols)
+            scroll_detail!(v, body_h, rows, cols; full_screen)
         elseif key === :pageup
-            scroll_detail!(v, -body_h, rows, cols)
+            scroll_detail!(v, -body_h, rows, cols; full_screen)
         elseif key === :scroll_down || key === :down || key === 'j'
-            scroll_detail!(v, 1, rows, cols)
+            scroll_detail!(v, 1, rows, cols; full_screen)
         elseif key === :scroll_up || key === :up || key === 'k'
-            scroll_detail!(v, -1, rows, cols)
+            scroll_detail!(v, -1, rows, cols; full_screen)
         elseif key === 'g'
             v.scroll = 0
         elseif key === 'G'
-            scroll_to_bottom!(v, rows, cols)
+            scroll_to_bottom!(v, rows, cols; full_screen)
         end
         return :continue
     end
@@ -428,30 +447,30 @@ function handle_viewer_key!(v::ErrorViewer, key::Union{Char, Symbol}, rows::Int,
         set_query!(v.finder, "")
         sync_selected_entry!(v)
     elseif key === :up
-        move_list!(v, -1, rows)
+        move_list!(v, -1, rows; full_screen)
     elseif key === :down
-        move_list!(v, 1, rows)
+        move_list!(v, 1, rows; full_screen)
     elseif in_split && key === :half_page_down
-        body_h = detail_body_height(v, rows)
-        scroll_detail!(v, max(1, body_h ÷ 2), rows, cols)
+        body_h = detail_body_height(v, rows; full_screen)
+        scroll_detail!(v, max(1, body_h ÷ 2), rows, cols; full_screen)
     elseif in_split && key === :half_page_up
-        body_h = detail_body_height(v, rows)
-        scroll_detail!(v, -max(1, body_h ÷ 2), rows, cols)
+        body_h = detail_body_height(v, rows; full_screen)
+        scroll_detail!(v, -max(1, body_h ÷ 2), rows, cols; full_screen)
     elseif in_split && key === :scroll_down
-        scroll_detail!(v, 1, rows, cols)
+        scroll_detail!(v, 1, rows, cols; full_screen)
     elseif in_split && key === :scroll_up
-        scroll_detail!(v, -1, rows, cols)
+        scroll_detail!(v, -1, rows, cols; full_screen)
     elseif key === :pageup
         if in_split
-            scroll_detail!(v, -detail_body_height(v, rows), rows, cols)
+            scroll_detail!(v, -detail_body_height(v, rows; full_screen), rows, cols; full_screen)
         else
-            move_list!(v, -list_pane_height(v, rows), rows)
+            move_list!(v, -list_pane_height(v, rows; full_screen), rows; full_screen)
         end
     elseif key === :pagedown
         if in_split
-            scroll_detail!(v, detail_body_height(v, rows), rows, cols)
+            scroll_detail!(v, detail_body_height(v, rows; full_screen), rows, cols; full_screen)
         else
-            move_list!(v, list_pane_height(v, rows), rows)
+            move_list!(v, list_pane_height(v, rows; full_screen), rows; full_screen)
         end
     end
     return :continue
@@ -484,15 +503,37 @@ function scroll_badge(scroll::Int, body_h::Int, total::Int)
     total <= body_h && return "all $total lines"
     first_ln = scroll + 1
     last_ln = min(scroll + body_h, total)
-    return "lines $first_ln-$last_ln/$total"
+    pct = round(Int, 100 * last_ln / total)
+    arrows = (scroll > 0 ? "↑" : "") * (last_ln < total ? "↓" : "")
+    suffix = isempty(arrows) ? "" : " $arrows"
+    return "lines $first_ln-$last_ln/$total ($pct%)$suffix"
 end
 
-function render_detail_fullscreen(io::IO, v::ErrorViewer, rows::Int, cols::Int)
+function print_status_bar(io::IO, left::AbstractString, right::AbstractString, width::Int)
+    l = String(left)
+    r = String(right)
+    gap = width - textwidth(l) - textwidth(r)
+    bar = if gap >= 2 && !isempty(r)
+        l * repeat(' ', gap) * r
+    else
+        pad_to_width(l, width)
+    end
+    printstyled(io, bar; reverse = true)
+    return nothing
+end
+
+function render_detail_fullscreen(
+    io::IO,
+    v::ErrorViewer,
+    rows::Int,
+    cols::Int;
+    full_screen::Bool = false,
+)
     w = max(cols - 1, 10)
     idx = current(v.finder)
     idx === nothing && return 1
     entry = v.entries[idx]
-    body_h = detail_body_height(v, rows)
+    body_h = detail_body_height(v, rows; full_screen)
     lines = build_detail_lines(entry, w)
     v.scroll = clamp(v.scroll, 0, max(length(lines) - body_h, 0))
 
@@ -511,15 +552,23 @@ function render_detail_fullscreen(io::IO, v::ErrorViewer, rows::Int, cols::Int)
     hint = "  esc: back · d: debug · r: rerun · q: exit · ctrl-u/d: page · ctrl-e/y: scroll"
     printstyled(io, String(clip(collect(hint), w)); color = :light_black)
 
-    shown_end = min(v.scroll + body_h, length(lines))
-    for i in (v.scroll + 1):shown_end
+    for row in 1:body_h
         print(io, "\n")
-        print_viewer_line(io, lines[i], w)
+        i = v.scroll + row
+        i <= length(lines) && print_viewer_line(io, lines[i], w)
     end
-    return 2 + max(shown_end - v.scroll, 0)
+    print(io, "\n")
+    print_status_bar(io, " $(entry.key)", "$(badge) ", w)
+    return 3 + body_h
 end
 
-function render_list_fullscreen(io::IO, v::ErrorViewer, rows::Int, cols::Int)
+function render_list_fullscreen(
+    io::IO,
+    v::ErrorViewer,
+    rows::Int,
+    cols::Int;
+    full_screen::Bool = false,
+)
     w = max(cols - 1, 10)
     f = v.finder
     prompt = "Errors> "
@@ -528,21 +577,34 @@ function render_list_fullscreen(io::IO, v::ErrorViewer, rows::Int, cols::Int)
     count = "$(length(f.matches))/$(length(f.items))"
     hint = "  $count  enter: inspect · esc: exit"
     printstyled(io, String(clip(collect(hint), w)); color = :light_black)
-    h = list_pane_height(v, rows)
-    shown = (f.offset + 1):min(f.offset + h, length(f.matches))
-    for k in shown
+    h = list_pane_height(v, rows; full_screen)
+    for row in 1:h
         print(io, "\n")
-        render_row(io, f, k, cols)
+        k = f.offset + row
+        k <= length(f.matches) && render_row(io, f, k, cols)
     end
-    return 2 + length(shown)
+    print(io, "\n")
+    print_status_bar(
+        io,
+        " $count failed targets",
+        "enter: inspect · esc: exit ",
+        w,
+    )
+    return 3 + h
 end
 
-function render_split_horizontal(io::IO, v::ErrorViewer, rows::Int, cols::Int)
+function render_split_horizontal(
+    io::IO,
+    v::ErrorViewer,
+    rows::Int,
+    cols::Int;
+    full_screen::Bool = false,
+)
     w = max(cols - 1, 10)
-    avail = max(rows - 1, 5)
-    list_total = clamp(round(Int, (avail - 1) * v.split), 3, max(3, avail - 4))
+    avail = avail_rows(rows, full_screen)
+    list_total = clamp(round(Int, (avail - 2) * v.split), 3, max(3, avail - 5))
     list_h = max(list_total - 2, 1)
-    preview_total = max(avail - 1 - list_total, 2)
+    preview_total = max(avail - 2 - list_total, 2)
     preview_body_h = max(preview_total - 1, 1)
 
     f = v.finder
@@ -566,34 +628,42 @@ function render_split_horizontal(io::IO, v::ErrorViewer, rows::Int, cols::Int)
     n_printed += 1
 
     idx = current(f)
+    badge = ""
     if idx === nothing
         print(io, "\n")
         printstyled(io, "(no matching target)"; color = :light_black)
-        return n_printed + 1
-    end
-    entry = v.entries[idx]
-    lines = build_detail_lines(entry, w)
-    v.scroll = clamp(v.scroll, 0, max(length(lines) - preview_body_h, 0))
-    badge = scroll_badge(v.scroll, preview_body_h, length(lines))
-    head = "✖ $(entry.key)"
-    gap = w - textwidth(head) - textwidth(badge)
-    print(io, "\n")
-    if gap >= 2 && !isempty(badge)
-        printstyled(io, head; color = :red, bold = true)
-        print(io, repeat(' ', gap))
-        printstyled(io, badge; color = :light_black)
-    else
-        printstyled(io, String(clip(collect(head), w)); color = :red, bold = true)
-    end
-    n_printed += 1
-
-    shown_end = min(v.scroll + preview_body_h, length(lines))
-    for i in (v.scroll + 1):shown_end
-        print(io, "\n")
-        print_viewer_line(io, lines[i], w)
         n_printed += 1
+        for _ in 1:preview_body_h
+            print(io, "\n")
+            n_printed += 1
+        end
+    else
+        entry = v.entries[idx]
+        lines = build_detail_lines(entry, w)
+        v.scroll = clamp(v.scroll, 0, max(length(lines) - preview_body_h, 0))
+        badge = scroll_badge(v.scroll, preview_body_h, length(lines))
+        head = "✖ $(entry.key)"
+        gap = w - textwidth(head) - textwidth(badge)
+        print(io, "\n")
+        if gap >= 2 && !isempty(badge)
+            printstyled(io, head; color = :red, bold = true)
+            print(io, repeat(' ', gap))
+            printstyled(io, badge; color = :light_black)
+        else
+            printstyled(io, String(clip(collect(head), w)); color = :red, bold = true)
+        end
+        n_printed += 1
+
+        for row in 1:preview_body_h
+            print(io, "\n")
+            i = v.scroll + row
+            i <= length(lines) && print_viewer_line(io, lines[i], w)
+            n_printed += 1
+        end
     end
-    return n_printed
+    print(io, "\n")
+    print_status_bar(io, " $count failed targets (horizontal split)", "$(badge) ", w)
+    return n_printed + 1
 end
 
 function render_row_clipped(io::IO, f::Finder, k::Int, width::Int)
@@ -612,17 +682,24 @@ function render_row_clipped(io::IO, f::Finder, k::Int, width::Int)
     return nothing
 end
 
-function render_split_vertical(io::IO, v::ErrorViewer, rows::Int, cols::Int)
+function render_split_vertical(
+    io::IO,
+    v::ErrorViewer,
+    rows::Int,
+    cols::Int;
+    full_screen::Bool = false,
+)
     w = max(cols - 1, 10)
-    avail = max(rows - 1, 5)
+    avail = avail_rows(rows, full_screen)
     left_w = clamp(round(Int, (w - 3) * v.split), 14, max(14, w - 16))
     right_w = max(w - left_w - 3, 10)
-    body_h = max(avail - 2, 1)
+    body_h = max(avail - 3, 1)
 
     f = v.finder
     idx = current(f)
     detail_lines = idx === nothing ? ViewerLine[] : build_detail_lines(v.entries[idx], right_w)
     v.scroll = clamp(v.scroll, 0, max(length(detail_lines) - body_h, 0))
+    badge = idx === nothing ? "" : scroll_badge(v.scroll, body_h, length(detail_lines))
 
     # Row 1: prompt on left | target header on right
     prompt = "Errors> "
@@ -636,7 +713,6 @@ function render_split_vertical(io::IO, v::ErrorViewer, rows::Int, cols::Int)
         printstyled(io, "(no matching target)"; color = :light_black)
     else
         entry = v.entries[idx]
-        badge = scroll_badge(v.scroll, body_h, length(detail_lines))
         head = "✖ $(entry.key)"
         gap = right_w - textwidth(head) - textwidth(badge)
         if gap >= 2 && !isempty(badge)
@@ -650,7 +726,8 @@ function render_split_vertical(io::IO, v::ErrorViewer, rows::Int, cols::Int)
 
     # Row 2: counts on left | key hint on right
     print(io, "\n")
-    left_hint = pad_to_width("  $(length(f.matches))/$(length(f.items))  enter: zoom · esc: exit", left_w)
+    count = "$(length(f.matches))/$(length(f.items))"
+    left_hint = pad_to_width("  $count  enter: zoom · esc: exit", left_w)
     printstyled(io, left_hint; color = :light_black)
     printstyled(io, " │ "; color = :light_black)
     right_hint = String(clip(collect("ctrl-u/d: page · ctrl-e/y: scroll"), right_w))
@@ -669,30 +746,65 @@ function render_split_vertical(io::IO, v::ErrorViewer, rows::Int, cols::Int)
         di = v.scroll + row
         di <= length(detail_lines) && print_viewer_line(io, detail_lines[di], right_w)
     end
-    return 2 + body_h
+    print(io, "\n")
+    print_status_bar(io, " $count failed targets (vertical split)", "$(badge) ", w)
+    return 3 + body_h
 end
 
-function draw_viewer(io::IO, v::ErrorViewer, rows::Int, cols::Int)
+function with_alt_screen(f, io::IO)
+    is_terminal(io) || return f()
+    print(io, "\e[?1049h\e[H")
+    flush(io)
+    try
+        return f()
+    finally
+        print(io, "\e[?25h\e[?1049l")
+        flush(io)
+    end
+end
+
+function draw_viewer(
+    io::IO,
+    v::ErrorViewer,
+    rows::Int,
+    cols::Int;
+    full_screen::Bool = false,
+)
     buffer = IOBuffer()
     out = IOContext(buffer, io)
-    print(out, "\r\e[J")
+    print(out, full_screen ? "\e[H\e[J" : "\r\e[J")
     lines = if v.mode === :detail
-        render_detail_fullscreen(out, v, rows, cols)
+        render_detail_fullscreen(out, v, rows, cols; full_screen)
     elseif v.layout === :horizontal
-        render_split_horizontal(out, v, rows, cols)
+        render_split_horizontal(out, v, rows, cols; full_screen)
     elseif v.layout === :vertical
-        render_split_vertical(out, v, rows, cols)
+        render_split_vertical(out, v, rows, cols; full_screen)
     else
-        render_list_fullscreen(out, v, rows, cols)
+        render_list_fullscreen(out, v, rows, cols; full_screen)
     end
-    lines > 1 && print(out, "\e[", lines - 1, "A\r")
-    if v.mode === :list
-        prompt = "Errors> "
-        max_col = v.layout === :vertical ?
-            clamp(round(Int, (max(cols - 1, 10) - 3) * v.split), 14, max(14, cols - 17)) :
-            max(cols - 1, 10)
-        column = min(textwidth(prompt) + textwidth(v.finder.query), max_col)
-        column > 0 && print(out, "\e[", column, "C")
+    if full_screen
+        if v.mode === :list
+            prompt = "Errors> "
+            max_col = v.layout === :vertical ?
+                clamp(round(Int, (max(cols - 1, 10) - 3) * v.split), 14, max(14, cols - 17)) :
+                max(cols - 1, 10)
+            column = min(textwidth(prompt) + textwidth(v.finder.query), max_col)
+            print(out, "\e[H")
+            column > 0 && print(out, "\e[", column, "C")
+            print(out, "\e[?25h")
+        else
+            print(out, "\e[?25l")
+        end
+    else
+        lines > 1 && print(out, "\e[", lines - 1, "A\r")
+        if v.mode === :list
+            prompt = "Errors> "
+            max_col = v.layout === :vertical ?
+                clamp(round(Int, (max(cols - 1, 10) - 3) * v.split), 14, max(14, cols - 17)) :
+                max(cols - 1, 10)
+            column = min(textwidth(prompt) + textwidth(v.finder.query), max_col)
+            column > 0 && print(out, "\e[", column, "C")
+        end
     end
     write(io, take!(buffer))
     flush(io)
@@ -803,22 +915,30 @@ function run_error_picker(
         !(input isa Base.TTY) &&
         !ERROR_VIEWER_NON_TTY[] &&
         error("picking errors needs an interactive terminal, but stdin is not one")
+    full_screen = is_terminal(io)
     rows, cols = displaysize(io)
     v = ErrorViewer(entries; layout, split, list_height = max(rows - 3, 1))
     outcome = :cancel
     while true
-        outcome = with_raw_mode(input) do
-            try
-                while true
-                    rows, cols = displaysize(io)
-                    draw_viewer(io, v, rows, cols)
-                    res = handle_viewer_key!(v, read_viewer_key(input), rows, cols)
-                    res === :continue && continue
-                    return res
+        outcome = with_alt_screen(io) do
+            with_raw_mode(input) do
+                try
+                    while true
+                        rows, cols = displaysize(io)
+                        draw_viewer(io, v, rows, cols; full_screen)
+                        res = handle_viewer_key!(
+                            v,
+                            read_viewer_key(input),
+                            rows,
+                            cols;
+                            full_screen,
+                        )
+                        res === :continue && continue
+                        return res
+                    end
+                finally
+                    full_screen || (print(io, "\r\e[J"); flush(io))
                 end
-            finally
-                print(io, "\r\e[J")
-                flush(io)
             end
         end
         if outcome === :debug || outcome === :rerun
@@ -1115,6 +1235,8 @@ end
         @test res === :print
         @test occursin("deep_a", out)
         @test occursin("deep_b", out)
+        @test occursin("↓", out) && occursin("↑", out)
+        @test occursin("failed targets", out)
         @test occursin("ERROR target=alpha", out)
         @test occursin("ERROR target=beta", out)
         @test occursin("\n\n\n", out) # generous line breaks between targets
