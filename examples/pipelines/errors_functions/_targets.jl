@@ -21,6 +21,9 @@ assemble_pipeline(
     # :continue: `strict` fails and blocks its descendants, but the build goes on
     target(:strict, () -> checked_sqrt(-4.0); error = :continue),
     target(:after_strict, strict -> strict + 1),
+    # multi-step failure for inspecting deeper stacktraces and `debug_target`
+    target(:series, () -> [10.0, 12.0, 2.0, 14.0]),
+    target(:analysis, series -> analyze_series(series); error = :continue),
     # retries: fails on its first attempt in each session, then succeeds
     target(:connection, () -> flaky_connection("errors_functions"); retries = 2),
 )

@@ -232,28 +232,45 @@ const PROGRESS_MACROS = (
 "Macros that only report progress, as a statement of their own (ProgressLogging.jl)."
 const REPORT_MACROS = (Symbol("@logprogress"),)
 
-"The names of the functions and macros that only show progress."
+"Interactive debug macros ignored in code hashing unless `hash_debug_macros = true`."
+const DEBUG_MACROS = (
+    Symbol("@infiltrate"),
+    Symbol("@exfiltrate"),
+    Symbol("@bp"),
+)
+
+"The names of the functions and macros left out of code hashes."
 struct DisplayNames
-    calls::Set{Symbol}           # whose calls, passed as keyword arguments, make a display
-    progress_macros::Set{Symbol} # hashed as the code they wrap
+    calls::Set{Symbol}            # whose calls, passed as keyword arguments, make a display
+    progress_macros::Set{Symbol}  # hashed as the code they wrap
+    statement_macros::Set{Symbol} # standalone statements stripped from blocks
 end
 
 """
-    display_names(extra = display_only_preference())
+    display_names(extra = display_only_preference(); hash_debug_macros = hash_debug_macros_preference())
 
-The built-in names of code that only shows progress, with the `extra` names of
-functions and macros (starting with `@`), qualified or not.
+The built-in names of code that only shows progress (and, unless
+`hash_debug_macros` is `true`, interactive debug macros such as `@infiltrate`
+and `@bp`), with the `extra` names of functions and macros (starting with `@`),
+qualified or not.
 """
-function display_names(extra = display_only_preference())
+function display_names(
+    extra = display_only_preference();
+    hash_debug_macros::Bool = hash_debug_macros_preference(),
+)
     names = Symbol.(last.(split.(extra, '.')))
     is_macro(n) = startswith(string(n), "@")
+    stmt_macros = hash_debug_macros ?
+        Set(REPORT_MACROS) :
+        union(Set(REPORT_MACROS), Set(DEBUG_MACROS))
     return DisplayNames(
         union(Set(DISPLAY_CALLS), filter(!is_macro, names)),
         union(Set(PROGRESS_MACROS), filter(is_macro, names)),
+        stmt_macros,
     )
 end
 
-"`x` without the code in it that only shows progress."
+"`x` without the code in it that only shows progress or triggers interactive debuggers."
 without_display(x, names::DisplayNames = display_names()) = x
 without_display(xs::AbstractVector, names::DisplayNames = display_names()) = map(
     x -> without_display(x, names),
@@ -263,14 +280,14 @@ function without_display(x::Expr, names::DisplayNames = display_names())
     x.head === :macrocall &&
         macro_name(x) in names.progress_macros &&
         return without_display(wrapped_code(x), names)
-    x.head === :macrocall && macro_name(x) in REPORT_MACROS && return nothing
+    x.head === :macrocall && macro_name(x) in names.statement_macros && return nothing
     args = Any[]
     for a in x.args
         display_keyword(a, names) && continue
         x.head === :block &&
             a isa Expr &&
             a.head === :macrocall &&
-            macro_name(a) in REPORT_MACROS &&
+            macro_name(a) in names.statement_macros &&
             continue
         stripped = without_display(a, names)
         # `f(a; progress = progress_reporter(n))` becomes `f(a)`, not `f(a;)`
@@ -649,4 +666,66 @@ end
     t1 = target(:a, () -> f1(10))
     t2 = target(:a, () -> f2(10))
     @test command_hash(t1).hash != command_hash(t2).hash
+end
+
+@testitem "debug macros (@infiltrate, @exfiltrate, @bp) are ignored in hashes unless hash_debug_macros is true" setup = [
+    SourceFixtures,
+] begin
+    using Archer: canonical_hash, without_display, display_names, hash_debug_macros_preference
+    @test hash_debug_macros_preference() === false
+
+    base_fn = "function f(x)\n    y = x + 1\n    return y * 2\nend"
+    with_infil = "function f(x)\n    y = x + 1\n    @infiltrate\n    return y * 2\nend"
+    with_cond = "function f(x)\n    y = x + 1\n    @infiltrate y > 0\n    return y * 2\nend"
+    with_qual = "function f(x)\n    y = x + 1\n    Infiltrator.@infiltrate\n    return y * 2\nend"
+    with_exfil = "function f(x)\n    y = x + 1\n    @exfiltrate\n    return y * 2\nend"
+    with_bp = "function f(x)\n    y = x + 1\n    @bp\n    return y * 2\nend"
+    with_qual_bp = "function f(x)\n    y = x + 1\n    Debugger.@bp\n    return y * 2\nend"
+
+    h_default(code) = canonical_hash(without_display(Meta.parse(code)))
+    h_strict(code) =
+        canonical_hash(without_display(Meta.parse(code), display_names(; hash_debug_macros = true)))
+
+    for variant in (with_infil, with_cond, with_qual, with_exfil, with_bp, with_qual_bp)
+        @test h_default(variant) == h_default(base_fn)
+        @test h_strict(variant) != h_strict(base_fn)
+    end
+
+    # End-to-end build test: adding @infiltrate rebuilds nothing by default,
+    # and rebuilds when hash_debug_macros = true in LocalPreferences.toml.
+    mktempdir() do dir
+        plain = """
+        macro infiltrate(args...)
+            nothing
+        end
+        function compute(x)
+            y = x + 1
+            return y * 2
+        end
+        p = assemble_pipeline(target(:a, () -> compute(3)))
+        """
+        with_macro = replace(plain, "    return y * 2" => "    @infiltrate\n    return y * 2")
+        build_source(plain, dir)
+        @test isempty(build_source(with_macro, dir).built)
+
+        mktempdir(dir) do pref_dir
+            write(
+                joinpath(pref_dir, "Project.toml"),
+                "name = \"P\"\n[deps]\nArcher = \"ccd79084-dcf1-4aa0-8fea-6744ff5e7af6\"\n",
+            )
+            write(
+                joinpath(pref_dir, "LocalPreferences.toml"),
+                "[Archer]\nhash_debug_macros = true\n",
+            )
+            saved = Base.active_project()
+            Base.set_active_project(joinpath(pref_dir, "Project.toml"))
+            try
+                @test hash_debug_macros_preference() === true
+                @test build_source(plain, pref_dir).built == [:a]
+                @test build_source(with_macro, pref_dir).built == [:a]
+            finally
+                Base.set_active_project(saved)
+            end
+        end
+    end
 end

@@ -138,6 +138,9 @@ include("errors.jl")
 export TargetError,
     target_workspace, @target_workspace, rerun_target, errored_targets, target_traceback
 
+include("debug.jl")
+export debug_target
+
 include("notify.jl")
 
 include("replicate.jl")

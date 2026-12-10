@@ -13,6 +13,8 @@ const ERROR_VIEWER_LAYOUTS = (:fullscreen, :horizontal, :vertical)
 const ERROR_VIEWER_ON_EXIT = (:ask, :none, :print, :log, :both)
 const DEFAULT_ERROR_VIEWER_SPLIT = 0.4
 const DEFAULT_ERROR_LOG = ".targets.log"
+const DEBUGGER_BACKENDS = (:auto, :debugger, :infiltrator)
+const DEBUGGER_COMPILE_MODES = (:trace_guided, :user_only, :all_interpreted, :all_compiled)
 
 function pref_bool(key::AbstractString, default::Bool)
     val = Preferences.load_preference(@__MODULE__, key, default)
@@ -331,3 +333,48 @@ function error_log_preference(root::Union{Nothing, AbstractString} = nothing)
     )
     return resolve_error_log_path(path, root)
 end
+
+"""
+    hash_debug_macros_preference() -> Bool
+
+Whether debug macros (`@infiltrate`, `@exfiltrate`, `@bp`) count as code changes
+in target hashes: the `hash_debug_macros` preference of Archer (default
+`false`, so adding or removing them does not trigger rebuilds).
+"""
+hash_debug_macros_preference() = pref_bool("hash_debug_macros", false)
+
+function check_debugger_backend(backend::Symbol)
+    backend in DEBUGGER_BACKENDS && return backend
+    throw(ArgumentError(
+        "backend must be one of $(join(repr.(DEBUGGER_BACKENDS), ", ")), got `$(repr(backend))`",
+    ))
+end
+
+"""
+    debugger_preference() -> Symbol
+
+Which interactive debugger [`debug_target`](@ref) uses when `backend` is not
+passed: the `debugger` preference of Archer (`:auto` default, `:debugger`, or
+`:infiltrator`).
+"""
+debugger_preference() = Symbol(
+    pref_string_in("debugger", "auto", String.(DEBUGGER_BACKENDS)),
+)
+
+function check_debugger_compile(mode::Symbol)
+    mode in DEBUGGER_COMPILE_MODES && return mode
+    throw(ArgumentError(
+        "compile must be one of $(join(repr.(DEBUGGER_COMPILE_MODES), ", ")), got `$(repr(mode))`",
+    ))
+end
+
+"""
+    debugger_compile_preference() -> Symbol
+
+Compilation strategy for `Debugger.jl` in [`debug_target`](@ref): the
+`debugger_compile` preference of Archer (`:trace_guided` default, `:user_only`,
+`:all_interpreted`, or `:all_compiled`).
+"""
+debugger_compile_preference() = Symbol(
+    pref_string_in("debugger_compile", "trace_guided", String.(DEBUGGER_COMPILE_MODES)),
+)

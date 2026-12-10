@@ -385,6 +385,10 @@ function handle_viewer_key!(v::ErrorViewer, key::Union{Char, Symbol}, rows::Int,
             v.mode = :list
         elseif key === 'q' || key === 'Q'
             return :exit
+        elseif key === 'd' || key === 'D'
+            return :debug
+        elseif key === 'r' || key === 'R'
+            return :rerun
         elseif key === :half_page_down
             scroll_detail!(v, half, rows, cols)
         elseif key === :half_page_up
@@ -504,7 +508,7 @@ function render_detail_fullscreen(io::IO, v::ErrorViewer, rows::Int, cols::Int)
         printstyled(io, String(clip(collect(left), w)); color = :red, bold = true)
     end
     print(io, "\n")
-    hint = "  esc: back · q: exit · ctrl-u/d: page · ctrl-e/y: scroll"
+    hint = "  esc: back · d: debug · r: rerun · q: exit · ctrl-u/d: page · ctrl-e/y: scroll"
     printstyled(io, String(clip(collect(hint), w)); color = :light_black)
 
     shown_end = min(v.scroll + body_h, length(lines))
@@ -727,12 +731,71 @@ function prompt_error_exit_action(input::IO, io::IO)
     return action
 end
 
+struct PickerTargetContext
+    pipeline_obj::Union{Nothing, Pipeline}
+    pipeline::Union{Nothing, Symbol}
+    script::Union{Nothing, String}
+    store::Store
+    root::Union{Nothing, String}
+end
+
+function run_picker_target_action(
+    action::Symbol,
+    key::String,
+    ctx::PickerTargetContext,
+    input::IO,
+    io::IO,
+)
+    try
+        if action === :debug
+            if ctx.pipeline_obj !== nothing
+                debug_target(ctx.pipeline_obj, key; store = ctx.store, root = ctx.root)
+            else
+                debug_target(
+                    key;
+                    pipeline = ctx.pipeline,
+                    script = ctx.script,
+                    store = ctx.store,
+                    root = ctx.root,
+                )
+            end
+        elseif action === :rerun
+            println(io, "Rerunning target `$key`...")
+            val = if ctx.pipeline_obj !== nothing
+                rerun_target(ctx.pipeline_obj, key; store = ctx.store, root = ctx.root)
+            else
+                rerun_target(
+                    key;
+                    pipeline = ctx.pipeline,
+                    script = ctx.script,
+                    store = ctx.store,
+                    root = ctx.root,
+                )
+            end
+            println(io, "Target `$key` succeeded: ", repr(val))
+        end
+    catch e
+        e isa InterruptException && rethrow()
+        printstyled(io, "\n"; color = :normal)
+        showerror(io, e)
+        println(io)
+    end
+    printstyled(io, "\nPress any key to return to error picker... "; color = :light_black)
+    flush(io)
+    eof(input) || with_raw_mode(input) do
+        read_viewer_key(input)
+    end
+    println(io)
+    return nothing
+end
+
 function run_error_picker(
     entries::Vector{ErrorEntry};
     layout::Symbol,
     split::Float64,
     on_exit::Symbol,
     log_path::AbstractString,
+    target_ctx::Union{Nothing, PickerTargetContext} = nothing,
     input::IO,
     io::IO,
 )
@@ -742,19 +805,31 @@ function run_error_picker(
         error("picking errors needs an interactive terminal, but stdin is not one")
     rows, cols = displaysize(io)
     v = ErrorViewer(entries; layout, split, list_height = max(rows - 3, 1))
-    outcome = with_raw_mode(input) do
-        try
-            while true
-                rows, cols = displaysize(io)
-                draw_viewer(io, v, rows, cols)
-                res = handle_viewer_key!(v, read_viewer_key(input), rows, cols)
-                res === :continue && continue
-                return res
+    outcome = :cancel
+    while true
+        outcome = with_raw_mode(input) do
+            try
+                while true
+                    rows, cols = displaysize(io)
+                    draw_viewer(io, v, rows, cols)
+                    res = handle_viewer_key!(v, read_viewer_key(input), rows, cols)
+                    res === :continue && continue
+                    return res
+                end
+            finally
+                print(io, "\r\e[J")
+                flush(io)
             end
-        finally
-            print(io, "\r\e[J")
-            flush(io)
         end
+        if outcome === :debug || outcome === :rerun
+            idx = current(v.finder)
+            if idx !== nothing && target_ctx !== nothing
+                run_picker_target_action(outcome, v.entries[idx].key, target_ctx, input, io)
+            end
+            eof(input) && return :cancel
+            continue
+        end
+        break
     end
     outcome === :cancel && return :cancel
     action = if on_exit === :ask
@@ -792,6 +867,11 @@ refresh the page with that target's full error and stacktrace. Inside the
 stacktrace view:
 
 - `Esc` returns to the list of broken targets;
+- `d` suspends the picker and launches [`debug_target`](@ref) on the target
+  (using `Debugger.jl` or `Infiltrator.jl` if loaded), returning to the picker
+  when you exit the debugger;
+- `r` suspends the picker and calls [`rerun_target`](@ref) in this session
+  (useful with Revise and `@infiltrate`);
 - `q` exits the stacktrace viewer;
 - `ctrl-u` / `ctrl-d` jump half a page up / down (and `PageUp` / `PageDown` a full page);
 - `ctrl-e` / `ctrl-y` (or `j` / `k` / `↓` / `↑`) scroll down / up one line;
@@ -821,6 +901,7 @@ error_log = ".targets.log"
 """
 function pick_errors(;
     pipeline::Union{Nothing, Symbol} = nothing,
+    script::Union{Nothing, AbstractString} = nothing,
     store::Union{Nothing, Store, AbstractString} = nothing,
     root::Union{Nothing, AbstractString} = nothing,
     keys = nothing,
@@ -830,6 +911,7 @@ function pick_errors(;
     log_path::Union{Nothing, AbstractString} = nothing,
     input::IO = stdin,
     io::IO = stdout,
+    pipeline_obj::Union{Nothing, Pipeline} = nothing,
 )
     s = as_store(store === nothing ? store_of(pipeline) : store)
     entries = collect_error_entries(s; keys)
@@ -849,12 +931,20 @@ function pick_errors(;
     chosen_log = log_path === nothing ?
         error_log_preference(root) :
         resolve_error_log_path(log_path, root)
+    target_ctx = PickerTargetContext(
+        pipeline_obj,
+        pipeline,
+        script === nothing ? nothing : String(script),
+        s,
+        root === nothing ? nothing : String(root),
+    )
     return run_error_picker(
         entries;
         layout = chosen_layout,
         split = chosen_split,
         on_exit = chosen_on_exit,
         log_path = chosen_log,
+        target_ctx,
         input,
         io,
     )
@@ -886,12 +976,14 @@ function handle_build_errors(
     interactive = (is_terminal(io) && input isa Base.TTY) ||
         (ERROR_VIEWER_NON_TTY[] && io !== devnull)
     if interactive
+        target_ctx = PickerTargetContext(ctx.pipeline, nothing, nothing, ctx.store, ctx.root)
         run_error_picker(
             entries;
             layout = error_viewer_layout_preference(),
             split = error_viewer_split_preference(),
             on_exit = error_viewer_on_exit_preference(),
             log_path = log_dest,
+            target_ctx,
             input,
             io,
         )
@@ -1096,7 +1188,19 @@ end
         @test Archer.handle_viewer_key!(v, :escape, rows, cols) === :continue
         @test v.mode === :list
         @test Archer.handle_viewer_key!(v, :enter, rows, cols) === :continue
+        @test Archer.handle_viewer_key!(v, 'd', rows, cols) === :debug
+        @test Archer.handle_viewer_key!(v, 'r', rows, cols) === :rerun
         @test Archer.handle_viewer_key!(v, 'q', rows, cols) === :exit
+
+        # Pressing 'r' reruns the target and returns to the picker; 'd' shows the hint when unloaded
+        res_r, out_r = run_picker("bet\rr q" * "q"; pipeline_obj = p)
+        @test res_r === :none
+        @test occursin("Rerunning target `beta`", out_r)
+        @test occursin("beta domain error", out_r)
+
+        res_d, out_d = run_picker("bet\rd q" * "q"; pipeline_obj = p)
+        @test res_d === :none
+        @test occursin("no interactive debugger is loaded", out_d)
 
         @test_call pick_errors(;
             store,

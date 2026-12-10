@@ -139,6 +139,7 @@ pick_errors
 target_workspace
 @target_workspace
 rerun_target
+debug_target
 ```
 
 ## Progress and display

@@ -62,16 +62,17 @@ function errors_picker_cast(; size = "100x22")
     sleep(0.5)
     feeder = Base.BufferStream()
     steps = [
-        (0.9, "\\e[B"),   # highlight failed branch `roots/<id>`
-        (0.6, "\\r"),     # Enter: full-page stacktrace
-        (1.1, "\\x05"),   # Ctrl-E: scroll down
+        (0.9, "\\r"),     # Enter: inspect `analysis` (multi-step stacktrace)
+        (1.0, "\\x05"),   # Ctrl-E: scroll down
         (0.4, "\\x19"),   # Ctrl-Y: scroll up
+        (0.6, "r"),       # r: rerun `analysis` on its saved workspace
+        (1.2, " "),       # return to error picker
         (0.6, "\\e"),     # Esc: back to list of broken targets
-        (0.7, "s"),
-        (0.2, "t"),
-        (0.2, "r"),       # fuzzy-filter to `strict`
-        (0.6, "\\r"),     # Enter: inspect `strict`
-        (1.1, "q"),       # q: exit stacktrace viewer -> exit prompt
+        (0.7, "v"),
+        (0.2, "a"),
+        (0.2, "l"),       # fuzzy-filter to `value`
+        (0.6, "\\r"),     # Enter: inspect `value`
+        (1.0, "q"),       # q: exit stacktrace viewer -> exit prompt
         (1.0, "l"),       # l: log all stacktraces to .targets.log
     ]
     @async begin

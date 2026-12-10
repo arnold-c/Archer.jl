@@ -25,7 +25,7 @@ include("replication.jl")
 export bootstrap_mean, detects_shift, interval
 
 include("errors.jl")
-export checked_sqrt, lookup, describe_lookup, flaky_connection
+export checked_sqrt, lookup, describe_lookup, flaky_connection, analyze_series
 
 include("parallel.jl")
 export slow_square, not_thread_safe

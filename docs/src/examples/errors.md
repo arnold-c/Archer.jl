@@ -37,8 +37,9 @@ make_targets()
 ✖ value: KeyError: key "c" not found
 ✖ strict: DomainError with -4.0: ...
 ⊘ after_strict skipped: upstream strict failed
+✖ analysis: DomainError with -7.5: ...
 ↻ connection attempt 1 failed, retrying: connection reset by peer ...
-summary: 4 built, 0 up to date, 2 errored, 1 blocked
+summary: 5 built, 0 up to date, 3 errored, 1 blocked
 ```
 
 The summary does not count `roots` as errored: with `:trim`, it is built from the branches
@@ -49,18 +50,25 @@ that succeeded.
 | `read_target(:roots)` | `[2.0, 3.0]`: `:trim` left out the branch for `-1.0` |
 | `read_target(:value_text)` | `"no value"` |
 | `read_target(:connection)` | `"connected"`, on the second attempt |
-| `errored_targets()` | the failures, with their errors: `roots` and its failed branch, `value` and `strict` |
-| `target_traceback(:strict)` | the failure's stack frames, from `checked_sqrt` inward |
-| `pick_errors()` | interactively browse failed targets, inspect stacktraces (`Enter`/`Esc`/`q`), and print or log them (`p`/`l`/`b`) |
+| `errored_targets()` | the failures, with their errors: `analysis`, `roots` and its failed branch, `value`, and `strict` |
+| `target_traceback(:analysis)` | the multi-step failure's stack frames (`checked_sqrt` → `scale_element` → `normalize_series` → `analyze_series`) |
+| `pick_errors()` | interactively browse failed targets, inspect stacktraces (`Enter`/`Esc`/`q`), debug or rerun (`d`/`r`), and print or log them (`p`/`l`/`b`) |
 | `target_workspace("roots/9ce1146a")` | the arguments of a failed branch: `(inputs = -1.0,)`; take the branch's name from `errored_targets()` |
-| `rerun_target(:strict)` | runs `strict` again in your session, with the same arguments and seed, so you can debug it, e.g. with Debugger.jl or Infiltrator.jl |
+| `rerun_target(:analysis)` | runs `analysis` again in your session, with the same arguments and seed, so you can debug it (e.g. with `@infiltrate`) |
+| `debug_target(:analysis)` | with `using Debugger` (or `using Infiltrator`), replays `analysis` directly in `debug>` (trace-guided `break_on(:error)`) or `infil>` |
 
-## Interactive error picker
+## Interactive error picker & debugging
 
 When several targets fail in one run, [`pick_errors`](@ref) opens a terminal picker to
-inspect each failure's stacktrace without flooding the console, and lets you print or log
-all stacktraces (to `.targets.log` by default) on exit. Set `error_viewer = "picker"` in
+inspect each failure's stacktrace without flooding the console, rerun (`r`) or launch
+[`debug_target`](@ref) (`d`) on the selected failure, and print or log all stacktraces (to
+`.targets.log` by default) on exit. Set `error_viewer = "picker"` in
 `LocalPreferences.toml` to open it automatically after builds that finish with errors.
+
+Try `analysis` with `Debugger.jl` (`using Debugger; debug_target(:analysis)`)—under the
+default `debugger_compile = "trace_guided"`, `preprocess_series` runs compiled while
+`break_on(:error)` traps right inside `scale_element` with `idx`, `val`, and `mean_val`
+ready to inspect.
 
 ```@raw html
 <AsciinemaPlayer src="/casts/errors-picker.cast" />
