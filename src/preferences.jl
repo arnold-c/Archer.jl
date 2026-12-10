@@ -8,6 +8,11 @@ const ON_OUTDATED = (:warn, :error, :ignore)
 const ON_CACHE = (:ask, :restore, :warn, :error)
 const MCMC_REPORTER_FALLBACKS = ("plain", "term", "logging", "none")
 const NOTIFY_MODES = (:off, :auto, :osc9, :osc777, :osc99, :bell)
+const ERROR_VIEWER_MODES = (:none, :picker, :print, :log, :both)
+const ERROR_VIEWER_LAYOUTS = (:fullscreen, :horizontal, :vertical)
+const ERROR_VIEWER_ON_EXIT = (:ask, :none, :print, :log, :both)
+const DEFAULT_ERROR_VIEWER_SPLIT = 0.4
+const DEFAULT_ERROR_LOG = ".targets.log"
 
 function pref_bool(key::AbstractString, default::Bool)
     val = Preferences.load_preference(@__MODULE__, key, default)
@@ -213,4 +218,116 @@ function notify_min_seconds_preference()
     throw(ArgumentError(
         "the `notify_min_seconds` preference of Archer must be a non-negative number, got `$(repr(val))`",
     ))
+end
+
+function check_error_viewer(mode::Symbol)
+    mode in ERROR_VIEWER_MODES && return mode
+    throw(ArgumentError(
+        "error_viewer must be one of $(join(repr.(ERROR_VIEWER_MODES), ", ")), got `$(repr(mode))`",
+    ))
+end
+
+"""
+    error_viewer_preference() -> Symbol
+
+What [`make_targets`](@ref) does with failed targets when a build finishes with
+errors (for example with `keep_going = true` or `error = :continue`): the
+`error_viewer` preference of Archer (e.g. in `LocalPreferences.toml`), `:none`
+(the default), `:picker`, `:print`, `:log`, or `:both`.
+"""
+error_viewer_preference() = Symbol(
+    pref_string_in("error_viewer", "none", String.(ERROR_VIEWER_MODES)),
+)
+
+function check_error_viewer_layout(layout::Symbol)
+    layout in ERROR_VIEWER_LAYOUTS && return layout
+    throw(ArgumentError(
+        "layout must be one of $(join(repr.(ERROR_VIEWER_LAYOUTS), ", ")), got `$(repr(layout))`",
+    ))
+end
+
+"""
+    error_viewer_layout_preference() -> Symbol
+
+The default layout of [`pick_errors`](@ref): the `error_viewer_layout`
+preference of Archer (`:fullscreen`, `:horizontal`, or `:vertical`), else
+`:fullscreen`.
+"""
+error_viewer_layout_preference() = Symbol(
+    pref_string_in("error_viewer_layout", "fullscreen", String.(ERROR_VIEWER_LAYOUTS)),
+)
+
+function check_error_viewer_split(ratio::Real)
+    if !(ratio isa Bool) && isfinite(ratio) && 0.1 <= ratio <= 0.9
+        return Float64(ratio)
+    end
+    throw(ArgumentError(
+        "split must be a number between 0.1 and 0.9, got `$(repr(ratio))`",
+    ))
+end
+
+"""
+    error_viewer_split_preference() -> Float64
+
+The fraction of the terminal given to the target list in `:horizontal` or
+`:vertical` split layout: the `error_viewer_split` preference of Archer (between
+`0.1` and `0.9`), else `0.4`.
+"""
+function error_viewer_split_preference()
+    val = Preferences.load_preference(
+        @__MODULE__,
+        "error_viewer_split",
+        DEFAULT_ERROR_VIEWER_SPLIT,
+    )
+    (val isa Real && !(val isa Bool) && isfinite(val) && 0.1 <= val <= 0.9) &&
+        return Float64(val)
+    throw(ArgumentError(
+        "the `error_viewer_split` preference of Archer must be a number between 0.1 and 0.9, got `$(repr(val))`",
+    ))
+end
+
+function check_error_viewer_on_exit(mode::Symbol)
+    mode in ERROR_VIEWER_ON_EXIT && return mode
+    throw(ArgumentError(
+        "on_exit must be one of $(join(repr.(ERROR_VIEWER_ON_EXIT), ", ")), got `$(repr(mode))`",
+    ))
+end
+
+"""
+    error_viewer_on_exit_preference() -> Symbol
+
+What [`pick_errors`](@ref) does when the user exits: the `error_viewer_on_exit`
+preference of Archer (`:ask`, `:none`, `:print`, `:log`, or `:both`), else
+`:ask`.
+"""
+error_viewer_on_exit_preference() = Symbol(
+    pref_string_in("error_viewer_on_exit", "ask", String.(ERROR_VIEWER_ON_EXIT)),
+)
+
+"""
+    resolve_error_log_path(path, root) -> String
+
+Resolve an error log file `path` (expanding `~`, and resolving relative paths
+against `root`, or `project_root()` when `root === nothing`).
+"""
+function resolve_error_log_path(path::AbstractString, root::Union{Nothing, AbstractString})
+    isempty(strip(path)) && throw(ArgumentError("error_log path must not be empty"))
+    expanded = expanduser(String(path))::String
+    isabspath(expanded) && return normpath(expanded)
+    base = root === nothing ? project_root() : String(root)
+    return normpath(joinpath(base, expanded))
+end
+
+"""
+    error_log_preference(root = nothing) -> String
+
+Path where error stacktraces are logged: the `error_log` preference of Archer
+(relative to `root` if not absolute), else `".targets.log"` in `root`.
+"""
+function error_log_preference(root::Union{Nothing, AbstractString} = nothing)
+    path = pref_path("error_log", DEFAULT_ERROR_LOG)
+    isempty(strip(path)) && throw(
+        ArgumentError("the `error_log` preference of Archer must not be empty"),
+    )
+    return resolve_error_log_path(path, root)
 end

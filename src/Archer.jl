@@ -168,6 +168,9 @@ include("fuzzy.jl")
 include("picker.jl")
 export pick_targets
 
+include("error_picker.jl")
+export pick_errors
+
 include("macros.jl")
 export @pipeline, @targets, @target, @quarto_target, @map_targets, @replicate_targets, Fragment
 export read_target, @load_targets, target_manifest, invalidate_targets, delete_targets, prune_targets, destroy_target_store

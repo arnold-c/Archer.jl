@@ -305,6 +305,10 @@ chosen_keep_going(keep_going) = keep_going === nothing ?
 "`notify` as given to `make_targets`, or from the `notify` preference when it is `nothing` (only then is the preference read)."
 chosen_notify(notify) = notify === nothing ? notify_preference() : check_notify(notify)
 
+"`error_viewer` as given to `make_targets`, or from the `error_viewer` preference when it is `nothing`."
+chosen_error_viewer(viewer) =
+    viewer === nothing ? error_viewer_preference() : check_error_viewer(viewer)
+
 """
     make_targets(p::Pipeline; names = nothing, force = false, store = default_store_path(),
              root = nothing, keep_going = nothing, track_manifest = false,
@@ -328,6 +332,12 @@ default) or `"continue"` (keep going). Set it for a project in
 [Archer]
 on_error = "continue"
 ```
+
+When a run finishes with errors, `error_viewer` (or the `error_viewer`
+preference, default `"none"`) decides how to present their full stacktraces:
+`:picker` opens [`pick_errors`](@ref) in an interactive terminal, `:print`
+writes them to `io`, `:log` writes them to `error_log` (default `.targets.log`
+in `root`), and `:both` does both.
 
 Targets that need no build never wait for a job: every target that is up to
 date is reported before the first job starts, and a target whose upstream was
@@ -426,8 +436,11 @@ function build_pipeline(p::Pipeline;
     prefetch::Union{Nothing, Integer} = nothing,
     check_mutation::Bool = false,
     io::IO = stdout,
+    input::IO = stdin,
     progress::Union{Symbol, BuildDisplay} = :auto,
     notify::Union{Nothing, Bool, Symbol} = nothing,
+    error_viewer::Union{Nothing, Symbol} = nothing,
+    error_log::Union{Nothing, AbstractString} = nothing,
     observe::Function = ctx -> nothing,
     owner::Union{
         Nothing,
@@ -437,6 +450,7 @@ function build_pipeline(p::Pipeline;
     exec = executor === nothing ? TaskExecutor(chosen_jobs(jobs)) : executor
     continues = chosen_keep_going(keep_going)
     notify_mode = chosen_notify(notify)
+    viewer_mode = chosen_error_viewer(error_viewer)
     min_notify = notify_mode === :off ? 0.0 : notify_min_seconds_preference()
     slots = capacity(exec)
     lookahead = prefetch === nothing ? slots : Int(prefetch)
@@ -544,6 +558,14 @@ function build_pipeline(p::Pipeline;
                 rootdir,
                 owner,
                 time() - t0,
+            )
+            handle_build_errors(
+                ctx,
+                sm;
+                error_viewer = viewer_mode,
+                error_log,
+                input,
+                io,
             )
             return sm
         catch e
@@ -702,11 +724,14 @@ function make_targets_fresh(
     io::IO = stdout,
     progress::Union{Symbol, BuildDisplay} = :auto,
     notify::Union{Nothing, Bool, Symbol} = nothing,
+    error_viewer::Union{Nothing, Symbol} = nothing,
+    error_log::Union{Nothing, AbstractString} = nothing,
 )
     progress isa Symbol ||
         throw(ArgumentError("`fresh = true` requires `progress` to be a Symbol (`:auto`, `:live`, or `:lines`)"))
     check_progress(progress)
     notify_mode = chosen_notify(notify)
+    viewer_mode = chosen_error_viewer(error_viewer)
     notify_mode === :off || notify_min_seconds_preference()
     summary_path = tempname()
     store_path = store isa Store ? store.root : String(store)
@@ -714,6 +739,7 @@ function make_targets_fresh(
     cache_dir_arg = cache isa LocalTargetCache ?
         cache.root :
         (cache_dir === nothing ? nothing : String(cache_dir))
+    error_log_arg = error_log === nothing ? nothing : String(error_log)
     program = """
     using Archer
     summary = make_targets(;
@@ -732,6 +758,8 @@ function make_targets_fresh(
         check_mutation = $(repr(check_mutation)),
         progress = $(repr(progress)),
         notify = $(repr(notify_mode)),
+        error_viewer = $(repr(viewer_mode)),
+        error_log = $(repr(error_log_arg)),
     )
     Archer.write_summary($(repr(summary_path)), summary)
     """
