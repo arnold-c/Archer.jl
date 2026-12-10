@@ -292,6 +292,7 @@ mutable struct ErrorViewer
     mode::Symbol       # :list or :detail
     scroll::Int        # 0-based line offset in stacktrace view/preview
     last_entry::Int    # index into entries for scroll tracking
+    last_key::String   # human-readable badge of the last navigation/action key
 end
 
 function ErrorViewer(
@@ -303,7 +304,36 @@ function ErrorViewer(
     labels = [error_list_label(e) for e in entries]
     finder = Finder(labels; multiple = false, height = max(list_height, 1))
     first_idx = isempty(entries) ? 0 : 1
-    return ErrorViewer(entries, finder, layout, split, :list, 0, first_idx)
+    return ErrorViewer(entries, finder, layout, split, :list, 0, first_idx, "")
+end
+
+function viewer_key_badge(key::Union{Char, Symbol}, outcome::Symbol, mode::Symbol)
+    outcome === :debug && return "[d: debug (break_on(:error))]"
+    outcome === :step_debug && return "[s: step (failing_frame)]"
+    outcome === :rerun && return "[r: rerun]"
+    outcome === :exit && return (key === :escape ? "[Esc: exit]" : "[q: exit]")
+    key === :enter && return "[Enter]"
+    key === :escape && return "[Esc]"
+    key === :half_page_down && return "[Ctrl-D]"
+    key === :half_page_up && return "[Ctrl-U]"
+    key === :scroll_down && return "[Ctrl-E]"
+    key === :scroll_up && return "[Ctrl-Y]"
+    key === :pagedown && return "[PgDn]"
+    key === :pageup && return "[PgUp]"
+    key === :up && return "[↑]"
+    key === :down && return "[↓]"
+    key === :clear_query && return "[Ctrl-W]"
+    if mode === :detail && key isa Char && key in ('j', 'k', 'g', 'G')
+        return "[$key]"
+    end
+    return ""
+end
+
+function picker_key_flash_seconds()
+    raw = get(ENV, "ARCHER_PICKER_KEY_FLASH", "")
+    isempty(raw) && return 0.0
+    val = tryparse(Float64, raw)
+    return (val !== nothing && isfinite(val) && val > 0) ? val : 0.0
 end
 
 function sync_selected_entry!(v::ErrorViewer)
@@ -554,7 +584,8 @@ function render_detail_fullscreen(
         i <= length(lines) && print_viewer_line(io, lines[i], w)
     end
     print(io, "\n")
-    print_status_bar(io, " $(entry.key)", "$(badge) ", w)
+    status_left = isempty(v.last_key) ? " $(entry.key)" : " $(entry.key) │ $(v.last_key)"
+    print_status_bar(io, status_left, "$(badge) ", w)
     return 3 + body_h
 end
 
@@ -580,9 +611,12 @@ function render_list_fullscreen(
         k <= length(f.matches) && render_row(io, f, k, cols)
     end
     print(io, "\n")
+    status_left = isempty(v.last_key) ?
+        " $count failed targets" :
+        " $count failed targets │ $(v.last_key)"
     print_status_bar(
         io,
-        " $count failed targets",
+        status_left,
         "enter: inspect · esc: exit ",
         w,
     )
@@ -658,7 +692,10 @@ function render_split_horizontal(
         end
     end
     print(io, "\n")
-    print_status_bar(io, " $count failed targets (horizontal split)", "$(badge) ", w)
+    status_left = isempty(v.last_key) ?
+        " $count failed targets (horizontal split)" :
+        " $count failed targets (horizontal split) │ $(v.last_key)"
+    print_status_bar(io, status_left, "$(badge) ", w)
     return n_printed + 1
 end
 
@@ -743,7 +780,10 @@ function render_split_vertical(
         di <= length(detail_lines) && print_viewer_line(io, detail_lines[di], right_w)
     end
     print(io, "\n")
-    print_status_bar(io, " $count failed targets (vertical split)", "$(badge) ", w)
+    status_left = isempty(v.last_key) ?
+        " $count failed targets (vertical split)" :
+        " $count failed targets (vertical split) │ $(v.last_key)"
+    print_status_bar(io, status_left, "$(badge) ", w)
     return 3 + body_h
 end
 
@@ -817,22 +857,33 @@ function prompt_error_exit_action(input::IO, io::IO)
     )
     flush(io)
     action = :none
+    chosen_label = ""
     while true
         key = read_viewer_key(input)
         if key === 'p' || key === 'P'
             action = :print
+            chosen_label = "p"
             break
         elseif key === 'l' || key === 'L'
             action = :log
+            chosen_label = "l"
             break
         elseif key === 'b' || key === 'B'
             action = :both
+            chosen_label = "b"
             break
         elseif key === 'q' || key === 'Q' || key === :enter || key === :escape ||
                key === :cancel || key === :eof
             action = :none
+            chosen_label = key === 'q' || key === 'Q' ? "q" : ""
             break
         end
+    end
+    flash = picker_key_flash_seconds()
+    if flash > 0 && !isempty(chosen_label)
+        printstyled(io, chosen_label; color = :yellow, bold = true)
+        flush(io)
+        sleep(flash)
     end
     print(io, "\r\e[J")
     flush(io)
@@ -924,6 +975,7 @@ function run_error_picker(
         !ERROR_VIEWER_NON_TTY[] &&
         error("picking errors needs an interactive terminal, but stdin is not one")
     full_screen = is_terminal(io)
+    flash = picker_key_flash_seconds()
     rows, cols = displaysize(io)
     v = ErrorViewer(entries; layout, split, list_height = max(rows - 3, 1))
     outcome = :cancel
@@ -934,13 +986,15 @@ function run_error_picker(
                     while true
                         rows, cols = displaysize(io)
                         draw_viewer(io, v, rows, cols; full_screen)
-                        res = handle_viewer_key!(
-                            v,
-                            read_viewer_key(input),
-                            rows,
-                            cols;
-                            full_screen,
-                        )
+                        key = read_viewer_key(input)
+                        prev_mode = v.mode
+                        res = handle_viewer_key!(v, key, rows, cols; full_screen)
+                        badge = viewer_key_badge(key, res, prev_mode)
+                        isempty(badge) || (v.last_key = badge)
+                        if res !== :continue && res !== :cancel && flash > 0
+                            draw_viewer(io, v, rows, cols; full_screen)
+                            sleep(flash)
+                        end
                         res === :continue && continue
                         return res
                     end

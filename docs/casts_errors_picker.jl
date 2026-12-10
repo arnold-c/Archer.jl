@@ -69,12 +69,14 @@ function main()
     master_io = Base.TTY(RawFD(master_fd_int))
     slave_fd = RawFD(slave_fd_int)
 
-    # Use the resolved Julia binary directly (avoids juliaup version banners) and
-    # disable auto-precompilation inside the recorded REPL (already precompiled).
+    # Use the resolved Julia binary directly (avoids juliaup version banners),
+    # disable auto-precompilation inside the recorded REPL, and briefly flash
+    # action keys (`[d: debug]`, `[s: step]`, `[q: exit]`) before screen changes.
     child_cmd = addenv(
         `$julia_bin --project=. --threads=4,1 --startup-file=no -i --banner=no`,
         "JULIA_PKG_PRECOMPILE_AUTO" => "0",
         "JULIAUP_UPDATE_CHECK" => "0",
+        "ARCHER_PICKER_KEY_FLASH" => "0.9",
     )
     proc = run(
         pipeline(child_cmd; stdin = slave_fd, stdout = slave_fd, stderr = slave_fd);
@@ -188,13 +190,15 @@ function main()
         clear_buf!()
         send_raw("\r")
         wait_for("esc: back")
-        sleep(2.0)
-        send_raw("\x04") # Ctrl-D: half-page down
-        sleep(1.4)
+        sleep(1.8)
         send_raw("\x05") # Ctrl-E: scroll down one line
-        sleep(0.9)
+        sleep(1.1)
+        send_raw("\x05") # Ctrl-E: scroll down one more line
+        sleep(1.1)
+        send_raw("\x04") # Ctrl-D: half-page down
+        sleep(1.5)
         send_raw("\x19") # Ctrl-Y: scroll up one line
-        sleep(0.9)
+        sleep(1.1)
         send_raw("\x15") # Ctrl-U: half-page up
 
         # 4. Press `d` -> Debugger.jl with `break_on(:error)` and `trace_guided`

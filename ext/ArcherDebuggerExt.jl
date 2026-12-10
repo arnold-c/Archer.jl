@@ -57,6 +57,8 @@ function Archer.run_target_debugger(
             "Debugging target `$key` with Debugger.jl " *
                 "(compile = :$compile, stop = :$stop; type `q` to quit)...",
         )
+        flash = Archer.picker_key_flash_seconds()
+        flash > 0 && sleep(flash)
         return Debugger.RunDebugger(frame; initial_continue)
     finally
         temp_bp === nothing || JI.remove(temp_bp)
