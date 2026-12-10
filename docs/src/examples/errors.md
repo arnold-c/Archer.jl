@@ -77,7 +77,7 @@ to inspect `idx`, `val`, and `mean_val`. Then try `model_fit` with `s`
 before it throws.
 
 ```@raw html
-<AsciinemaPlayer src="/casts/errors-picker.cast" />
+<AsciinemaPlayer src="/casts/errors-picker.cast" :idleTimeLimit="3" />
 ```
 
 ## Fix it

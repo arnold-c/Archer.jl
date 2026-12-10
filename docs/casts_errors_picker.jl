@@ -52,11 +52,12 @@ end
 function main()
     size_str = isempty(ARGS) ? "100x26" : ARGS[1]
     rows, cols = parse_size(size_str)
+    julia_bin = first(Base.julia_cmd().exec)
 
-    # Ensure Debugger.jl is reachable before opening the cast
+    # Ensure Debugger.jl is reachable and precompiled before opening the cast
     check = run(
         ignorestatus(
-            `julia --project=. --startup-file=no -e "Base.find_package(\"Debugger\") === nothing && exit(1)"`,
+            `$julia_bin --project=. --startup-file=no -e "Base.find_package(\"Debugger\") === nothing && exit(1)"`,
         ),
     )
     success(check) || error(
@@ -68,7 +69,13 @@ function main()
     master_io = Base.TTY(RawFD(master_fd_int))
     slave_fd = RawFD(slave_fd_int)
 
-    child_cmd = `julia --project=. --threads=4,1 --startup-file=no -i --banner=no`
+    # Use the resolved Julia binary directly (avoids juliaup version banners) and
+    # disable auto-precompilation inside the recorded REPL (already precompiled).
+    child_cmd = addenv(
+        `$julia_bin --project=. --threads=4,1 --startup-file=no -i --banner=no`,
+        "JULIA_PKG_PRECOMPILE_AUTO" => "0",
+        "JULIAUP_UPDATE_CHECK" => "0",
+    )
     proc = run(
         pipeline(child_cmd; stdin = slave_fd, stdout = slave_fd, stderr = slave_fd);
         wait = false,
@@ -141,7 +148,7 @@ function main()
         return nothing
     end
 
-    function type_text(text::AbstractString; delay::Float64 = 0.045)
+    function type_text(text::AbstractString; delay::Float64 = 0.075)
         for c in text
             write(master_io, string(c))
             flush(master_io)
@@ -150,10 +157,17 @@ function main()
         return nothing
     end
 
-    function send_cmd(cmd::AbstractString, expect::AbstractString; pause::Float64 = 0.8)
+    function send_cmd(
+        cmd::AbstractString,
+        expect::AbstractString;
+        pause::Float64 = 1.6,
+        before_enter::Float64 = 0.45,
+    )
         sleep(pause)
-        clear_buf!()
         type_text(cmd)
+        sleep(before_enter)
+        # Clear AFTER typing so `wait_for(expect)` never matches the echoed prompt.
+        clear_buf!()
         send_raw("\r")
         wait_for(expect)
         return nothing
@@ -163,80 +177,80 @@ function main()
         wait_for("julia>")
 
         # 1. Load Archer + Debugger and run the errors_macros pipeline
-        send_cmd("using Archer, Debugger", "julia>"; pause = 0.4)
-        send_cmd("make_targets(pipeline = :errors_macros, force = true)", "julia>"; pause = 0.5)
+        send_cmd("using Archer, Debugger", "julia>"; pause = 0.7)
+        send_cmd("make_targets(pipeline = :errors_macros, force = true)", "julia>"; pause = 1.0)
 
         # 2. Open pick_errors() on the broken targets
-        send_cmd("pick_errors(pipeline = :errors_macros)", "Errors>"; pause = 0.9)
+        send_cmd("pick_errors(pipeline = :errors_macros)", "Errors>"; pause = 1.6)
 
-        # 3. Inspect `analysis` (25-frame nested stacktrace) and scroll with vim keys
-        sleep(0.9)
+        # 3. Inspect `analysis` (25-frame nested stacktrace) and scroll slowly with vim keys
+        sleep(1.8)
         clear_buf!()
         send_raw("\r")
         wait_for("esc: back")
-        sleep(1.0)
+        sleep(2.0)
         send_raw("\x04") # Ctrl-D: half-page down
-        sleep(0.8)
-        send_raw("\x05") # Ctrl-E: scroll down
-        sleep(0.5)
-        send_raw("\x19") # Ctrl-Y: scroll up
-        sleep(0.5)
+        sleep(1.4)
+        send_raw("\x05") # Ctrl-E: scroll down one line
+        sleep(0.9)
+        send_raw("\x19") # Ctrl-Y: scroll up one line
+        sleep(0.9)
         send_raw("\x15") # Ctrl-U: half-page up
 
         # 4. Press `d` -> Debugger.jl with `break_on(:error)` and `trace_guided`
-        sleep(0.8)
+        sleep(1.8)
         clear_buf!()
         send_raw("d")
         wait_for("1|debug>")
-        send_cmd("up", "2|debug>"; pause = 1.0)
-        send_cmd("up", "3|debug>"; pause = 0.9)
-        send_cmd("fr", "3|debug>"; pause = 0.9)
-        send_cmd("q", "Press any key"; pause = 1.2)
+        send_cmd("up", "2|debug>"; pause = 2.0, before_enter = 0.5)
+        send_cmd("up", "3|debug>"; pause = 1.8, before_enter = 0.5)
+        send_cmd("fr", "3|debug>"; pause = 1.8, before_enter = 0.5)
+        send_cmd("q", "Press any key"; pause = 2.4, before_enter = 0.4)
 
         # Single keystroke returns straight to `pick_errors()`
-        sleep(0.6)
+        sleep(1.2)
         clear_buf!()
         send_raw(" ")
         wait_for("esc: back")
 
         # 5. Return to list (`Esc`), fuzzy-filter to `model_fit`, and step-debug (`s`)
-        sleep(0.6)
+        sleep(1.2)
         clear_buf!()
         send_raw("\e")
         wait_for("Errors>")
-        sleep(0.6)
-        type_text("mod"; delay = 0.14)
-        sleep(0.6)
+        sleep(1.3)
+        type_text("mod"; delay = 0.22)
+        sleep(1.2)
         clear_buf!()
         send_raw("\r")
         wait_for("esc: back")
 
         # Press `s` -> `stop = :failing_frame` (pauses at entry of `check_invertible` before throw)
-        sleep(0.9)
+        sleep(1.8)
         clear_buf!()
         send_raw("s")
         wait_for("1|debug>")
-        send_cmd("n", "1|debug>"; pause = 0.9)
-        send_cmd("n", "1|debug>"; pause = 0.9)
-        send_cmd("fr", "1|debug>"; pause = 0.9)
-        send_cmd("bt", "1|debug>"; pause = 1.0)
-        send_cmd("q", "Press any key"; pause = 1.2)
+        send_cmd("n", "1|debug>"; pause = 2.0, before_enter = 0.5)
+        send_cmd("n", "1|debug>"; pause = 1.8, before_enter = 0.5)
+        send_cmd("fr", "1|debug>"; pause = 1.8, before_enter = 0.5)
+        send_cmd("bt", "1|debug>"; pause = 2.0, before_enter = 0.5)
+        send_cmd("q", "Press any key"; pause = 2.4, before_enter = 0.4)
 
         # Single keystroke returns to picker, then `q` -> exit prompt -> `l` to log `.targets.log`
-        sleep(0.6)
+        sleep(1.2)
         clear_buf!()
         send_raw(" ")
         wait_for("esc: back")
-        sleep(0.6)
+        sleep(1.2)
         clear_buf!()
         send_raw("q")
         wait_for("On exit:")
-        sleep(0.9)
+        sleep(1.8)
         clear_buf!()
         send_raw("l")
         wait_for("julia>")
 
-        sleep(0.9)
+        sleep(1.8)
         send_raw("\x04")
         wait(proc)
         wait(reader)

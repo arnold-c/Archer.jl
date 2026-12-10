@@ -19,7 +19,12 @@ struct Cast
     project::String
     command::Cmd
     size::String # columns x rows
+    idle_time_limit::Float64
 end
+Cast(name, project, command, size) = Cast(name, project, command, size, 1.0)
+
+"The resolved `julia` binary (bypasses `juliaup` shims and version-check banners)."
+const JULIA_BIN = first(Base.julia_cmd().exec)
 
 """
     julia_cast(name, project, shown, code, args...; size)
@@ -28,7 +33,7 @@ Julia running `code` (with `args`) in `project`, with threads and an interactive
 for the footer. It first prints `shown`, the command as a reader would type it.
 """
 function julia_cast(name, project, shown, code, args...; size = "100x16")
-    julia = `julia --project=. --threads=4,1 --startup-file=no`
+    julia = `$JULIA_BIN --project=. --threads=4,1 --startup-file=no`
     return Cast(name, project, `$julia -e "println($(repr(shown))); $code" $args`, size)
 end
 
@@ -54,7 +59,7 @@ samplers_cast(mode; size = "100x24") = julia_cast(
 "The `errors_macros` build followed by a scripted `pick_errors` + `Debugger.jl` walkthrough."
 function errors_picker_cast(; size = "100x26")
     driver = joinpath(@__DIR__, "casts_errors_picker.jl")
-    return Cast("errors-picker", EXAMPLES, `julia --startup-file=no $driver $size`, size)
+    return Cast("errors-picker", EXAMPLES, `$JULIA_BIN --startup-file=no $driver $size`, size, 3.0)
 end
 
 const CASTS = [
@@ -78,14 +83,22 @@ const CASTS = [
 function prepare(project)
     println("Preparing ", relpath(project, REPO))
     code = "using Pkg; Pkg.instantiate(); Pkg.precompile()"
-    run(`julia --project=$project --startup-file=no -e $code`)
+    run(`$JULIA_BIN --project=$project --startup-file=no -e $code`)
+    if project == EXAMPLES
+        # Also warm `ArcherDebuggerExt` + `ArcherExamples` so `errors-picker` never prints precompile output.
+        warm = """
+        using Archer, ArcherExamples
+        Base.find_package("Debugger") !== nothing && @eval using Debugger
+        """
+        run(pipeline(`$JULIA_BIN --project=$project --threads=4,1 --startup-file=no -e $warm`; stdout = devnull, stderr = devnull))
+    end
     return nothing
 end
 
 function record(cast::Cast)
     out = joinpath(CASTS_DIR, cast.name * ".cast")
     println("Recording ", cast.name, " into ", relpath(out, REPO))
-    asciinema = `asciinema rec --overwrite --return --idle-time-limit 1
+    asciinema = `asciinema rec --overwrite --return --idle-time-limit $(cast.idle_time_limit)
         --window-size $(cast.size) --title $(cast.name)
         --command $(Base.shell_escape(cast.command)) $out`
     cd(() -> run(asciinema), cast.project)
