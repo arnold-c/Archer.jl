@@ -56,7 +56,7 @@ that succeeded.
 | `pick_errors()` | interactively browse failed targets, inspect stacktraces (`Enter`/`Esc`/`q`), debug (`d`), step-debug (`s`), or rerun (`r`), and print or log them (`p`/`l`/`b`) |
 | `target_workspace("roots/9ce1146a")` | the arguments of a failed branch: `(inputs = -1.0,)`; take the branch's name from `errored_targets()` |
 | `rerun_target(:analysis)` | runs `analysis` again in your session, with the same arguments and seed, so you can debug it (e.g. with `@infiltrate`) |
-| `debug_target(:analysis)` | with `using Debugger` (or `using Infiltrator`), replays `analysis` in `debug>` (trace-guided `break_on(:error)`) or `infil>` |
+| `debug_target(:analysis)` | with `using Debugger`, replays `analysis` in `debug>` (trace-guided `break_on(:error)`) |
 | `debug_target(:model_fit; stop = :failing_frame)` | pauses at entry to `check_invertible` *before* it throws so you can step line-by-line (`n`/`s`/`fr`/`bt`) through `diag_vals`, `min_diag`, `col_stds`, and `gram` |
 
 ## Interactive error picker & debugging

@@ -13,7 +13,6 @@ const ERROR_VIEWER_LAYOUTS = (:fullscreen, :horizontal, :vertical)
 const ERROR_VIEWER_ON_EXIT = (:ask, :none, :print, :log, :both)
 const DEFAULT_ERROR_VIEWER_SPLIT = 0.4
 const DEFAULT_ERROR_LOG = ".targets.log"
-const DEBUGGER_BACKENDS = (:auto, :debugger, :infiltrator)
 const DEBUGGER_COMPILE_MODES = (:trace_guided, :user_only, :all_interpreted, :all_compiled)
 const DEBUGGER_STOP_MODES = (:error, :failing_frame, :entry)
 
@@ -343,24 +342,6 @@ in target hashes: the `hash_debug_macros` preference of Archer (default
 `false`, so adding or removing them does not trigger rebuilds).
 """
 hash_debug_macros_preference() = pref_bool("hash_debug_macros", false)
-
-function check_debugger_backend(backend::Symbol)
-    backend in DEBUGGER_BACKENDS && return backend
-    throw(ArgumentError(
-        "backend must be one of $(join(repr.(DEBUGGER_BACKENDS), ", ")), got `$(repr(backend))`",
-    ))
-end
-
-"""
-    debugger_preference() -> Symbol
-
-Which interactive debugger [`debug_target`](@ref) uses when `backend` is not
-passed: the `debugger` preference of Archer (`:auto` default, `:debugger`, or
-`:infiltrator`).
-"""
-debugger_preference() = Symbol(
-    pref_string_in("debugger", "auto", String.(DEBUGGER_BACKENDS)),
-)
 
 function check_debugger_compile(mode::Symbol)
     mode in DEBUGGER_COMPILE_MODES && return mode

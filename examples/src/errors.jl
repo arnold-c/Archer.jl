@@ -103,7 +103,7 @@ end
     analyze_series(xs)
 
 Deeply nested multi-step helper for exercising `pick_errors` full-screen
-stacktrace scrolling and `debug_target` (`Debugger.jl` / `Infiltrator.jl`).
+stacktrace scrolling and `debug_target` (`Debugger.jl`).
 `preprocess_series` finishes normally (and stays compiled under
 `debugger_compile = "trace_guided"`) before the nested analysis chain
 (`run_analysis_stages` → `evaluate_stage` → `evaluate_fold` → `score_batch` →

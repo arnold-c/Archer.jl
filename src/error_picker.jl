@@ -996,8 +996,8 @@ stacktrace view:
 
 - `Esc` returns to the list of broken targets;
 - `d` suspends the picker and launches [`debug_target`](@ref) on the target
-  (using `Debugger.jl` or `Infiltrator.jl` if loaded), returning to the picker
-  when you exit the debugger;
+  (using `Debugger.jl` if loaded), returning to the picker when you exit the
+  debugger;
 - `s` suspends the picker and launches `debug_target(...; stop = :failing_frame)`
   so you pause at entry to the failing function *before* it throws and can step
   with `n`/`s`/`c`;
@@ -1345,7 +1345,7 @@ end
 
         res_d, out_d = run_picker("bet\rd q" * "q"; pipeline_obj = p)
         @test res_d === :none
-        @test occursin("no interactive debugger is loaded", out_d)
+        @test occursin("Debugger.jl is not loaded", out_d)
 
         @test_call pick_errors(;
             store,

@@ -146,7 +146,7 @@ pick_errors()                  # interactive terminal viewer for browsing all fa
 target_workspace(:model)       # the arguments it failed with, as a NamedTuple
 @target_workspace model        # the same, assigned to variables named after them
 rerun_target(:model)           # call its current function on those arguments, in this session
-debug_target(:model)           # replay under Debugger.jl or Infiltrator.jl (via extension)
+debug_target(:model)           # replay under Debugger.jl (via ArcherDebuggerExt)
 ```
 
 When multiple targets fail (for example under `keep_going = true` or `error = :continue`),
@@ -160,28 +160,28 @@ step-debug from entry to the failing function (`stop = :failing_frame`), `r` to 
 preview. On exit you can print all stacktraces to `stdout` (`p`), write them as plain text
 to `./.targets.log` (`l`), do both (`b`), or just quit (`q`/`Enter`).
 
-### Interactive debugging (`Debugger.jl` and `Infiltrator.jl`)
+### Interactive debugging (`Debugger.jl` and `@infiltrate`)
 
 [`debug_target`](@ref) replays a failed target on its saved workspace arguments, seed, and
-project root via optional package extensions (zero cost unless loaded):
+project root via `ArcherDebuggerExt` (loaded automatically on `using Debugger`, zero cost
+otherwise):
 
-- **`using Debugger`**: activates `ArcherDebuggerExt` and enters the target directly without
-  editing source code. By default `debugger_compile = "trace_guided"` compiles every loaded
-  module except the target's script module and the specific user methods recorded in
-  [`target_traceback`](@ref), so unrelated helpers and packages run at native speed while
-  the failing call chain is interpreted. Other compilation modes are `"user_only"`,
-  `"all_interpreted"`, and `"all_compiled"`.
-  Because `break_on(:error)` pauses *after* an uncaught throw (allowing inspection via `bt`,
-  `up`/`down`, `fr`, and `` ` ``, but not stepping forward), pass `stop = :failing_frame`
-  (or press `s` in [`pick_errors`](@ref)) to set a temporary breakpoint at the entry of the
-  innermost failing user function so you can step with `n`/`s`/`u`/`c`, or `stop = :entry`
-  to pause at the start of the target.
-- **`using Infiltrator`**: activates `ArcherInfiltratorExt` and drops into `infil>` at
-  native speed with the saved workspace arguments, seed, error, traceback, and `_rerun()`
-  bound as locals. You can also place `@infiltrate` (or `@bp`) directly in your functions
-  and press `r` in [`pick_errors`](@ref) (or call [`rerun_target`](@ref)); by default
-  `@infiltrate`, `@exfiltrate`, and `@bp` are ignored when hashing target code so adding or
-  removing them does not trigger rebuilds.
+- **`using Debugger`**: enters the target directly without editing source code. By default
+  `debugger_compile = "trace_guided"` compiles every loaded module except the target's
+  script module and the specific user methods recorded in [`target_traceback`](@ref), so
+  unrelated helpers and packages run at native speed while the failing call chain is
+  interpreted. Other compilation modes are `"user_only"`, `"all_interpreted"`, and
+  `"all_compiled"`. Because `break_on(:error)` pauses *after* an uncaught throw (allowing
+  inspection via `bt`, `up`/`down`, `fr`, and `` ` ``, but not stepping forward), pass
+  `stop = :failing_frame` (or press `s` in [`pick_errors`](@ref)) to set a temporary
+  breakpoint at the entry of the innermost failing user function so you can step with
+  `n`/`s`/`u`/`c`, or `stop = :entry` to pause at the start of the target.
+- **Native-speed debugging with `@infiltrate`**: for hot loops or code you want to run at
+  full compiled speed, place `@infiltrate` (or `@bp`) in your helper function with Revise
+  loaded and press `r` in [`pick_errors`](@ref) (or call [`rerun_target`](@ref)); use
+  [`@target_workspace`](@ref) to inspect the failed target's inputs directly in your REPL.
+  By default `@infiltrate`, `@exfiltrate`, and `@bp` are ignored when hashing target code
+  so adding or removing them does not trigger rebuilds.
 
 To configure the error viewer, debugger, and debug-macro hashing in
 `LocalPreferences.toml`:
@@ -194,7 +194,6 @@ error_viewer_layout = "fullscreen"   # "fullscreen" (default), "horizontal", or 
 error_viewer_split = 0.4             # list proportion in split layouts (0.1 to 0.9)
 error_viewer_on_exit = "ask"         # "ask" (default), "none", "print", "log", or "both"
 error_log = ".targets.log"           # log file path (relative to project root if not absolute)
-debugger = "auto"                    # "auto" (default), "debugger", or "infiltrator"
 debugger_compile = "trace_guided"    # "trace_guided" (default), "user_only", "all_interpreted", "all_compiled"
 hash_debug_macros = false            # false (default) ignores @infiltrate/@exfiltrate/@bp in hashes
 ```

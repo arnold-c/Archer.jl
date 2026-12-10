@@ -1,43 +1,20 @@
 ## Interactive target debugging (`debug_target`)
 ##
 ## Replays a failed target's saved workspace (arguments, seed, project root)
-## under an interactive debugger extension:
-## - `ArcherDebuggerExt` (loaded via `using Debugger`): automatic
-##   `break_on(:error)` with configurable compilation strategy (`:trace_guided`
-##   by default, so unrelated code runs compiled while the failing call chain
-##   is interpreted).
-## - `ArcherInfiltratorExt` (loaded via `using Infiltrator`): drops directly
-##   into `infil>` at the target boundary with the saved workspace arguments
-##   bound, at native speed.
+## under `ArcherDebuggerExt` (loaded via `using Debugger`), with configurable
+## compilation levels (`:trace_guided` by default, so unrelated code runs
+## compiled while the failing call chain is interpreted) and stop modes
+## (`:error`, `:failing_frame`, `:entry`).
 
-"Whether the interactive debugger extension for `backend` is loaded."
-debugger_backend_available(::Val{:debugger}) =
-    Base.get_extension(@__MODULE__, :ArcherDebuggerExt) !== nothing
-debugger_backend_available(::Val{:infiltrator}) =
-    Base.get_extension(@__MODULE__, :ArcherInfiltratorExt) !== nothing
+"Whether `ArcherDebuggerExt` (via `using Debugger`) is loaded."
+debugger_available() = Base.get_extension(@__MODULE__, :ArcherDebuggerExt) !== nothing
 
-function resolve_debugger_backend(backend::Symbol)
-    check_debugger_backend(backend)
-    if backend === :auto
-        debugger_backend_available(Val(:debugger)) && return :debugger
-        debugger_backend_available(Val(:infiltrator)) && return :infiltrator
-        error(
-            "no interactive debugger is loaded: run `using Debugger` (for automatic " *
-                "break-on-error debugging) or `using Infiltrator` (for native-speed " *
-                "workspace infiltration), or use `rerun_target` / `target_workspace`",
-        )
-    end
-    if backend === :debugger && !debugger_backend_available(Val(:debugger))
-        error(
-            "Debugger.jl is not loaded: run `using Debugger` to use `debug_target(..., backend = :debugger)`",
-        )
-    end
-    if backend === :infiltrator && !debugger_backend_available(Val(:infiltrator))
-        error(
-            "Infiltrator.jl is not loaded: run `using Infiltrator` to use `debug_target(..., backend = :infiltrator)`",
-        )
-    end
-    return backend
+function ensure_debugger_loaded()
+    debugger_available() && return nothing
+    error(
+        "Debugger.jl is not loaded: run `using Debugger` to enable `debug_target` " *
+            "(or use `rerun_target` / `@target_workspace` for native-speed debugging with `@infiltrate`)",
+    )
 end
 
 function run_target_debugger(
@@ -52,15 +29,7 @@ function run_target_debugger(
     compile::Symbol,
     stop::Symbol,
 ) where {B}
-    if B === :debugger
-        error(
-            "Debugger.jl is not loaded: run `using Debugger` to use `debug_target(..., backend = :debugger)`",
-        )
-    elseif B === :infiltrator
-        error(
-            "Infiltrator.jl is not loaded: run `using Infiltrator` to use `debug_target(..., backend = :infiltrator)`",
-        )
-    end
+    ensure_debugger_loaded()
     error("unsupported debugger backend `:$B`")
 end
 
@@ -337,8 +306,8 @@ end
         key;
         store = default_store_path(),
         root = nothing,
-        backend = nothing,
         compile = nothing,
+        stop = :error,
     )
     debug_target(
         key;
@@ -346,31 +315,28 @@ end
         script = nothing,
         store = nothing,
         root = nothing,
-        backend = nothing,
         compile = nothing,
+        stop = :error,
     )
 
 Replay failed target (or branch) `key` on its saved workspace arguments, seed,
-and project `root` inside an interactive debugger.
+and project `root` inside `Debugger.jl`.
 
-Requires either `Debugger.jl` (`using Debugger`) or `Infiltrator.jl`
-(`using Infiltrator`) to be loaded; Archer activates the corresponding package
-extension automatically.
+Requires `Debugger.jl` (`using Debugger`) to be loaded; Archer activates
+`ArcherDebuggerExt` automatically. (For native-speed `@infiltrate` workflows,
+use [`rerun_target`](@ref) or `@target_workspace` directly.)
 
-- `backend`: `:auto` (default — prefers `Debugger` if loaded, else
-  `Infiltrator`), `:debugger`, or `:infiltrator`.
-- `compile` (for `Debugger.jl`):
+- `compile`:
   - `:trace_guided` (default): compiles all loaded modules except the target's
     script module and the specific user methods recorded in
     [`target_traceback`](@ref), so unrelated code runs at native speed while
-    `break_on(:error)` still traps inside the failing call chain.
+    the failing call chain is interpreted.
   - `:user_only`: compiles `Base`, stdlibs, `Archer`, and third-party packages;
     interprets all modules under `root`.
   - `:all_interpreted`: interprets everything (stock `Debugger.@run`).
   - `:all_compiled`: compiles all callees and interprets only the target's
     entry method.
-
-- `stop` (for `Debugger.jl`):
+- `stop`:
   - `:error` (default): enables `break_on(:error)` and runs straight to the
     throwing expression (post-mortem inspection via `bt`, `up`/`down`, `fr`,
     `` ` ``; stepping forward is disabled after an uncaught throw).
@@ -380,11 +346,10 @@ extension automatically.
   - `:entry`: pauses immediately at the start of the target function so you can
     step from the beginning or add conditional breakpoints (`bp add ...`).
 
-Defaults for `backend` and `compile` can be set in `LocalPreferences.toml`:
+The default for `compile` can be set in `LocalPreferences.toml`:
 
 ```toml
 [Archer]
-debugger = "auto"                  # "auto", "debugger", or "infiltrator"
 debugger_compile = "trace_guided"  # "trace_guided", "user_only", "all_interpreted", "all_compiled"
 ```
 """
@@ -393,13 +358,10 @@ function debug_target(
     key;
     store::Union{Store, AbstractString} = default_store_path(),
     root::Union{Nothing, AbstractString} = nothing,
-    backend::Union{Nothing, Symbol} = nothing,
     compile::Union{Nothing, Symbol} = nothing,
     stop::Symbol = :error,
 )
-    chosen_backend = resolve_debugger_backend(
-        backend === nothing ? debugger_preference() : check_debugger_backend(backend),
-    )
+    ensure_debugger_loaded()
     chosen_compile = compile === nothing ?
         debugger_compile_preference() :
         check_debugger_compile(compile)
@@ -418,7 +380,7 @@ function debug_target(
         with_target_seed(seed) do
             call_f, call_args, target_mod = unwrap_target_call(t.f, args)
             run_target_debugger(
-                Val(chosen_backend),
+                Val(:debugger),
                 call_f,
                 call_args,
                 target_mod,
@@ -439,7 +401,6 @@ function debug_target(
     script::Union{Nothing, AbstractString} = nothing,
     store::Union{Nothing, Store, AbstractString} = nothing,
     root::Union{Nothing, AbstractString} = nothing,
-    backend::Union{Nothing, Symbol} = nothing,
     compile::Union{Nothing, Symbol} = nothing,
     stop::Symbol = :error,
 )
@@ -449,7 +410,6 @@ function debug_target(
         key;
         store = chosen.store,
         root,
-        backend,
         compile,
         stop,
     )
@@ -457,28 +417,21 @@ end
 
 @testitem "debugger preferences and trace-guided compilation planning" setup = [JETChecks] begin
     using Archer:
-        debugger_preference,
         debugger_compile_preference,
-        check_debugger_backend,
         check_debugger_compile,
         check_debugger_stop,
         parse_trace_frame,
         resolve_failing_method,
         compute_debugger_plan,
-        resolve_debugger_backend
+        ensure_debugger_loaded
 
-    @test debugger_preference() === :auto
     @test debugger_compile_preference() === :trace_guided
-    @test_throws ArgumentError check_debugger_backend(:gdb)
     @test_throws ArgumentError check_debugger_compile(:fast)
     @test_throws ArgumentError check_debugger_stop(:never)
-    @test_call debugger_preference()
     @test_call debugger_compile_preference()
 
-    # Without Debugger/Infiltrator loaded, resolve_debugger_backend reports a clear message
-    @test_throws "no interactive debugger is loaded" resolve_debugger_backend(:auto)
-    @test_throws "Debugger.jl is not loaded" resolve_debugger_backend(:debugger)
-    @test_throws "Infiltrator.jl is not loaded" resolve_debugger_backend(:infiltrator)
+    # Without Debugger.jl loaded, ensure_debugger_loaded reports a clear message
+    @test_throws "Debugger.jl is not loaded" ensure_debugger_loaded()
 
     # Frame parsing handles normal, inlined, qualified, and skips anonymous closures
     @test parse_trace_frame("checked_sqrt(x::Float64) at errors.jl:4") ==
@@ -533,7 +486,7 @@ end
     @test mod in plan_ac.compiled_modules
     @test plan_ac.interpreted_methods == Set([entry_m])
 
-    # LocalPreferences.toml overrides debugger and debugger_compile
+    # LocalPreferences.toml overrides debugger_compile
     mktempdir() do dir
         write(
             joinpath(dir, "Project.toml"),
@@ -543,14 +496,12 @@ end
             joinpath(dir, "LocalPreferences.toml"),
             """
             [Archer]
-            debugger = "infiltrator"
             debugger_compile = "user_only"
             """,
         )
         saved = Base.active_project()
         Base.set_active_project(joinpath(dir, "Project.toml"))
         try
-            @test debugger_preference() === :infiltrator
             @test debugger_compile_preference() === :user_only
         finally
             Base.set_active_project(saved)

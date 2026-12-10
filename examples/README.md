@@ -222,8 +222,10 @@ Some targets fail on purpose, each with an error mode that lets the build go on:
 ✖ value: KeyError: key "c" not found
 ✖ strict: DomainError with -4.0: ...
 ⊘ after_strict skipped: upstream strict failed
+✖ analysis: DomainError with -7.5: ...
+✖ model_fit: ArgumentError: singular Gram matrix: ...
 ↻ connection attempt 1 failed, retrying: connection reset by peer ...
-summary: 4 built, 0 up to date, 2 errored, 1 blocked
+summary: 7 built, 0 up to date, 4 errored, 1 blocked
 ```
 
 | Call | Gives |
@@ -231,10 +233,12 @@ summary: 4 built, 0 up to date, 2 errored, 1 blocked
 | `read_target(:roots)` | `[2.0, 3.0]`: `:trim` left out the failed branch |
 | `read_target(:value_text)` | `"no value"`: with `:null`, consumers receive `nothing` |
 | `read_target(:connection)` | `"connected"`, on the second attempt (`retries = 2`) |
-| `errored_targets()` | the failures: `roots` and its failed branch, `value`, `strict` |
-| `target_traceback(:strict)` | the failure's stack frames, from your code inward |
+| `errored_targets()` | the failures: `analysis`, `model_fit`, `roots` and its failed branch, `value`, `strict` |
+| `target_traceback(:analysis)` | the failure's stack frames, from your code inward |
+| `pick_errors()` | full-screen terminal picker to browse failures, debug (`d`), step (`s`), rerun (`r`), or print/log (`p`/`l`/`b`) |
 | `target_workspace("roots/<id>")` | the arguments of the failed call: `(inputs = -1.0,)` |
-| `rerun_target(:strict)` | calls the target again in your session, with the same arguments and seed, to debug it |
+| `rerun_target(:analysis)` | calls the target again in your session, with the same arguments and seed, to debug it (e.g. with `@infiltrate`) |
+| `debug_target(:analysis)` | with `using Debugger`, replays `analysis` in `debug>` (trace-guided `break_on(:error)`, or `stop = :failing_frame` to step) |
 
 Every failed target is tried again by the next `make_targets()`. Fix the inputs
 (say, `-1.0` to `1.0` and `"c"` to `"a"`) to see them recover, or remove
