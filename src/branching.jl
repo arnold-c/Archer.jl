@@ -339,7 +339,7 @@ function commit_branch!(ctx::BuildContext, r::JobResult; keep_going::Bool)
         if stops_build(t, keep_going)
             push!(ctx.summary.errored, t.name)
             delete!(ctx.branching, t.name)
-            throw(r.exception)
+            throw(TargetError(job.key, r.exception, user_frames(r.backtrace)))
         end
     else
         progress.hashes[job.branch] = r.value_hash
@@ -636,7 +636,7 @@ end
         @test length(s.branches[:fits]) == 2 # the other branches were built
         key = only(keys(s.errors))           # the failed branch, by its key
         @test startswith(key, "fits/") && s.errors[key] == "bad"
-        @test_throws ErrorException build_source(
+        @test_throws TargetError build_source(
             code("[1, 2, 3]"),
             dir,
         )                                        # the failure is retried

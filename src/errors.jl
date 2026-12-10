@@ -1,8 +1,37 @@
 ## Error handling: error modes (see the `error` option of `target`) and
 ## workspaces, which save what is needed to reproduce a failed call.
 
+"""
+    TargetError <: Exception
+
+Thrown by [`make_targets`](@ref) when a target (or branch) fails and stops the
+build. Wraps the target key (`target`), the underlying `exception`, and the
+trimmed `traceback` of the target's own stack frames (as returned by
+[`target_traceback`](@ref)), so the offending stacktrace is shown directly
+instead of only Archer's internal scheduler frames.
+"""
+struct TargetError <: Exception
+    target::String
+    exception::Any
+    traceback::Vector{String}
+end
+
+function Base.showerror(io::IO, e::TargetError)
+    print(io, "Target `", e.target, "` failed: ")
+    showerror(io, e.exception)
+    if !isempty(e.traceback)
+        print(io, "\nTarget stacktrace:")
+        for (i, frame) in enumerate(e.traceback)
+            print(io, "\n  [", i, "] ", frame)
+        end
+    end
+    return nothing
+end
+
 "The message of error `e` as recorded in a target's metadata: at most `limit` characters."
 error_message(e; limit::Int = 2000) = first(sprint(showerror, e), limit)
+error_message(e::TargetError; limit::Int = 2000) =
+    first("Target `$(e.target)` failed: $(error_message(e.exception; limit))", limit)
 
 """
     user_frames(backtrace)
@@ -426,13 +455,15 @@ end
         catch e
             e
         end
+        @test err isa TargetError
+        @test err.target == "y"
         @test target_workspace(:y; store) == (x = [1, 2, 3],)
         rerun = try
             rerun_target(bad, :y; store)
         catch e
             e
         end
-        @test sprint(showerror, rerun) == sprint(showerror, err) # same seed, same error
+        @test sprint(showerror, rerun) == sprint(showerror, err.exception) # same seed, same error
         @test_call target_workspace(:y; store)
         @test_call rerun_target(bad, :y; store, root = dir)
         ws = @target_workspace y store = store
@@ -440,5 +471,56 @@ end
         @test Base.invokelatest(getproperty, @__MODULE__, :x) == [1, 2, 3] == ws.x
         make_targets(p(false); store, root = dir, io = devnull)
         @test_throws "no workspace" target_workspace(:y; store)
+    end
+end
+
+@testitem "make_targets throws TargetError carrying the target's stacktrace" setup = [
+    JETChecks,
+] begin
+    inner_fail() = error("oopsies")
+    outer_fail() = inner_fail()
+    mktempdir() do dir
+        store = joinpath(dir, "_targets")
+        p = assemble_pipeline(target(:failing, () -> outer_fail()))
+        for jobs in (1, 2)
+            err = try
+                make_targets(p; store, root = dir, io = devnull, jobs)
+                nothing
+            catch e
+                e
+            end
+            @test err isa TargetError
+            @test err.target == "failing"
+            @test err.exception isa ErrorException
+            @test err.traceback == target_traceback(:failing; store)
+            msg = sprint(showerror, err)
+            @test occursin("Target `failing` failed: oopsies", msg)
+            @test occursin("Target stacktrace:", msg)
+            @test occursin("inner_fail", msg)
+            @test occursin("outer_fail", msg)
+            @test !occursin("run_jobs!", msg)
+            # error_message keeps the concise first line without the stacktrace
+            short = Archer.error_message(err; limit = 160)
+            @test occursin("failing", short) && occursin("oopsies", short)
+            @test !occursin("Target stacktrace:", short)
+        end
+
+        # Branching target failure also wraps the branch key and traceback
+        branch_fail(x) = x < 0 ? error("neg $x") : x
+        bp = assemble_pipeline(
+            target(:xs, () -> [1, -2]),
+            target(:ys, xs -> branch_fail(xs); pattern = :xs),
+        )
+        berr = try
+            make_targets(bp; store = joinpath(dir, "_branch"), root = dir, io = devnull)
+            nothing
+        catch e
+            e
+        end
+        @test berr isa TargetError
+        @test startswith(berr.target, "ys/")
+        @test any(f -> occursin("branch_fail", f), berr.traceback)
+        @test occursin("branch_fail", sprint(showerror, berr))
+        @test_call sprint(showerror, berr)
     end
 end

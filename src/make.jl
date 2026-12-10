@@ -931,7 +931,8 @@ function commit!(ctx::BuildContext, r::JobResult; keep_going::Bool)
         event!(ctx, t.name, :errored; r.seconds)
         log!(ctx, done_line(r))
         t.error === :null && null_value!(ctx, t)
-        stops_build(t, keep_going) && throw(r.exception)
+        stops_build(t, keep_going) &&
+            throw(TargetError(job.key, r.exception, user_frames(r.backtrace)))
         return true
     end
     fault_point(:before_record, job.key)
@@ -1123,7 +1124,7 @@ end
         )
         """
         build_source(code("raw * 2"), dir)
-        @test_throws ErrorException build_source(code("error(\"boom\")"), dir)
+        @test_throws TargetError build_source(code("error(\"boom\")"), dir)
         @test read_values(dir, :model, :report) == (20, 21) # last good objects kept
         record = read_meta(open_store(joinpath(dir, "_targets")), :model)
         @test occursin("boom", record.error)
