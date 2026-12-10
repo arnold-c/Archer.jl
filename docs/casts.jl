@@ -51,50 +51,10 @@ samplers_cast(mode; size = "100x24") = julia_cast(
     size,
 )
 
-"The `errors_macros` build followed by a scripted `pick_errors` walkthrough."
-function errors_picker_cast(; size = "100x22")
-    code = """
-    using Archer
-    println("julia> make_targets(pipeline = :errors_macros, force = true)")
-    make_targets(pipeline = :errors_macros, force = true)
-    println()
-    println("julia> pick_errors(pipeline = :errors_macros)")
-    sleep(0.5)
-    feeder = Base.BufferStream()
-    steps = [
-        (0.9, "\\r"),     # Enter: inspect `analysis` (deep nested stacktrace)
-        (0.9, "\\x04"),   # Ctrl-D: jump half-page down
-        (0.6, "\\x05"),   # Ctrl-E: scroll down one line
-        (0.5, "\\x19"),   # Ctrl-Y: scroll up one line
-        (0.6, "\\x15"),   # Ctrl-U: jump half-page up
-        (0.6, "r"),       # r: rerun `analysis` on its saved workspace
-        (1.2, " "),       # return to error picker
-        (0.6, "\\e"),     # Esc: back to list of broken targets
-        (0.7, "v"),
-        (0.2, "a"),
-        (0.2, "l"),       # fuzzy-filter to `value`
-        (0.6, "\\r"),     # Enter: inspect `value`
-        (1.0, "q"),       # q: exit stacktrace viewer -> exit prompt
-        (1.0, "l"),       # l: log all stacktraces to .targets.log
-    ]
-    @async begin
-        for (wait_s, bytes) in steps
-            sleep(wait_s)
-            write(feeder, bytes)
-            flush(feeder)
-        end
-        close(feeder)
-    end
-    try
-        Archer.with(Archer.ERROR_VIEWER_NON_TTY => true) do
-            pick_errors(pipeline = :errors_macros; input = feeder)
-        end
-    finally
-        rm(".targets.log"; force = true)
-    end
-    """
-    julia = `julia --project=. --threads=4,1 --startup-file=no`
-    return Cast("errors-picker", EXAMPLES, `$julia -e $code`, size)
+"The `errors_macros` build followed by a scripted `pick_errors` + `Debugger.jl` walkthrough."
+function errors_picker_cast(; size = "100x26")
+    driver = joinpath(@__DIR__, "casts_errors_picker.jl")
+    return Cast("errors-picker", EXAMPLES, `julia --startup-file=no $driver $size`, size)
 end
 
 const CASTS = [
