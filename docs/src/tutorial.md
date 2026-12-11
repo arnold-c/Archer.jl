@@ -396,8 +396,8 @@ filter(:temperature => ismissing, readings)
 So the new row for station C has a `missing` temperature, and the comparison
 `-50 <= t <= 60` cannot decide whether `missing` is in range. [`rerun_target`](@ref) calls the
 target's current function on the saved arguments, with the same seed, in your session, to
-reproduce the error; wrap it in Infiltrator.jl's `@exfiltrate` or Debugger.jl's `@enter` to
-step through it:
+reproduce the error (and with `using Debugger`, [`debug_target`](@ref) replays it directly
+in `Debugger.jl`):
 
 ```@repl tutorial
 rerun_target(:cleaned)

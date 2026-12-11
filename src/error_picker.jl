@@ -1056,7 +1056,7 @@ stacktrace view:
   so you pause at entry to the failing function *before* it throws and can step
   with `n`/`s`/`c`;
 - `r` suspends the picker and calls [`rerun_target`](@ref) in this session
-  (useful with Revise and `@infiltrate`);
+  (useful after editing code with Revise);
 - `q` exits the stacktrace viewer;
 - `ctrl-u` / `ctrl-d` jump half a page up / down (and `PageUp` / `PageDown` a full page);
 - `ctrl-e` / `ctrl-y` (or `j` / `k` / `↓` / `↑`) scroll down / up one line;

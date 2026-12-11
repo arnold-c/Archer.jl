@@ -13,7 +13,7 @@ function ensure_debugger_loaded()
     debugger_available() && return nothing
     error(
         "Debugger.jl is not loaded: run `using Debugger` to enable `debug_target` " *
-            "(or use `rerun_target` / `@target_workspace` for native-speed debugging with `@infiltrate`)",
+            "(or use `rerun_target` / `@target_workspace` to reproduce or inspect inputs in the REPL)",
     )
 end
 
@@ -323,8 +323,9 @@ Replay failed target (or branch) `key` on its saved workspace arguments, seed,
 and project `root` inside `Debugger.jl`.
 
 Requires `Debugger.jl` (`using Debugger`) to be loaded; Archer activates
-`ArcherDebuggerExt` automatically. (For native-speed `@infiltrate` workflows,
-use [`rerun_target`](@ref) or `@target_workspace` directly.)
+`ArcherDebuggerExt` automatically. To re-run at compiled speed or inspect the
+saved arguments in your REPL without a debugger, use [`rerun_target`](@ref) or
+[`@target_workspace`](@ref).
 
 - `compile`:
   - `:trace_guided` (default): compiles all loaded modules except the target's

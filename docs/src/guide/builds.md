@@ -160,28 +160,26 @@ step-debug from entry to the failing function (`stop = :failing_frame`), `r` to 
 preview. On exit you can print all stacktraces to `stdout` (`p`), write them as plain text
 to `./.targets.log` (`l`), do both (`b`), or just quit (`q`/`Enter`).
 
-### Interactive debugging (`Debugger.jl` and `@infiltrate`)
+### Interactive debugging (`Debugger.jl`)
 
 [`debug_target`](@ref) replays a failed target on its saved workspace arguments, seed, and
 project root via `ArcherDebuggerExt` (loaded automatically on `using Debugger`, zero cost
-otherwise):
+otherwise), without editing source code. By default `debugger_compile = "trace_guided"`
+compiles every loaded module except the target's script module and the specific user
+methods recorded in [`target_traceback`](@ref), so unrelated helpers and packages run at
+native speed while the failing call chain is interpreted. Other compilation modes are
+`"user_only"`, `"all_interpreted"`, and `"all_compiled"`.
 
-- **`using Debugger`**: enters the target directly without editing source code. By default
-  `debugger_compile = "trace_guided"` compiles every loaded module except the target's
-  script module and the specific user methods recorded in [`target_traceback`](@ref), so
-  unrelated helpers and packages run at native speed while the failing call chain is
-  interpreted. Other compilation modes are `"user_only"`, `"all_interpreted"`, and
-  `"all_compiled"`. Because `break_on(:error)` pauses *after* an uncaught throw (allowing
-  inspection via `bt`, `up`/`down`, `fr`, and `` ` ``, but not stepping forward), pass
-  `stop = :failing_frame` (or press `s` in [`pick_errors`](@ref)) to set a temporary
-  breakpoint at the entry of the innermost failing user function so you can step with
-  `n`/`s`/`u`/`c`, or `stop = :entry` to pause at the start of the target.
-- **Native-speed debugging with `@infiltrate`**: for hot loops or code you want to run at
-  full compiled speed, place `@infiltrate` (or `@bp`) in your helper function with Revise
-  loaded and press `r` in [`pick_errors`](@ref) (or call [`rerun_target`](@ref)); use
-  [`@target_workspace`](@ref) to inspect the failed target's inputs directly in your REPL.
-  By default `@infiltrate`, `@exfiltrate`, and `@bp` are ignored when hashing target code
-  so adding or removing them does not trigger rebuilds.
+Because `break_on(:error)` pauses *after* an uncaught throw (allowing inspection via `bt`,
+`up`/`down`, `fr`, and `` ` ``, but not stepping forward), pass `stop = :failing_frame`
+(or press `s` in [`pick_errors`](@ref)) to set a temporary breakpoint at the entry of the
+innermost failing user function so you can step with `n`/`s`/`u`/`c`, or `stop = :entry`
+to pause at the start of the target. You can also place `@bp` in your functions when
+replaying under `Debugger.jl`, or use [`rerun_target`](@ref) (`r` in [`pick_errors`](@ref))
+and [`@target_workspace`](@ref) to inspect and re-run a failed target at full compiled
+speed in your REPL. By default, standalone debug macros (`@bp`, `@infiltrate`,
+`@exfiltrate`) are ignored when hashing target code so adding or removing them does not
+trigger rebuilds.
 
 To configure the error viewer, debugger, and debug-macro hashing in
 `LocalPreferences.toml`:

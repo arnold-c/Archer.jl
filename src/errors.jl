@@ -455,8 +455,9 @@ end
     rerun_target(p::Pipeline, key; store = default_store_path(), root = nothing)
 
 Call target `key`'s current function on the arguments saved by its last failure,
-with the same seed, in this session, so the error can be inspected (for example
-with Infiltrator.jl or Debugger.jl). As in `make_targets`, it runs with the working
+with the same seed, in this session, to reproduce the error or verify a fix (for
+interactive stepping under `Debugger.jl`, see [`debug_target`](@ref)). As in
+`make_targets`, it runs with the working
 directory set to the project `root` (default: the active project), so relative
 paths mean the same. `rerun_target(key)` loads the current pipeline's script, or
 the one `pipeline` names or `script` gives, and uses its store unless `store`

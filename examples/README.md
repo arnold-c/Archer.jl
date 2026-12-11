@@ -237,7 +237,7 @@ summary: 7 built, 0 up to date, 4 errored, 1 blocked
 | `target_traceback(:analysis)` | the failure's stack frames, from your code inward |
 | `pick_errors()` | full-screen terminal picker to browse failures, debug (`d`), step (`s`), rerun (`r`), or print/log (`p`/`l`/`b`) |
 | `target_workspace("roots/<id>")` | the arguments of the failed call: `(inputs = -1.0,)` |
-| `rerun_target(:analysis)` | calls the target again in your session, with the same arguments and seed, to debug it (e.g. with `@infiltrate`) |
+| `rerun_target(:analysis)` | calls the target again in your session, with the same arguments and seed, to reproduce or test a fix |
 | `debug_target(:analysis)` | with `using Debugger`, replays `analysis` in `debug>` (trace-guided `break_on(:error)`, or `stop = :failing_frame` to step) |
 
 Every failed target is tried again by the next `make_targets()`. Fix the inputs
