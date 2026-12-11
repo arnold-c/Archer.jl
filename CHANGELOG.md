@@ -6,45 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Archer is in beta: until 1.0, a release that breaks existing code or
 stores bumps the minor version.
 
-## [0.3.3] - 2026-12-10
-
-### Changed
-
-- **CI coverage reporting**: added `julia-actions/julia-processcoverage` and
-  `codecov/codecov-action` steps to CI, and added a Codecov badge to the README.
-- **Concise README**: trimmed `README.md` down to the package overview, a short
-  example and links to the full documentation, and removed a dead link to
-  `multiple-pipelines.md`.
-
-## [0.3.2] - 2026-12-09
-
-### Added
-
-- **Optional terminal notifications on build completion**: added `notify`
-  (`false`/`"off"`, `true`/`"auto"`, `"osc9"`, `"osc777"`, `"osc99"`, `"bell"`)
-  and `notify_min_seconds` preferences, plus a `notify` keyword on
-  `make_targets`, with terminal protocol auto-detection and tmux/screen
-  passthrough support.
-
-### Fixed
-
-- Narrowed `Symbol(val)::Symbol` in `notify_preference()` for JET compatibility
-  and isolated preference test directories on Windows.
-
-## [0.3.1] - 2026-12-09
-
-### Fixed
-
-- Stabilized live-footer MCMC progress tests in `src/mcmc.jl` by polling with
-  `timedwait` instead of using a fixed sleep, resolving macOS CI races.
-- Resolved Julia LTS (`@test_logs` with `ScopedValues`) and nightly
-  (`JuliaLowering` `@kwdef` and keyword-body source lookup) CI test failures.
-
-## [0.3.0] - 2026-12-08
+## [0.3.0] - 2026-12-11
 
 Drops the R-style `tar_` prefix in favour of descriptive names that avoid
-clashes with `Base` and common Julia packages. See
-[Upgrading from v0.2.0](#upgrading-from-v020).
+clashes with `Base` and common Julia packages, and adds interactive error
+inspection, `Debugger.jl`-backed target debugging, and optional build
+notifications. See [Upgrading from v0.2.0](#upgrading-from-v020).
 
 ### Breaking
 
@@ -58,6 +25,46 @@ clashes with `Base` and common Julia packages. See
   `Archer.@replicate_targets` or `Archer.@quarto_target` (or their deprecated
   short forms) inside a block tells you to use the unqualified keyword instead
   of falling through to the outside-of-block stub error.
+
+### Added
+
+- **Interactive error picker (`pick_errors`)**: full-screen alternate-buffer
+  TUI (plus optional `:horizontal` / `:vertical` split layouts) for browsing
+  failed targets and color-coded stacktraces with vim-style scrolling, status
+  bar key badges, inline actions to debug (`d`), step-debug (`s`), or rerun
+  (`r`), and exit actions to print (`p`), write plain output to `error_log`
+  (`l`, defaulting to `.targets.log`), or both (`b`). Integrates with
+  `make_targets` via `error_viewer` and `LocalPreferences.toml`
+  (`error_viewer`, `error_viewer_layout`, `error_viewer_split`,
+  `error_viewer_on_exit`, `error_log`).
+- **Interactive target debugging (`debug_target` and `ArcherDebuggerExt`)**:
+  replays a failed target's saved workspace under `Debugger.jl` with
+  trace-guided compilation planning (`debugger_compile` preference:
+  `:trace_guided` default, `:user_only`, `:all_interpreted`, `:all_compiled`)
+  and configurable stop modes (`stop = :error | :failing_frame | :entry`).
+  Standalone debug macros (`@infiltrate`, `@exfiltrate`, `@bp`) are also
+  stripped from code hashing and dependency walking by default
+  (`hash_debug_macros = false`), so adding or removing breakpoints does not
+  trigger rebuilds.
+- **`TargetError` with target stacktraces**: exported exception wrapping
+  build-stopping target and branch failures with the target key, underlying
+  exception, and color-coded user stacktrace
+  ([arnold-c/Archer.jl#14](https://github.com/arnold-c/Archer.jl/issues/14)).
+- **Optional terminal notifications on build completion**: added `notify`
+  (`false`/`"off"`, `true`/`"auto"`, `"osc9"`, `"osc777"`, `"osc99"`, `"bell"`)
+  and `notify_min_seconds` preferences, plus a `notify` keyword on
+  `make_targets`, with terminal protocol auto-detection and tmux/screen
+  passthrough support.
+- **Storage, display, format, and executor extensibility**: unified stores and
+  caches on content-addressed blob storage (`AbstractBlobStore` /
+  `LocalBlobStore`, `AbstractMetaStore` / `TomlMetaStore`), added polymorphic
+  `ExternalFormat` and unified `Cue` types, decoupled `BuildDisplay` /
+  `ProgressReporter` / `BuildEvent`, formalized the `Executor` protocol with
+  lazy branch argument loading, and added `canonical_key`, streaming SHA-256,
+  and codedeps ignore hooks.
+- **CI coverage reporting**: added `julia-actions/julia-processcoverage` and
+  `codecov/codecov-action` steps to CI, and added a Codecov badge to
+  `README.md`.
 
 ### Changed
 
@@ -127,6 +134,29 @@ clashes with `Base` and common Julia packages. See
   `target_slots()`, or `tar_read`/`@tar_load` inside a Quarto document)
   changes those targets' hashes and rebuilds them once; early cutoff still
   skips downstream targets whose inputs are unchanged.
+- **Store-only staleness checks by default in `read_target`**: reads check
+  staleness against the store metadata by default without re-evaluating the
+  pipeline script.
+- **Concise README & updated error/debugging docs**: trimmed `README.md` down
+  to the package overview, a short example, and links to the full
+  documentation (removing a dead link to `multiple-pipelines.md`), expanded the
+  `errors` example pipeline and guides for `TargetError`, `pick_errors`, and
+  `debug_target`, and added an `errors-picker` terminal recording.
+
+### Fixed
+
+- Build-stopping target and branch failures now throw `TargetError` carrying
+  the offending target's trimmed user stacktrace instead of showing only
+  Archer's internal scheduler frames
+  ([arnold-c/Archer.jl#14](https://github.com/arnold-c/Archer.jl/issues/14)).
+- Stabilized live-footer MCMC progress tests in `src/mcmc.jl` by polling with
+  `timedwait` instead of using a fixed sleep, resolving macOS CI races.
+- Resolved Julia LTS (`@test_logs` with `ScopedValues`) and nightly
+  (`JuliaLowering` `@kwdef` and keyword-body source lookup) CI test failures,
+  narrowed `Symbol(val)::Symbol` in `notify_preference()` for JET
+  compatibility, and isolated preference test directories on Windows.
+- Fixed hashing, codedeps, concurrency, pattern associativity, JET static
+  check, and store/distributed edge cases.
 
 ### Upgrading from v0.2.0
 
