@@ -94,22 +94,24 @@ function source_code(file::AbstractString)
 end
 
 """
-    quarto_sources(path; dynamic = String[])
+    quarto_sources(path; dynamic = String[], project_dir = nothing)
 
 The absolute paths of a document and of every file it uses, recursively, in
 the order they are first reached: documents it includes with
 `{{< include >}}`, and Julia files its code (or theirs) loads with
 `include("...")` or `includet("...")`. As in Quarto, paths in a document,
 included documents too, are relative to the directory of the top document
-(`root`); paths in a Julia file are relative to that file. An include that
-does not exist is an error. Includes whose path is not a literal are pushed
-to `dynamic`, as text.
+(`root`), except paths starting with `/` which resolve from `project_dir` when
+the document belongs to a Quarto project; paths in a Julia file are relative to
+that file. An include that does not exist is an error. Includes whose path is
+not a literal are pushed to `dynamic`, as text.
 """
 function quarto_sources(
     path::AbstractString,
     found = String[];
     dynamic::Vector{String} = String[],
     root::AbstractString = dirname(normpath(abspath(path))),
+    project_dir::Union{Nothing, AbstractString} = nothing,
     code_cache::Union{Nothing, Dict{String, Vector{String}}} = nothing,
 )
     file = normpath(abspath(path))
@@ -133,9 +135,13 @@ function quarto_sources(
     end
     base = is_julia_file(file) ? dirname(file) : root
     for inc in linked
-        target = normpath(joinpath(base, inc))
+        target = if !is_julia_file(file) && startswith(inc, "/") && project_dir !== nothing
+            normpath(joinpath(project_dir, lstrip(inc, '/')))
+        else
+            normpath(joinpath(base, inc))
+        end
         isfile(target) || error("`$file` includes `$inc`, which does not exist")
-        quarto_sources(target, found; dynamic, root, code_cache)
+        quarto_sources(target, found; dynamic, root, project_dir, code_cache)
     end
     return found
 end
@@ -299,10 +305,11 @@ pipelines' targets.
 function quarto_reads(
     path::AbstractString;
     imports::Vector{Tuple{Symbol, Symbol}} = Tuple{Symbol, Symbol}[],
+    project_dir::Union{Nothing, AbstractString} = nothing,
+    code_cache::Dict{String, Vector{String}} = Dict{String, Vector{String}}(),
 )
     found, dynamic = Symbol[], String[]
-    code_cache = Dict{String, Vector{String}}()
-    for file in quarto_sources(path; dynamic, code_cache)
+    for file in quarto_sources(path; dynamic, project_dir, code_cache)
         for code in get(code_cache, file, String[])
             names, dyn = code_reads(code; file, imports)
             append!(found, names)
@@ -1007,19 +1014,40 @@ end
 
 ## Report targets
 
+"Common supertype of Quarto document ([`QuartoReport`](@ref)) and project renderers."
+abstract type AbstractQuartoTarget end
+
+# A Quarto target reads the store itself (see `passes_values`).
+passes_values(::AbstractQuartoTarget) = false
+
+# Reads of other pipelines' targets, tracked like imports (see imports.jl).
+report_imports(r::AbstractQuartoTarget) = r.imports
+import_fields(r::AbstractQuartoTarget, root::AbstractString) = isempty(r.imports) ?
+    (;) :
+    (; import_hashes = import_hashes(r.imports, root))
+
+portable(r::AbstractQuartoTarget, path::AbstractString) = replace(
+    relpath(path, r.base),
+    '\\' => '/',
+)
+
 """
     QuartoReport
 
 The function of a [`quarto_target`](@ref) target. Called during a build, it renders
 its document with the `quarto` CLI and returns the output files followed by the
-source files (the document, the files it includes and `extra_files`), all of
+source files (the document, the files it includes, any enclosing `_quarto.yml` /
+`_metadata.yml` and YAML-referenced filters/assets, and `extra_files`), all of
 which the file target then tracks by content. Paths are absolute; `base` is the
 directory relative paths were given from. `runner(args, dir)` runs Quarto with
 the command-line arguments `args` in `dir` (`nothing`: the `quarto` CLI).
 """
-struct QuartoReport
+struct QuartoReport <: AbstractQuartoTarget
     path::String
     base::String
+    project_dir::Union{Nothing, String}
+    config_files::Vector{String}
+    assets::Vector{String}
     extra_files::Vector{String}
     output::Vector{String}
     params::Vector{String}
@@ -1031,24 +1059,12 @@ struct QuartoReport
     imports::Vector{Tuple{Symbol, Symbol}} # (pipeline, name): reads of other pipelines
 end
 
-# A report reads the store itself (see `passes_values`).
-passes_values(::QuartoReport) = false
-
-# Reads of other pipelines' targets, tracked like imports (see imports.jl).
-report_imports(r::QuartoReport) = r.imports
-import_fields(r::QuartoReport, root::AbstractString) = isempty(r.imports) ?
-    (;) :
-    (; import_hashes = import_hashes(r.imports, root))
-
-portable(r::QuartoReport, path::AbstractString) = replace(
-    relpath(path, r.base),
-    '\\' => '/',
-)
-
 # What goes into a report's command hash: its options, with paths relative to
 # `base` so that a moved project does not rebuild, and without the machine's
 # Quarto location, the runner or `quiet`, which do not change the output.
-# (Imports only when there are any, so other reports keep their hashes.)
+# (Imports and project/config files only when present, so standalone reports
+# keep their hashes and adding/removing a `_quarto.yml`, `_metadata.yml`, or
+# filter triggers a rebuild.)
 function closure_captures(r::QuartoReport)
     captured = (
         path = portable(r, r.path),
@@ -1058,27 +1074,56 @@ function closure_captures(r::QuartoReport)
         quarto_args = r.quarto_args,
         restart = r.restart,
     )
+    if r.project_dir !== nothing || !isempty(r.config_files) || !isempty(r.assets)
+        captured = merge(
+            captured,
+            (
+                project_dir = r.project_dir === nothing ? nothing : portable(r, r.project_dir),
+                config_files = sort!([portable(r, f) for f in r.config_files]),
+                assets = sort!([portable(r, f) for f in r.assets]),
+            ),
+        )
+    end
     isempty(r.imports) && return captured
     return merge(captured, (; imports = sort(r.imports)))
 end
 
+"Output path stem (without extension) for `path`, placing it under `output_dir` when set."
+function doc_output_stem(
+    path::AbstractString,
+    project_dir::Union{Nothing, AbstractString},
+    output_dir::Union{Nothing, AbstractString},
+)::String
+    output_dir === nothing && return splitext(path)[1]
+    out_base = project_dir === nothing ? dirname(path) : project_dir
+    rel_stem = splitext(relpath(path, out_base))[1]
+    return normpath(joinpath(out_base, output_dir, rel_stem))
+end
+
+function expected_doc_outputs(path::AbstractString, cfg::QuartoDocConfig)::Vector{String}
+    quarto_has_output_file(cfg.merged, cfg.formats) &&
+        error(
+            "`$path` sets `output-file`, so pass the files it writes to quarto_target as `output`",
+        )
+    stem = doc_output_stem(path, cfg.project_dir, cfg.output_dir)
+    return unique([stem * "." * quarto_format_extension(cfg.merged, f) for f in cfg.formats])
+end
+
 """
-    expected_outputs(r::QuartoReport)
+    expected_outputs(r::QuartoReport[, cfg])
 
 The files rendering `r` writes: `output` when given, else the document's stem
-with the extension of each format chosen by `--to` in `quarto_args` or listed
-in the front matter (`html` by default).
+(placed under `project.output-dir` / `--output-dir` if configured) with the
+extension of each format chosen by `--to` in `quarto_args` or resolved from
+`_quarto.yml`, `_metadata.yml`, and the document's front matter (`html` by
+default).
 """
-function expected_outputs(r::QuartoReport)
+function expected_outputs(
+    r::QuartoReport,
+    cfg::QuartoDocConfig = resolve_doc_config(r.path, r.quarto_args; stop_at = r.base),
+)
     isempty(r.output) || return r.output
-    lines = front_matter(read(r.path, String))
-    front_matter_value(lines, "output-file") === nothing ||
-        error(
-            "`$(r.path)` sets `output-file`, so pass the files it writes to quarto_target as `output`",
-        )
-    formats = something(requested_formats(r.quarto_args), front_matter_formats(lines))
-    stem = splitext(r.path)[1]
-    return unique([stem * "." * output_extension(f) for f in formats])
+    return expected_doc_outputs(r.path, cfg)
 end
 
 function output_extension(format::AbstractString)
@@ -1091,11 +1136,17 @@ function output_extension(format::AbstractString)
 end
 
 "The command-line arguments that render `r` into `store`'s build."
-function quarto_cli_args(r::QuartoReport, store::AbstractString)
-    args = ["render", r.path]
+function quarto_cli_args(
+    r::QuartoReport,
+    store::AbstractString;
+    freeze_override::Bool = false,
+)
+    target_arg = r.project_dir === nothing ? r.path : relpath(r.path, r.project_dir)
+    args = ["render", target_arg]
     r.restart && push!(args, "--execute-daemon-restart")
     push!(args, "--cache-refresh")
     append!(args, ["-M", "targets-store:" * store, "-M", "targets-rendering:true"])
+    freeze_override && append!(args, ["-M", "freeze:false"])
     foreach(p -> append!(args, ["-P", p]), r.params)
     return append!(args, r.quarto_args)
 end
@@ -1147,7 +1198,7 @@ end
 
 # Where a render's output goes: silent when quiet or running concurrently; routed
 # above the live footer when a LiveDisplay is active; otherwise `stdout`.
-function quarto_echo(r::QuartoReport)
+function quarto_echo(r::AbstractQuartoTarget)
     (r.quiet || BUILD_JOBS[] > 1) && return devnull
     d = LIVE_DISPLAY[]
     d === nothing && return stdout
@@ -1156,19 +1207,26 @@ end
 
 function (r::QuartoReport)(_...)
     place = RUNNING_PLACE[]
-    store = place === nothing ? abspath(default_store_path()) : place.store
+    store = place === nothing ? abspath(default_store_path()) : abspath(place.store)
     root = place === nothing ? project_root() : place.root
-    sources = vcat(quarto_sources(r.path), r.extra_files)
+    cfg = resolve_doc_config(r.path, r.quarto_args; stop_at = r.base)
+    sources = unique!(vcat(
+        quarto_sources(r.path; project_dir = cfg.project_dir),
+        cfg.config_files,
+        cfg.assets,
+        r.extra_files,
+    ))
     missing_extra = filter(!ispath, r.extra_files)
     isempty(missing_extra) ||
         error("extra files of the report do not exist: $(join(missing_extra, ", "))")
     before = map(path_hash, sources)
-    outputs = expected_outputs(r)
-    args = quarto_cli_args(r, store)
+    outputs = copy(expected_outputs(r, cfg))
+    args = quarto_cli_args(r, store; freeze_override = quarto_freeze_enabled(cfg.merged))
+    run_dir = something(r.project_dir, root)
     if r.runner === nothing
-        run_quarto(r.quarto, args, root; echo = quarto_echo(r))
+        run_quarto(r.quarto, args, run_dir; echo = quarto_echo(r))
     else
-        r.runner(args, root)
+        r.runner(args, run_dir)
     end
     map(path_hash, sources) == before ||
         error("`$(r.path)` or a file it uses changed while it was rendered; build again")
@@ -1178,7 +1236,7 @@ function (r::QuartoReport)(_...)
             "Quarto did not write $(join(absent, ", ")); pass the files the document " *
                 "writes as `output`",
         )
-    support = splitext(r.path)[1] * "_files"
+    support = doc_output_stem(r.path, cfg.project_dir, cfg.output_dir) * "_files"
     isempty(r.output) && isdir(support) && push!(outputs, support)
     return vcat(outputs, sources)
 end
@@ -1297,22 +1355,27 @@ function quarto_target(
     endswith(lowercase(file), ".qmd") ||
         throw(ArgumentError("quarto_target `$name`: `$path` is not a `.qmd` file"))
     isfile(file) || throw(ArgumentError("quarto_target `$name`: `$file` does not exist"))
+    cli_args = collect(String, quarto_args)
+    cfg = resolve_doc_config(file, cli_args; stop_at = base)
     imports = Tuple{Symbol, Symbol}[]
-    reads, dynamic = quarto_reads(file; imports)
+    reads, dynamic = quarto_reads(file; imports, project_dir = cfg.project_dir)
     report = QuartoReport(
         file,
         base,
+        cfg.project_dir,
+        cfg.config_files,
+        cfg.assets,
         as_paths(base, extra_files),
         output === nothing ? String[] : as_paths(base, output),
         param_args(name, params),
-        collect(String, quarto_args),
+        cli_args,
         String(quarto),
         restart,
         quiet,
         render,
         imports,
     )
-    expected_outputs(report) # report problems when the pipeline is built
+    expected_outputs(report, cfg) # report problems when the pipeline is built
     isempty(dynamic) ||
         @warn "report `$name` reads targets or includes files whose names are not " *
             "literals, so they are not tracked; list them in `deps` or `extra_files`" calls = dynamic
@@ -1392,10 +1455,17 @@ the document's front matter. `nothing` outside a notebook or without one.
 function notebook_store(options = notebook_options(), dir = nothing)
     value = notebook_value(options, "targets-store")
     value isa AbstractString || return nothing
-    return normpath(joinpath(
-        String(something(dir, notebook_dir())),
-        String(expanduser(value)),
-    ))
+    expanded = String(expanduser(value))
+    isabspath(expanded) && return normpath(expanded)
+    base = if dir !== nothing
+        String(dir)
+    else
+        ndir = notebook_dir()
+        proj = get(ENV, "QUARTO_PROJECT_DIR", "")
+        (!isempty(proj) && !ispath(joinpath(ndir, expanded)) && ispath(joinpath(proj, expanded))) ?
+            proj : ndir
+    end
+    return normpath(joinpath(base, expanded))
 end
 
 "Whether the notebook is being rendered by `make_targets` (see [`quarto_target`](@ref))."
@@ -1945,6 +2015,132 @@ end
         @test outdated_source(code(0.3), dir) ==
             [(name = :report, reason = :command_changed)]
         @test build_source(code(0.3), dir).built == [:report]
+    end
+end
+
+@testitem "quarto_target respects _quarto.yml, _metadata.yml, output-dir, includes and Lua filters" setup = [
+    SourceFixtures,
+] begin
+    mktempdir() do dir
+        mkpath(joinpath(dir, "reports", "sub"))
+        mkpath(joinpath(dir, "shared"))
+        mkpath(joinpath(dir, "filters"))
+        write(joinpath(dir, "filters", "clean.lua"), "return {}")
+        write(joinpath(dir, "theme.scss"), "/* v1 */")
+        write(joinpath(dir, "shared", "_note.qmd"), "```{julia}\nread_target(:n)\n```\n")
+        write(
+            joinpath(dir, "reports", "_metadata.yml"),
+            "toc: true\n",
+        )
+        write(
+            joinpath(dir, "_quarto.yml"),
+            """
+            project:
+              output-dir: _output
+            execute:
+              freeze: auto
+            filters:
+              - filters/clean.lua
+            format:
+              pdf:
+                documentclass: article
+              html:
+                theme:
+                  - cosmo
+                  - theme.scss
+            """,
+        )
+        write(
+            joinpath(dir, "reports", "sub", "report.qmd"),
+            """
+            ---
+            title: Inherited
+            ---
+            {{< include /shared/_note.qmd >}}
+            """,
+        )
+
+        pipeline_code = """
+        function fake(args, run_dir)
+            write(joinpath(run_dir, "args.txt"), join(args, "\\n"))
+            write(joinpath(run_dir, "rundir.txt"), run_dir)
+            stem = splitext(args[2])[1]
+            for ext in (".pdf", ".html")
+                out = joinpath(run_dir, "_output", stem * ext)
+                mkpath(dirname(out))
+                write(out, "ok")
+            end
+        end
+        p = assemble_pipeline(
+            target(:n, () -> 1),
+            quarto_target(:report, "reports/sub/report.qmd"; render = fake),
+        )
+        """
+        @test build_source(pipeline_code, dir).built == [:n, :report]
+        @test isempty(build_source(pipeline_code, dir).built)
+
+        args = readlines(joinpath(dir, "args.txt"))
+        @test args[1:2] == ["render", joinpath("reports", "sub", "report.qmd")]
+        @test "freeze:false" in args
+        @test normpath(read(joinpath(dir, "rundir.txt"), String)) == normpath(abspath(dir))
+        stored = only(read_values(dir, :report))
+        @test "_output/reports/sub/report.pdf" in stored
+        @test "_output/reports/sub/report.html" in stored
+        @test "_quarto.yml" in stored
+        @test "reports/_metadata.yml" in stored
+        @test "filters/clean.lua" in stored
+        @test "theme.scss" in stored
+        @test "shared/_note.qmd" in stored
+
+        # Editing _quarto.yml rebuilds
+        write(
+            joinpath(dir, "_quarto.yml"),
+            replace(read(joinpath(dir, "_quarto.yml"), String), "article" => "report"),
+        )
+        @test outdated_source(pipeline_code, dir) == [(name = :report, reason = :file_changed)]
+        @test build_source(pipeline_code, dir).built == [:report]
+
+        # Editing _metadata.yml rebuilds
+        write(joinpath(dir, "reports", "_metadata.yml"), "toc: false\n")
+        @test outdated_source(pipeline_code, dir) == [(name = :report, reason = :file_changed)]
+        @test build_source(pipeline_code, dir).built == [:report]
+
+        # Editing standalone Lua filter rebuilds
+        write(joinpath(dir, "filters", "clean.lua"), "-- v2\nreturn {}")
+        @test outdated_source(pipeline_code, dir) == [(name = :report, reason = :file_changed)]
+        @test build_source(pipeline_code, dir).built == [:report]
+
+        # Editing referenced theme.scss rebuilds
+        write(joinpath(dir, "theme.scss"), "/* v2 */")
+        @test outdated_source(pipeline_code, dir) == [(name = :report, reason = :file_changed)]
+        @test build_source(pipeline_code, dir).built == [:report]
+
+        # Editing project-relative included document rebuilds
+        write(joinpath(dir, "shared", "_note.qmd"), "```{julia}\nread_target(:n)\n```\nextra\n")
+        @test outdated_source(pipeline_code, dir) == [(name = :report, reason = :file_changed)]
+        @test build_source(pipeline_code, dir).built == [:report]
+    end
+end
+
+@testitem "adding _quarto.yml to a standalone quarto_target invalidates it" setup = [
+    SourceFixtures,
+] begin
+    mktempdir() do dir
+        write(joinpath(dir, "doc.qmd"), "---\ntitle: Solo\n---\nHello\n")
+        code = """
+        function fake(args, run_dir)
+            stem = splitext(args[2])[1]
+            out = isabspath(stem) ? stem * ".html" : joinpath(run_dir, stem * ".html")
+            write(out, "ok")
+        end
+        p = assemble_pipeline(quarto_target(:doc, "doc.qmd"; render = fake))
+        """
+        @test build_source(code, dir).built == [:doc]
+        @test isempty(build_source(code, dir).built)
+        write(joinpath(dir, "_quarto.yml"), "format:\n  html:\n    theme: cosmo\n")
+        @test outdated_source(code, dir) == [(name = :doc, reason = :command_changed)]
+        @test build_source(code, dir).built == [:doc]
+        @test "_quarto.yml" in only(read_values(dir, :doc))
     end
 end
 
