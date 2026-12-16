@@ -3106,3 +3106,90 @@ end
         end
     end
 end
+
+@testitem "real Quarto renders for _quarto.yml inheritance and quarto_project (skipped without Quarto)" setup = [
+    SourceFixtures,
+] begin
+    if Sys.which("quarto") === nothing
+        @test_skip "quarto is not installed" == ""
+    else
+        mktempdir() do dir
+            # 1. Single quarto_target inheriting output-dir, format, and Lua filter from _quarto.yml
+            reports = joinpath(dir, "reports")
+            mkpath(joinpath(reports, "filters"))
+            write(
+                joinpath(reports, "filters", "tag.lua"),
+                """
+                function Pandoc(doc)
+                  table.insert(doc.blocks, pandoc.Para({ pandoc.Str("LUA_FILTER_V1") }))
+                  return doc
+                end
+                """,
+            )
+            write(
+                joinpath(reports, "_quarto.yml"),
+                """
+                project:
+                  type: default
+                  output-dir: _output
+                filters:
+                  - filters/tag.lua
+                format:
+                  html:
+                    minimal: true
+                """,
+            )
+            write(joinpath(reports, "summary.qmd"), "---\ntitle: Summary\n---\n\nBody.\n")
+
+            # 2. Whole website rendered by quarto_project
+            site = joinpath(dir, "site")
+            mkpath(site)
+            write(
+                joinpath(site, "_quarto.yml"),
+                """
+                project:
+                  type: website
+                website:
+                  title: Test Site
+                format:
+                  html:
+                    minimal: true
+                """,
+            )
+            write(joinpath(site, "index.qmd"), "---\ntitle: Home\n---\n\nWelcome.\n")
+            write(joinpath(site, "about.qmd"), "---\ntitle: About\n---\n\nDetails.\n")
+
+            code = """
+            p = assemble_pipeline(
+                quarto_target(:summary, "reports/summary.qmd"),
+                quarto_project(:site, "site"),
+            )
+            """
+            @test build_source(code, dir).built == [:summary, :site]
+            out_html = joinpath(reports, "_output", "summary.html")
+            @test isfile(out_html)
+            @test occursin("LUA_FILTER_V1", read(out_html, String))
+            @test isfile(joinpath(site, "_site", "index.html"))
+            @test isfile(joinpath(site, "_site", "about.html"))
+            @test isempty(build_source(code, dir).built)
+
+            # Editing the Lua filter rebuilds only :summary
+            write(
+                joinpath(reports, "filters", "tag.lua"),
+                """
+                function Pandoc(doc)
+                  table.insert(doc.blocks, pandoc.Para({ pandoc.Str("LUA_FILTER_V2") }))
+                  return doc
+                end
+                """,
+            )
+            @test build_source(code, dir).built == [:summary]
+            @test occursin("LUA_FILTER_V2", read(out_html, String))
+
+            # Adding a new page to site rebuilds only :site
+            write(joinpath(site, "extra.qmd"), "---\ntitle: Extra\n---\n\nMore.\n")
+            @test build_source(code, dir).built == [:site]
+            @test isfile(joinpath(site, "_site", "extra.html"))
+        end
+    end
+end
