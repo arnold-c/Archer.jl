@@ -1397,11 +1397,43 @@ function output_extension(format::AbstractString)
     return ext
 end
 
+yaml_single_quote(s::AbstractString) = "'" * replace(String(s), "'" => "''") * "'"
+
+"""
+    with_quarto_metadata_file(f, store; freeze_override = false)
+
+Create a temporary Quarto `--metadata-file` passing `targets-store` and
+`targets-rendering` both at top level and under `julia:` (which every version
+of `QuartoNotebookRunner.jl`, including `<= 0.18.4`, forwards into
+`QuartoNotebookWorker.notebook_options()`), plus `execute: { freeze: false }`
+when `freeze_override` is set. Passes the file path to `f` and removes it when
+`f` returns.
+"""
+function with_quarto_metadata_file(f, store::AbstractString; freeze_override::Bool = false)
+    return mktempdir() do tmpdir
+        path = joinpath(tmpdir, "archer-metadata.yml")
+        quoted = yaml_single_quote(store)
+        io = IOBuffer()
+        println(io, "targets-store: ", quoted)
+        println(io, "targets-rendering: true")
+        println(io, "julia:")
+        println(io, "  targets-store: ", quoted)
+        println(io, "  targets-rendering: true")
+        if freeze_override
+            println(io, "execute:")
+            println(io, "  freeze: false")
+        end
+        write(path, take!(io))
+        return f(path)
+    end
+end
+
 "The command-line arguments that render `r` into `store`'s build."
 function quarto_cli_args(
     r::QuartoReport,
     store::AbstractString;
     freeze_override::Bool = false,
+    metadata_file::Union{Nothing, AbstractString} = nothing,
 )
     target_arg = r.project_dir === nothing ? r.path : relpath(r.path, r.project_dir)
     args = ["render", target_arg]
@@ -1409,6 +1441,7 @@ function quarto_cli_args(
     push!(args, "--cache-refresh")
     append!(args, ["-M", "targets-store:" * store, "-M", "targets-rendering:true"])
     freeze_override && append!(args, ["-M", "freeze:false"])
+    metadata_file === nothing || append!(args, ["--metadata-file", String(metadata_file)])
     foreach(p -> append!(args, ["-P", p]), r.params)
     return append!(args, r.quarto_args)
 end
@@ -1454,7 +1487,7 @@ function run_quarto(
         kill(process) # interrupted: do not leave Quarto running
         rethrow()
     end
-    success(process) || error("quarto render failed:\n" * last(String(take!(output)), 3000))
+    success(process) || error("quarto render failed:\n" * last(String(take!(output)), 8000))
     return nothing
 end
 
@@ -1483,12 +1516,15 @@ function (r::QuartoReport)(_...)
         error("extra files of the report do not exist: $(join(missing_extra, ", "))")
     before = map(path_hash, sources)
     outputs = copy(expected_outputs(r, cfg))
-    args = quarto_cli_args(r, store; freeze_override = quarto_freeze_enabled(cfg.merged))
+    freeze = quarto_freeze_enabled(cfg.merged)
     run_dir = something(r.project_dir, root)
-    if r.runner === nothing
-        run_quarto(r.quarto, args, run_dir; echo = quarto_echo(r))
-    else
-        r.runner(args, run_dir)
+    with_quarto_metadata_file(store; freeze_override = freeze) do metadata_file
+        args = quarto_cli_args(r, store; freeze_override = freeze, metadata_file)
+        if r.runner === nothing
+            run_quarto(r.quarto, args, run_dir; echo = quarto_echo(r))
+        else
+            r.runner(args, run_dir)
+        end
     end
     map(path_hash, sources) == before ||
         error("`$(r.path)` or a file it uses changed while it was rendered; build again")
@@ -1736,12 +1772,14 @@ function quarto_cli_args(
     r::QuartoProject,
     store::AbstractString;
     freeze_override::Bool = false,
+    metadata_file::Union{Nothing, AbstractString} = nothing,
 )
     args = ["render"]
     r.restart && push!(args, "--execute-daemon-restart")
     push!(args, "--cache-refresh")
     append!(args, ["-M", "targets-store:" * store, "-M", "targets-rendering:true"])
     freeze_override && append!(args, ["-M", "freeze:false"])
+    metadata_file === nothing || append!(args, ["--metadata-file", String(metadata_file)])
     foreach(p -> append!(args, ["-P", p]), r.params)
     return append!(args, r.quarto_args)
 end
@@ -1766,11 +1804,13 @@ function (r::QuartoProject)(_...)
     outputs = copy(expected_outputs(r, pcfg))
     freeze = quarto_freeze_enabled(pcfg.merged) ||
         any(dcfg -> quarto_freeze_enabled(dcfg.merged), pcfg.doc_configs)
-    args = quarto_cli_args(r, store; freeze_override = freeze)
-    if r.runner === nothing
-        run_quarto(r.quarto, args, r.project_dir; echo = quarto_echo(r))
-    else
-        r.runner(args, r.project_dir)
+    with_quarto_metadata_file(store; freeze_override = freeze) do metadata_file
+        args = quarto_cli_args(r, store; freeze_override = freeze, metadata_file)
+        if r.runner === nothing
+            run_quarto(r.quarto, args, r.project_dir; echo = quarto_echo(r))
+        else
+            r.runner(args, r.project_dir)
+        end
     end
     map(path_hash, sources) == before ||
         error("`$(r.project_dir)` or a file it uses changed while it was rendered; build again")
@@ -2006,7 +2046,11 @@ end
 function notebook_value(options::AbstractDict, key::AbstractString)
     format = get(options, "format", nothing)
     metadata = format isa AbstractDict ? get(format, "metadata", nothing) : nothing
-    metadata isa AbstractDict && haskey(metadata, key) && return metadata[key]
+    if metadata isa AbstractDict
+        haskey(metadata, key) && return metadata[key]
+        julia = get(metadata, "julia", nothing)
+        julia isa AbstractDict && haskey(julia, key) && return julia[key]
+    end
     return get(options, key, nothing)
 end
 notebook_value(::Nothing, key::AbstractString) = nothing
@@ -2043,11 +2087,10 @@ function notebook_store(options = notebook_options(), dir = nothing)
 end
 
 "Whether the notebook is being rendered by `make_targets` (see [`quarto_target`](@ref))."
-rendered_by_make(options = notebook_options()) = notebook_value(
-    options,
-    "targets-rendering",
-) ===
-    true
+function rendered_by_make(options = notebook_options())
+    val = notebook_value(options, "targets-rendering")
+    return val === true || val == "true"
+end
 
 @testitem "quarto_text keeps executable Julia cells, inline code and prose" begin
     using Archer: quarto_text
@@ -2564,7 +2607,45 @@ end
     @test notebook_store(Dict{String, Any}("targets-store" => "s"), dir) ==
         joinpath(dir, "s")
     @test rendered_by_make(meta("targets-rendering" => true))
+    @test rendered_by_make(meta("targets-rendering" => "true"))
     @test !rendered_by_make(meta("targets-store" => "x"))
+    # QuartoNotebookRunner <= 0.18.4 only forwards format.metadata.julia
+    jmeta = meta("julia" => Dict{String, Any}(
+        "targets-store" => absolute,
+        "targets-rendering" => true,
+    ))
+    @test notebook_store(jmeta, dir) == absolute
+    @test rendered_by_make(jmeta)
+end
+
+@testitem "renders pass store and rendering flags via --metadata-file and clean it up" setup = [
+    SourceFixtures,
+] begin
+    using Archer: parse_yaml_map
+    mktempdir() do dir
+        write(joinpath(dir, "_quarto.yml"), "execute:\n  freeze: auto\n")
+        write(joinpath(dir, "doc.qmd"), "---\ntitle: T\n---\nHi\n")
+        code = """
+        function fake(args, run_dir)
+            i = findfirst(==("--metadata-file"), args)
+            @assert i !== nothing
+            write(joinpath(run_dir, "meta_path.txt"), args[i + 1])
+            write(joinpath(run_dir, "meta_copy.yml"), read(args[i + 1], String))
+            write(joinpath(run_dir, "doc.html"), "ok")
+        end
+        p = assemble_pipeline(quarto_target(:doc, "doc.qmd"; render = fake))
+        """
+        @test build_source(code, dir).built == [:doc]
+        meta_path = read(joinpath(dir, "meta_path.txt"), String)
+        @test !ispath(meta_path) # temporary metadata file cleaned up after render
+        meta = parse_yaml_map(read(joinpath(dir, "meta_copy.yml"), String))
+        expected_store = normpath(joinpath(dir, "_targets"))
+        @test meta["targets-store"] == expected_store
+        @test meta["targets-rendering"] === true
+        @test meta["julia"]["targets-store"] == expected_store
+        @test meta["julia"]["targets-rendering"] === true
+        @test meta["execute"]["freeze"] === false
+    end
 end
 
 @testitem "report parameters are passed to Quarto, and changing one rebuilds" setup = [
