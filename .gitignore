@@ -5,6 +5,10 @@ docs/build/
 examples/_targets/
 examples/output/
 examples/.version_check/
+examples/quarto/**/_output/
+examples/quarto/**/_site/
+examples/quarto/**/.quarto/
+examples/quarto/**/*_files/
 *.jl.cov
 *.jl.*.cov
 *.jl.mem

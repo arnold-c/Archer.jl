@@ -1,0 +1,20 @@
+project:
+  type: website
+
+website:
+  title: "Archer Quarto Example"
+  navbar:
+    left:
+      - href: index.qmd
+        text: Overview
+      - href: details.qmd
+        text: Details
+
+engine: julia
+
+filters:
+  - filters/banner.lua
+
+format:
+  html:
+    theme: cosmo

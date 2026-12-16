@@ -1,0 +1,14 @@
+---
+title: "Details"
+---
+
+This page reads `:scaled` directly and pulls in a project-relative include (`/_partials/_caveat.qmd`) that reads `:clean`.
+
+```{julia}
+using Archer
+
+scaled = read_target(:scaled)
+println("Rescaled values: ", scaled)
+```
+
+{{< include /_partials/_caveat.qmd >}}

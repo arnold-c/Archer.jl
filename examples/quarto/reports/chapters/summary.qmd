@@ -1,0 +1,16 @@
+---
+title: "Summary Report"
+---
+
+This document intentionally omits `format:`, `theme:`, and `filters:` from its
+front matter—it inherits all of them from `reports/_quarto.yml` and
+`reports/chapters/_metadata.yml`.
+
+```{julia}
+using Archer
+
+stats = read_target(:summary)
+println("Count: ", stats.n)
+println("Mean:  ", stats.mean)
+println("Max:   ", stats.max)
+```

@@ -1,0 +1,8 @@
+### Data cleaning note
+
+```{julia}
+using Archer
+
+clean = read_target(:clean)
+println("Retained $(length(clean)) non-missing observations: ", clean)
+```
