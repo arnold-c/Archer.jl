@@ -182,8 +182,9 @@ pipelines from a script with `use_pipeline_locally!`.
 
 ## Documents
 
-A Quarto document that a pipeline renders ([`quarto_target`](@ref)) reads that pipeline's
-store. It can also read another pipeline's target, by naming the pipeline:
+A Quarto document or project that a pipeline renders ([`quarto_target`](@ref),
+[`quarto_project`](@ref)) reads that pipeline's store. It can also read another
+pipeline's target, by naming the pipeline:
 
 ```julia
 clean = read_target(:clean; pipeline = :prep)
