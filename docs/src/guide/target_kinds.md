@@ -56,37 +56,56 @@ every run, and consumers, which receive the URL, rebuild when it changes. When a
 be reached, the last check is kept with a warning, so working offline neither fails nor
 rebuilds anything.
 
-## Quarto reports
+## Quarto reports and projects
 
-A report renders one Quarto document with the `quarto` CLI:
+A report renders one Quarto document with the `quarto` CLI, and a project renders a Quarto
+project directory (containing `_quarto.yml`) as a single target:
 
 ```julia
 @pipeline begin
     @target model   = fit_model(clean_data)
     @quarto_target report  = "reports/report.qmd"
     @quarto_target "reports/appendix.qmd"  params = (draft = true,)   # named :appendix
+    @quarto_project site   = "docs"                                   # directory with _quarto.yml
 end
 # or, in the function form:
 quarto_target(:report, "reports/report.qmd"; quarto_args = ["--to", "pdf"])
+quarto_project(:site, "docs")
 ```
 
-Its dependencies are the targets the document reads with `read_target(:name)` or
-`@load_targets name`. They are found without running anything, in its Julia cells, inline
-`` `{julia} ...` `` code, documents it includes with Quarto's `include` shortcode, and Julia files its
-code loads with `include("analysis.jl")`, recursively. Add any whose names are computed with
-`deps = [...]`, and computed include paths with `extra_files`.
+For both [`quarto_target`](@ref) and [`quarto_project`](@ref), dependencies are the targets
+read with `read_target(:name)` or `@load_targets name`. They are found without running
+anything, in executable Julia cells, inline `` `{julia} ...` `` code, documents included
+with Quarto's `include` shortcode (including project-relative `/...` includes), and Julia
+files loaded with `include("analysis.jl")`, recursively. Add any whose names are computed
+with `deps = [...]`, and computed include paths with `extra_files`.
 
-The report is rebuilt when one of those targets changes, when the text of the document or
-an included file changes, or when an output file is deleted or edited. Code loaded from
-packages (`using MyAnalysis`) is not tracked. `read_target(:report)` gives the output paths
-followed by the source paths. Paths are relative to `_targets.jl`. A read of another
-pipeline's target, `read_target(:clean; pipeline = :prep)`, is tracked too: the report
-rebuilds when it changes there (see [Several pipelines](multiple_pipelines.md)).
+Single reports inside a Quarto project automatically inherit settings from enclosing
+`_quarto.yml`, active `_quarto-<profile>.yml`, and `_metadata.yml` files—including shared
+`format:` defaults, `project.output-dir`, and standalone Lua `filters:` or local YAML
+assets (`.scss` themes, `css`, `bibliography`, `csl`, templates, `include-*`, and
+`pre-render`/`post-render` scripts). A report rebuilds when one of its upstream targets
+changes, when its document, included files, config YAML, referenced Lua filters/assets, or
+output files change, or when `_quarto.yml`/`_metadata.yml` are added or removed. Code
+loaded from packages (`using MyAnalysis`) is not tracked. `read_target(:report)` gives the
+output paths followed by the source paths. Paths are relative to `_targets.jl`. A read of
+another pipeline's target, `read_target(:clean; pipeline = :prep)`, is tracked too: the
+report rebuilds when it changes there (see [Several pipelines](multiple_pipelines.md)).
 
-Inside the document, `read_target` and `@load_targets` read the store of the build that is
+[`quarto_project`](@ref) / [`@quarto_project`](@ref) renders an entire Quarto project
+(such as a website, book, manuscript, or coupled `default` project) with `quarto render`.
+It discovers renderable `.qmd` documents according to `book.chapters`/`book.appendices`
+for books or `project.render` globs/exclusions otherwise, unions their upstream target
+dependencies, tracks the project's `output-dir` (or per-document outputs for in-place
+`default` projects) together with all `_quarto*.yml`, `_metadata.yml`, referenced Lua
+filters/assets, and sources, and rebuilds automatically when new documents or configs are
+added. Do not combine a `quarto_project` target with a `quarto_target` inside the same
+project directory.
+
+Inside a document, `read_target` and `@load_targets` read the store of the build that is
 rendering it (this needs Quarto's `engine: julia`). When rendering by hand, they read the
-current pipeline's store; name another pipeline, or a store relative to the document, in
-the front matter:
+current pipeline's store; name another pipeline, or a store relative to the document (or
+project root), in the front matter or `_quarto.yml`:
 
 ```yaml
 engine: julia
@@ -94,8 +113,9 @@ targets-pipeline: prep              # or: targets-store: ../_targets/prep
 ```
 
 Each render restarts Quarto's Julia worker for the document, so edited code is never stale
-(`restart = false` keeps it, which is faster). Quarto's output is shown only when a render
-fails. `quiet = false` prints it while the render runs, but only when the build runs one
-job at a time, since the output of concurrent renders would interleave. Quarto projects
-(`_quarto.yml`) and rendering one document several times with different parameters are not
-supported.
+(`restart = false` keeps it, which is faster), refreshes Quarto's cache, and overrides
+`execute.freeze` when configured so upstream target updates are never masked by frozen
+output. Quarto's output is shown only when a render fails. `quiet = false` prints it while
+the render runs, but only when the build runs one job at a time, since the output of
+concurrent renders would interleave. Rendering one document several times with different
+parameters is not supported.

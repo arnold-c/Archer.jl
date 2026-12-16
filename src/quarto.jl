@@ -1571,16 +1571,22 @@ values are not passed in: the document reads them from the store, which is the
 one `make_targets` is building (see [`read_target`](@ref)).
 
 It is a file target whose files are the outputs followed by the document, the
-files it includes (documents and Julia files) and `extra_files` (e.g. a
-bibliography). So it is rebuilt when any of them changes in content (not when
-the files are only touched), when an output is deleted, or when a target it
-reads changes. Code the document loads from packages (`using MyAnalysis`) is
-not tracked; code in the Julia files it includes is, by their text.
+files it includes (documents and Julia files), any enclosing `_quarto.yml`,
+active `_quarto-<profile>.yml`, and `_metadata.yml` configs, YAML-referenced
+standalone Lua `filters:` and local assets (`.scss` themes, `css`,
+`bibliography`, `csl`, templates, `include-*`), and `extra_files`. So it is
+rebuilt when any of them changes in content (not when the files are only
+touched), when a config file is added or removed, when an output is deleted, or
+when a target it reads changes. Code the document loads from packages
+(`using MyAnalysis`) is not tracked; code in the Julia files it includes is, by
+their text.
 
-The outputs are `output` when given, else the document's stem with the
-extension of each format in its front matter (or chosen with `--to` in
-`quarto_args`), `html` by default, plus the `<stem>_files` directory if Quarto
-writes one. `params` (a `NamedTuple` or `Dict` of numbers, booleans, strings
+The outputs are `output` when given, else the document's stem (placed under
+`project.output-dir` / `--output-dir` when configured) with the extension of
+each format resolved from `--to` in `quarto_args`, the document's front matter,
+`_metadata.yml`, or `_quarto.yml` (`html` by default), plus the `<stem>_files`
+directory if Quarto writes one. To render an entire Quarto project as one
+target, see [`quarto_project`](@ref). `params` (a `NamedTuple` or `Dict` of numbers, booleans, strings
 and symbols) sets the document's parameters (`quarto render -P key:value`),
 which it declares with defaults under `params:` in its front matter; changing
 one rebuilds the report. Each render restarts Quarto's Julia worker for the document, so

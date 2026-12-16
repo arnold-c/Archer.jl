@@ -20,6 +20,8 @@ Pipeline
 Fragment
 quarto_target
 @quarto_target
+quarto_project
+@quarto_project
 ```
 
 ## Static branching and replication
