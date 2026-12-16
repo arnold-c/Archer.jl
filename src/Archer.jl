@@ -148,7 +148,7 @@ include("replicate.jl")
 export replicate_targets, map_replicate_targets
 
 include("quarto.jl")
-export quarto_target
+export quarto_target, quarto_project
 
 include("dispatch.jl")
 export target_slots

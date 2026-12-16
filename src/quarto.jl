@@ -960,6 +960,268 @@ function resolve_doc_config(
     return QuartoDocConfig(project_dir, config_files, merged, formats, output_dir, assets)
 end
 
+## Project discovery
+
+"Whether normalized relative path `rel` (with `/` separators) matches a Quarto `project.render` glob `pattern`."
+function quarto_glob_match(pattern::AbstractString, rel::AbstractString)::Bool
+    pat = replace(strip(String(pattern)), '\\' => '/')
+    pat = lstrip(pat, '/')
+    startswith(pat, "./") && (pat = pat[3:end])
+    isempty(pat) && return false
+    r = replace(String(rel), '\\' => '/')
+    if endswith(pat, "/")
+        prefix = pat
+        return startswith(r, prefix)
+    end
+    # Exact directory prefix (e.g. `drafts` matching `drafts/a.qmd`)
+    if !occursin('*', pat) && !occursin('?', pat)
+        return r == pat || startswith(r, pat * "/")
+    end
+    buf = IOBuffer()
+    write(buf, '^')
+    i = firstindex(pat)
+    n = lastindex(pat)
+    while i <= n
+        c = pat[i]
+        if c == '*'
+            next_i = nextind(pat, i)
+            if next_i <= n && pat[next_i] == '*'
+                after = nextind(pat, next_i)
+                if after <= n && pat[after] == '/'
+                    write(buf, "(?:.*/)?")
+                    i = nextind(pat, after)
+                else
+                    write(buf, ".*")
+                    i = after
+                end
+            else
+                write(buf, "[^/]*")
+                i = next_i
+            end
+        elseif c == '?'
+            write(buf, "[^/]")
+            i = nextind(pat, i)
+        else
+            if c in ('.', '+', '(', ')', '[', ']', '{', '}', '^', '$', '|', '\\')
+                write(buf, '\\')
+            end
+            write(buf, c)
+            i = nextind(pat, i)
+        end
+    end
+    write(buf, '$')
+    return occursin(Regex(String(take!(buf))), r)
+end
+
+"Whether directory entry `name` is skipped by Quarto's default project walk."
+function is_ignored_project_dir(
+    name::AbstractString,
+    rel::AbstractString,
+    output_dir::Union{Nothing, AbstractString},
+)::Bool
+    (startswith(name, ".") || startswith(name, "_") || endswith(name, "_files")) && return true
+    if output_dir !== nothing
+        out_norm = rstrip(replace(normpath(output_dir), '\\' => '/'), '/')
+        rel_norm = rstrip(replace(normpath(rel), '\\' => '/'), '/')
+        (rel_norm == out_norm || startswith(rel_norm, out_norm * "/")) && return true
+    end
+    return false
+end
+
+"Collect `.qmd` files (and `_metadata.yml` files) under `project_dir`, skipping ignored dirs."
+function walk_quarto_project(
+    project_dir::AbstractString,
+    output_dir::Union{Nothing, AbstractString},
+)
+    qmds = String[]
+    metadatas = String[]
+    root = normpath(abspath(project_dir))
+    function visit(dir::AbstractString)
+        mcfg = find_metadata_config(dir)
+        mcfg !== nothing && push!(metadatas, mcfg)
+        for name in sort!(readdir(dir))
+            full = normpath(joinpath(dir, name))
+            rel = replace(relpath(full, root), '\\' => '/')
+            if isdir(full)
+                is_ignored_project_dir(name, rel, output_dir) && continue
+                visit(full)
+            elseif isfile(full)
+                (startswith(name, ".") || startswith(name, "_")) && continue
+                endswith(lowercase(name), ".qmd") && push!(qmds, full)
+            end
+        end
+    end
+    visit(root)
+    return qmds, metadatas
+end
+
+"Extract `.qmd` chapter/appendix paths from a Quarto book's `chapters` / `appendices` YAML."
+function collect_book_qmds!(
+    out::Vector{String},
+    val,
+    project_dir::AbstractString,
+)
+    if val isa AbstractString
+        p = normpath(joinpath(project_dir, strip(String(val))))
+        endswith(lowercase(p), ".qmd") && isfile(p) && push!(out, p)
+    elseif val isa AbstractVector
+        for item in val
+            collect_book_qmds!(out, item, project_dir)
+        end
+    elseif val isa AbstractDict
+        for key in ("part", "chapters", "appendices", "href", "file")
+            haskey(val, key) && collect_book_qmds!(out, val[key], project_dir)
+        end
+    end
+    return out
+end
+
+"Select the renderable `.qmd` documents of a Quarto project according to `book` / `project.render`."
+function select_project_docs(
+    project_dir::AbstractString,
+    merged::OrderedYAMLMap,
+    candidates::Vector{String},
+)::Vector{String}
+    root = normpath(abspath(project_dir))
+    if quarto_project_type(merged) == "book"
+        book = get(merged, "book", nothing)
+        if book isa AbstractDict
+            docs = String[]
+            collect_book_qmds!(docs, get(book, "chapters", nothing), root)
+            collect_book_qmds!(docs, get(book, "appendices", nothing), root)
+            isempty(docs) || return unique!(docs)
+        end
+    end
+    proj = get(merged, "project", nothing)
+    render_spec = proj isa AbstractDict ? get(proj, "render", nothing) : nothing
+    render_spec === nothing && return candidates
+    patterns = String[]
+    collect_yaml_strings!(patterns, render_spec)
+    isempty(patterns) && return candidates
+    positives = String[p for p in patterns if !startswith(strip(p), "!")]
+    negatives = String[lstrip(strip(p), '!') for p in patterns if startswith(strip(p), "!")]
+
+    selected = String[]
+    if isempty(positives)
+        append!(selected, candidates)
+    else
+        for pat in positives
+            s = strip(pat)
+            # Explicit direct `.qmd` path (even if underscore-prefixed)
+            direct = normpath(joinpath(root, lstrip(s, '/')))
+            if isfile(direct) && endswith(lowercase(direct), ".qmd")
+                push!(selected, direct)
+            end
+            for f in candidates
+                rel = replace(relpath(f, root), '\\' => '/')
+                quarto_glob_match(s, rel) && push!(selected, f)
+            end
+        end
+        unique!(selected)
+    end
+    if !isempty(negatives)
+        filter!(selected) do f
+            rel = replace(relpath(f, root), '\\' => '/')
+            !any(pat -> quarto_glob_match(pat, rel), negatives)
+        end
+    end
+    return selected
+end
+
+"""
+    QuartoProjectConfig(project_dir, config_files, merged, project_type, output_dir, docs, doc_configs, assets)
+
+Resolved configuration and discovered renderable documents of a Quarto project.
+"""
+struct QuartoProjectConfig
+    project_dir::String
+    config_files::Vector{String}
+    merged::OrderedYAMLMap
+    project_type::String
+    output_dir::Union{Nothing, String}
+    docs::Vector{String}
+    doc_configs::Vector{QuartoDocConfig}
+    assets::Vector{String}
+end
+
+"Load and resolve a Quarto project directory (`_quarto*.yml`, `_metadata.yml`, renderable `.qmd`s, and YAML-referenced filters/assets)."
+function resolve_project_config(
+    project_dir::AbstractString,
+    quarto_args::Vector{String} = String[];
+    env = ENV,
+)::QuartoProjectConfig
+    root = normpath(abspath(project_dir))
+    cfg_path = find_quarto_config(root)
+    cfg_path === nothing &&
+        error("`$root` does not contain `_quarto.yml` or `_quarto.yaml`")
+    proj_config_files = String[cfg_path]
+    proj_layers = Tuple{OrderedYAMLMap, String}[
+        (parse_yaml_map(read(cfg_path, String); file = cfg_path), root),
+    ]
+    for pcfg in profile_configs(root, quarto_args; env)
+        push!(proj_config_files, pcfg)
+        push!(proj_layers, (parse_yaml_map(read(pcfg, String); file = pcfg), root))
+    end
+    proj_merged = merge_quarto_yaml([m for (m, _) in proj_layers])
+    proj_type = quarto_project_type(proj_merged)
+    output_dir = quarto_output_dir(proj_merged, quarto_args)
+
+    candidates, all_metadatas = walk_quarto_project(root, output_dir)
+    docs = select_project_docs(root, proj_merged, candidates)
+    meta_cache = Dict{String, OrderedYAMLMap}()
+    for mpath in all_metadatas
+        meta_cache[mpath] = parse_yaml_map(read(mpath, String); file = mpath)
+    end
+
+    proj_formats = quarto_formats(proj_merged, quarto_args)
+    assets = String[]
+    for (m, dir) in proj_layers
+        append!(assets, yaml_referenced_files(m, dir; project_dir = root, formats = proj_formats))
+    end
+    for mpath in all_metadatas
+        append!(assets, yaml_referenced_files(meta_cache[mpath], dirname(mpath); project_dir = root))
+    end
+
+    doc_configs = QuartoDocConfig[]
+    for doc in docs
+        chain = metadata_chain(doc, root)
+        layers = copy(proj_layers)
+        for mpath in chain
+            m = get!(meta_cache, mpath) do
+                parse_yaml_map(read(mpath, String); file = mpath)
+            end
+            push!(layers, (m, dirname(mpath)))
+        end
+        doc_yaml = front_matter_yaml(read(doc, String); file = doc)
+        push!(layers, (doc_yaml, dirname(doc)))
+        merged = merge_quarto_yaml([m for (m, _) in layers])
+        formats = quarto_formats(merged, quarto_args)
+        doc_out_dir = quarto_output_dir(merged, quarto_args)
+        doc_assets = String[]
+        for (m, dir) in layers
+            append!(doc_assets, yaml_referenced_files(m, dir; project_dir = root, formats))
+        end
+        unique!(doc_assets)
+        append!(assets, doc_assets)
+        push!(
+            doc_configs,
+            QuartoDocConfig(root, vcat(proj_config_files, chain), merged, formats, doc_out_dir, doc_assets),
+        )
+    end
+    config_files = unique!(vcat(proj_config_files, all_metadatas))
+    unique!(assets)
+    return QuartoProjectConfig(
+        root,
+        config_files,
+        proj_merged,
+        proj_type,
+        output_dir,
+        docs,
+        doc_configs,
+        assets,
+    )
+end
+
 const FORMAT_EXTENSIONS = Dict(
     "html" => "html",
     "revealjs" => "html",
@@ -1391,18 +1653,324 @@ function quarto_target(
 end
 quarto_target(path::AbstractString; kwargs...) = quarto_target(report_name(path), path; kwargs...)
 
-"Reject two reports that render the same document: they would overwrite each other's outputs."
-function check_reports(targets)
-    seen = Dict{String, Symbol}()
-    for t in targets
-        t.f isa QuartoReport || continue
-        other = get(seen, t.f.path, nothing)
-        other === nothing ||
-            throw(PipelineError(
-                "targets `$other` and `$(t.name)` both render `$(t.f.path)`; a document can " *
-                    "only be rendered by one target",
+## Quarto projects
+
+"""
+    QuartoProject
+
+The function of a [`quarto_project`](@ref) target. Called during a build, it
+renders the Quarto project directory with `quarto render` and returns its
+output directory (or rendered files for an in-place project) followed by all
+tracked source files (renderable `.qmd` documents, their recursive includes,
+`_quarto*.yml`, `_metadata.yml`, YAML-referenced Lua filters and local assets,
+and `extra_files`).
+"""
+struct QuartoProject <: AbstractQuartoTarget
+    project_dir::String
+    base::String
+    docs::Vector{String}
+    config_files::Vector{String}
+    assets::Vector{String}
+    extra_files::Vector{String}
+    output::Vector{String}
+    params::Vector{String}
+    quarto_args::Vector{String}
+    quarto::String
+    restart::Bool
+    quiet::Bool
+    runner::Any
+    imports::Vector{Tuple{Symbol, Symbol}}
+end
+
+function closure_captures(r::QuartoProject)
+    captured = (
+        project_dir = portable(r, r.project_dir),
+        docs = sort!([portable(r, f) for f in r.docs]),
+        config_files = sort!([portable(r, f) for f in r.config_files]),
+        assets = sort!([portable(r, f) for f in r.assets]),
+        extra_files = [portable(r, f) for f in r.extra_files],
+        output = [portable(r, f) for f in r.output],
+        params = r.params,
+        quarto_args = r.quarto_args,
+        restart = r.restart,
+    )
+    isempty(r.imports) && return captured
+    return merge(captured, (; imports = sort(r.imports)))
+end
+
+"""
+    expected_outputs(r::QuartoProject[, pcfg])
+
+The outputs rendering project `r` writes: `output` when given, else the project's
+`output-dir` (including defaults `_site`, `_book`, `_manuscript`), else the
+per-document outputs of every renderable `.qmd` in the project.
+"""
+function expected_outputs(
+    r::QuartoProject,
+    pcfg::QuartoProjectConfig = resolve_project_config(r.project_dir, r.quarto_args),
+)
+    isempty(r.output) || return r.output
+    if pcfg.output_dir !== nothing
+        return [normpath(joinpath(r.project_dir, pcfg.output_dir))]
+    end
+    isempty(pcfg.docs) &&
+        error(
+            "Quarto project `$(r.project_dir)` has no `output-dir` and no `.qmd` " *
+                "documents; pass the files it writes to quarto_project as `output`",
+        )
+    outputs = String[]
+    for (doc, dcfg) in zip(pcfg.docs, pcfg.doc_configs)
+        append!(outputs, expected_doc_outputs(doc, dcfg))
+    end
+    return unique!(outputs)
+end
+
+"The command-line arguments that render project `r` into `store`'s build."
+function quarto_cli_args(
+    r::QuartoProject,
+    store::AbstractString;
+    freeze_override::Bool = false,
+)
+    args = ["render"]
+    r.restart && push!(args, "--execute-daemon-restart")
+    push!(args, "--cache-refresh")
+    append!(args, ["-M", "targets-store:" * store, "-M", "targets-rendering:true"])
+    freeze_override && append!(args, ["-M", "freeze:false"])
+    foreach(p -> append!(args, ["-P", p]), r.params)
+    return append!(args, r.quarto_args)
+end
+
+function (r::QuartoProject)(_...)
+    place = RUNNING_PLACE[]
+    store = place === nothing ? abspath(default_store_path()) : abspath(place.store)
+    pcfg = resolve_project_config(r.project_dir, r.quarto_args)
+    sources = String[]
+    code_cache = Dict{String, Vector{String}}()
+    for doc in pcfg.docs
+        quarto_sources(doc, sources; project_dir = r.project_dir, code_cache)
+    end
+    append!(sources, pcfg.config_files)
+    append!(sources, pcfg.assets)
+    append!(sources, r.extra_files)
+    unique!(sources)
+    missing_extra = filter(!ispath, r.extra_files)
+    isempty(missing_extra) ||
+        error("extra files of the project do not exist: $(join(missing_extra, ", "))")
+    before = map(path_hash, sources)
+    outputs = copy(expected_outputs(r, pcfg))
+    freeze = quarto_freeze_enabled(pcfg.merged) ||
+        any(dcfg -> quarto_freeze_enabled(dcfg.merged), pcfg.doc_configs)
+    args = quarto_cli_args(r, store; freeze_override = freeze)
+    if r.runner === nothing
+        run_quarto(r.quarto, args, r.project_dir; echo = quarto_echo(r))
+    else
+        r.runner(args, r.project_dir)
+    end
+    map(path_hash, sources) == before ||
+        error("`$(r.project_dir)` or a file it uses changed while it was rendered; build again")
+    absent = filter(!ispath, outputs)
+    isempty(absent) ||
+        error(
+            "Quarto did not write $(join(absent, ", ")); pass the files the project " *
+                "writes as `output`",
+        )
+    if isempty(r.output) && pcfg.output_dir === nothing
+        for doc in pcfg.docs
+            support = splitext(doc)[1] * "_files"
+            isdir(support) && push!(outputs, support)
+        end
+        unique!(outputs)
+    end
+    return vcat(outputs, sources)
+end
+
+"A target name from a Quarto project directory (or its `_quarto.yml`): `docs/` is `:docs`."
+function project_name(path::AbstractString)
+    cleaned = rstrip(String(path), ['/', '\\'])
+    base = basename(cleaned)
+    if lowercase(base) in QUARTO_CONFIG_NAMES
+        cleaned = rstrip(dirname(cleaned), ['/', '\\'])
+        base = basename(cleaned)
+    end
+    Base.isidentifier(base) ||
+        throw(ArgumentError(
+            "cannot name a target after `$path`; give a name, e.g. quarto_project(:site, \"$path\")",
+        ))
+    return Symbol(base)
+end
+
+function resolve_project_dir(name::Symbol, base::AbstractString, path::AbstractString)::String
+    full = only(as_paths(base, path))
+    if isfile(full)
+        lowercase(basename(full)) in QUARTO_CONFIG_NAMES ||
+            throw(ArgumentError(
+                "quarto_project `$name`: `$path` is not a Quarto project directory or `_quarto.yml` file",
             ))
-        seen[t.f.path] = t.name
+        return dirname(full)
+    end
+    isdir(full) || throw(ArgumentError("quarto_project `$name`: `$full` does not exist"))
+    find_quarto_config(full) === nothing &&
+        throw(ArgumentError(
+            "quarto_project `$name`: `$full` does not contain `_quarto.yml` or `_quarto.yaml`",
+        ))
+    return full
+end
+
+"""
+    quarto_project([name,] path; deps = [], extra_files = [], output = nothing,
+                   params = (;), quarto_args = [], quarto = "quarto", restart = true,
+                   quiet = true, kwargs...)
+
+A target that renders a Quarto project directory `path` (containing `_quarto.yml`
+or `_quarto.yaml`, or the path to `_quarto.yml` itself) with `quarto render`.
+`name` defaults to the directory's name (`docs/` is `:docs`; pass a name
+explicitly for `"."`). Relative paths are relative to the directory of the
+pipeline script (`_targets.jl`).
+
+Its dependencies are the union of targets read with `read_target(:name)` or
+`@load_targets name` across every renderable `.qmd` document in the project (and
+their recursive `{{< include >}}` documents and included `.jl` files), found
+without running Quarto, plus `deps`. Renderable documents follow `book.chapters`
+/ `book.appendices` for books and `project.render` globs/exclusions otherwise,
+skipping `_`/`·`-prefixed entries, `*_files`, and `output-dir`.
+
+It is a file target whose files are the project outputs followed by all tracked
+source files: the renderable `.qmd` documents, their included documents and Julia
+files, `_quarto.yml`, active `_quarto-<profile>.yml`, `_metadata.yml`,
+YAML-referenced standalone Lua filters and local assets (`.scss` themes, `css`,
+`bibliography`, `csl`, templates, includes, `pre-render`/`post-render` scripts),
+and `extra_files`. Adding or removing a `.qmd`, `_metadata.yml`, or filter
+rebuilds the project automatically.
+
+The outputs are `output` when given, else the project's `output-dir` (including
+Quarto's defaults `_site` for websites, `_book` for books, and `_manuscript` for
+manuscripts), else the per-document outputs of every renderable `.qmd` in an
+in-place `default` project. Other options behave as in [`quarto_target`](@ref).
+"""
+function quarto_project(
+    name::Symbol,
+    path::AbstractString;
+    deps = Symbol[],
+    extra_files = String[],
+    output = nothing,
+    params = (;),
+    quarto_args = String[],
+    quarto::AbstractString = "quarto",
+    restart::Bool = true,
+    quiet::Bool = true,
+    render = nothing,
+    seed = nothing,
+    kwargs...,
+)
+    for k in (:format, :pattern, :source)
+        haskey(kwargs, k) &&
+            throw(ArgumentError("quarto_project `$name`: `$k` cannot be set for a project"))
+    end
+    base = script_dir()
+    project_dir = resolve_project_dir(name, base, path)
+    cli_args = collect(String, quarto_args)
+    pcfg = resolve_project_config(project_dir, cli_args)
+    reads = Symbol[]
+    dynamic = String[]
+    imports = Tuple{Symbol, Symbol}[]
+    code_cache = Dict{String, Vector{String}}()
+    for doc in pcfg.docs
+        doc_reads, doc_dyn = quarto_reads(doc; imports, project_dir, code_cache)
+        append!(reads, doc_reads)
+        append!(dynamic, doc_dyn)
+    end
+    unique!(reads)
+    unique!(dynamic)
+    unique!(imports)
+    project = QuartoProject(
+        project_dir,
+        base,
+        pcfg.docs,
+        pcfg.config_files,
+        pcfg.assets,
+        as_paths(base, extra_files),
+        output === nothing ? String[] : as_paths(base, output),
+        param_args(name, params),
+        cli_args,
+        String(quarto),
+        restart,
+        quiet,
+        render,
+        imports,
+    )
+    expected_outputs(project, pcfg) # report problems when the pipeline is built
+    isempty(dynamic) ||
+        @warn "project `$name` reads targets or includes files whose names are not " *
+            "literals, so they are not tracked; list them in `deps` or `extra_files`" calls = dynamic
+    return target(
+        name,
+        project;
+        deps = unique!(vcat(reads, collect(Symbol, deps))),
+        format = :file,
+        source = :(quarto_project(1)),
+        seed,
+        kwargs...,
+    )
+end
+quarto_project(path::AbstractString; kwargs...) = quarto_project(project_name(path), path; kwargs...)
+
+"Reject Quarto targets that render the same document/project or would overwrite each other's outputs."
+function check_reports(targets)
+    seen_docs = Dict{String, Symbol}()
+    seen_projects = Dict{String, Symbol}()
+    seen_outputs = Dict{String, Symbol}()
+    for t in targets
+        f = t.f
+        if f isa QuartoReport
+            other = get(seen_docs, f.path, nothing)
+            other === nothing ||
+                throw(PipelineError(
+                    "targets `$other` and `$(t.name)` both render `$(f.path)`; a document can " *
+                        "only be rendered by one target",
+                ))
+            seen_docs[f.path] = t.name
+        elseif f isa QuartoProject
+            other = get(seen_projects, f.project_dir, nothing)
+            other === nothing ||
+                throw(PipelineError(
+                    "targets `$other` and `$(t.name)` both render project `$(f.project_dir)`; " *
+                        "a Quarto project can only be rendered by one target",
+                ))
+            seen_projects[f.project_dir] = t.name
+        else
+            continue
+        end
+    end
+    # Reject combining a whole-project target with a document or nested project inside it
+    for (pdir, pname) in seen_projects
+        for (dpath, dname) in seen_docs
+            is_within_dir(dpath, pdir) &&
+                throw(PipelineError(
+                    "target `$dname` renders `$dpath`, which is inside Quarto project `$pname` " *
+                        "(`$pdir`); render either the whole project or individual documents, not both",
+                ))
+        end
+        for (other_dir, other_name) in seen_projects
+            pname === other_name && continue
+            is_within_dir(other_dir, pdir) &&
+                throw(PipelineError(
+                    "Quarto project `$other_name` (`$other_dir`) is nested inside `$pname` (`$pdir`)",
+                ))
+        end
+    end
+    # Reject overlapping expected outputs
+    for t in targets
+        t.f isa AbstractQuartoTarget || continue
+        for out in expected_outputs(t.f)
+            norm_out = normpath(abspath(out))
+            other = get(seen_outputs, norm_out, nothing)
+            other === nothing ||
+                throw(PipelineError(
+                    "targets `$other` and `$(t.name)` both write `$norm_out`; " *
+                        "each output can only be produced by one target",
+                ))
+            seen_outputs[norm_out] = t.name
+        end
     end
 end
 
@@ -2210,6 +2778,231 @@ end
             make_targets(p; store = joinpath(dir, "s$jobs"), root = dir, io = devnull, jobs)
         end
         @test seen == [1, 3]
+    end
+end
+
+@testitem "quarto_project renders a website, tracks deps across pages, and rebuilds on new files or YAML/filter edits" setup = [
+    SourceFixtures,
+] begin
+    mktempdir() do dir
+        site = joinpath(dir, "docs")
+        mkpath(joinpath(site, "filters"))
+        mkpath(joinpath(site, "_partials"))
+        write(joinpath(site, "filters", "style.lua"), "return {}")
+        write(joinpath(site, "_partials", "_footer.qmd"), "```{julia}\nread_target(:b)\n```\n")
+        write(
+            joinpath(site, "_quarto.yml"),
+            """
+            project:
+              type: website
+            filters:
+              - filters/style.lua
+            """,
+        )
+        write(joinpath(site, "index.qmd"), "```{julia}\nread_target(:a)\n```\n")
+        write(joinpath(site, "about.qmd"), "{{< include /_partials/_footer.qmd >}}\n")
+
+        code(a = 1, b = 2, unused = 3) = """
+        function fake(args, run_dir)
+            write(joinpath(run_dir, "_args.txt"), join(args, "\\n"))
+            out = joinpath(run_dir, "_site")
+            mkpath(out)
+            write(joinpath(out, "index.html"), "site")
+        end
+        p = assemble_pipeline(
+            target(:a, () -> $a),
+            target(:b, () -> $b),
+            target(:unused, () -> $unused),
+            quarto_project(:site, "docs"; render = fake),
+        )
+        """
+        m, _ = load_source(code(); dir)
+        p = Base.invokelatest(getproperty, m, :p)
+        @test Archer.get_target(p, :site).deps == [:b, :a] ||
+            Set(Archer.get_target(p, :site).deps) == Set([:a, :b])
+        @test build_source(code(), dir).built == [:a, :b, :unused, :site]
+        @test isempty(build_source(code(), dir).built)
+
+        args = readlines(joinpath(site, "_args.txt"))
+        @test args[1] == "render"
+        @test !any(endswith(".qmd"), args)
+        @test "targets-store:" * joinpath(dir, "_targets") in args
+        @test "targets-rendering:true" in args
+
+        stored = only(read_values(dir, :site))
+        @test stored[1] == "docs/_site"
+        @test "docs/_quarto.yml" in stored
+        @test "docs/index.qmd" in stored
+        @test "docs/about.qmd" in stored
+        @test "docs/_partials/_footer.qmd" in stored
+        @test "docs/filters/style.lua" in stored
+
+        # Upstream target change rebuilds project; unused target does not
+        @test build_source(code(1, 2, 99), dir).built == [:unused]
+        @test build_source(code(1, 20, 99), dir).built == [:b, :site]
+
+        # Editing _quarto.yml or standalone Lua filter rebuilds
+        write(joinpath(site, "_quarto.yml"), "project:\n  type: website\ntitle: Updated\nfilters:\n  - filters/style.lua\n")
+        @test outdated_source(code(1, 20, 99), dir) == [(name = :site, reason = :file_changed)]
+        @test build_source(code(1, 20, 99), dir).built == [:site]
+
+        write(joinpath(site, "filters", "style.lua"), "-- v2\nreturn {}")
+        @test outdated_source(code(1, 20, 99), dir) == [(name = :site, reason = :file_changed)]
+        @test build_source(code(1, 20, 99), dir).built == [:site]
+
+        # Adding a brand-new .qmd without editing _quarto.yml invalidates the project
+        write(joinpath(site, "new_page.qmd"), "# New page\n")
+        @test outdated_source(code(1, 20, 99), dir) == [(name = :site, reason = :command_changed)]
+        @test build_source(code(1, 20, 99), dir).built == [:site]
+        @test "docs/new_page.qmd" in only(read_values(dir, :site))
+
+        # Editing output inside _site invalidates the project
+        write(joinpath(site, "_site", "index.html"), "tampered")
+        @test outdated_source(code(1, 20, 99), dir) == [(name = :site, reason = :file_changed)]
+        @test build_source(code(1, 20, 99), dir).built == [:site]
+    end
+end
+
+@testitem "quarto_project supports project.render globs, book chapters, and in-place default projects" setup = [
+    SourceFixtures,
+] begin
+    using Archer: resolve_project_config, expected_outputs
+    mktempdir() do dir
+        # 1. project.render globs & exclusions + in-place default rendering
+        proj = joinpath(dir, "reports")
+        mkpath(joinpath(proj, "chapters"))
+        mkpath(joinpath(proj, "drafts"))
+        write(
+            joinpath(proj, "_quarto.yml"),
+            """
+            project:
+              type: default
+              render:
+                - "*.qmd"
+                - "chapters/*.qmd"
+                - "!draft.qmd"
+                - "!chapters/wip-*.qmd"
+            format: pdf
+            """,
+        )
+        write(joinpath(proj, "summary.qmd"), "# Summary\n")
+        write(joinpath(proj, "draft.qmd"), "# Draft\n")
+        write(joinpath(proj, "chapters", "ch1.qmd"), "---\nformat: html\n---\n")
+        write(joinpath(proj, "chapters", "wip-ch2.qmd"), "# WIP\n")
+        write(joinpath(proj, "drafts", "scratch.qmd"), "# Scratch\n")
+
+        pcfg = resolve_project_config(proj)
+        @test pcfg.output_dir === nothing
+        @test pcfg.docs == normpath.([
+            joinpath(proj, "summary.qmd"),
+            joinpath(proj, "chapters", "ch1.qmd"),
+        ])
+
+        t = quarto_project(proj)
+        @test t.name == :reports
+        @test expected_outputs(t.f) == normpath.([
+            joinpath(proj, "summary.pdf"),
+            joinpath(proj, "chapters", "ch1.html"),
+        ])
+
+        # Build the in-place default project and check support dir tracking
+        code = """
+        function fake(args, run_dir)
+            write(joinpath(run_dir, "summary.pdf"), "pdf")
+            write(joinpath(run_dir, "chapters", "ch1.html"), "html")
+            mkpath(joinpath(run_dir, "chapters", "ch1_files"))
+            write(joinpath(run_dir, "chapters", "ch1_files", "a.js"), "js")
+        end
+        p = assemble_pipeline(quarto_project("reports"; render = fake))
+        """
+        @test build_source(code, dir).built == [:reports]
+        @test isempty(build_source(code, dir).built)
+        stored = only(read_values(dir, :reports))
+        @test "reports/summary.pdf" in stored
+        @test "reports/chapters/ch1.html" in stored
+        @test "reports/chapters/ch1_files" in stored
+
+        # 2. Book project with parts and appendices
+        book = joinpath(dir, "book")
+        mkpath(book)
+        write(
+            joinpath(book, "_quarto.yml"),
+            """
+            project:
+              type: book
+            book:
+              title: My Book
+              chapters:
+                - index.qmd
+                - part: Methods
+                  chapters:
+                    - methods.qmd
+              appendices:
+                - appendix.qmd
+            """,
+        )
+        for f in ("index.qmd", "methods.qmd", "appendix.qmd", "unused.qmd")
+            write(joinpath(book, f), "# $f\n")
+        end
+        bcfg = resolve_project_config(book)
+        @test bcfg.output_dir == "_book"
+        @test bcfg.docs == normpath.([
+            joinpath(book, "index.qmd"),
+            joinpath(book, "methods.qmd"),
+            joinpath(book, "appendix.qmd"),
+        ])
+        @test expected_outputs(quarto_project(book).f) == [normpath(joinpath(book, "_book"))]
+    end
+end
+
+@testitem "quarto_project validates inputs, checks conflicts, and has portable command hash" setup = [
+    SourceFixtures,
+    JETChecks,
+] begin
+    mktempdir() do dir
+        docs = joinpath(dir, "docs")
+        mkpath(docs)
+        write(joinpath(docs, "_quarto.yml"), "project:\n  type: website\n")
+        write(joinpath(docs, "index.qmd"), "# Hi\n")
+
+        t1 = quarto_project(docs)
+        @test t1.name == :docs && t1.format == :file && t1.seed === nothing
+        @test quarto_project(docs * "/").name == :docs
+        @test quarto_project(joinpath(docs, "_quarto.yml")).name == :docs
+        @test_call quarto_project(docs)
+        @test_call quarto_project(:site, docs; deps = [:x], params = (n = 1,), quiet = false)
+
+        @test_throws "does not exist" quarto_project(:x, joinpath(dir, "nope"))
+        empty_dir = joinpath(dir, "empty")
+        mkpath(empty_dir)
+        @test_throws "does not contain `_quarto.yml`" quarto_project(:x, empty_dir)
+        @test_throws "not a Quarto project directory" quarto_project(:x, joinpath(docs, "index.qmd"))
+        @test_throws "cannot be set" quarto_project(:x, docs; format = :jld2)
+        @test_throws "cannot name a target" quarto_project(".")
+
+        # Conflict checks in check_reports
+        @test_throws "both render project" assemble_pipeline(
+            quarto_project(:s1, docs),
+            quarto_project(:s2, docs),
+        )
+        @test_throws "inside Quarto project" assemble_pipeline(
+            quarto_project(:site, docs),
+            quarto_target(:page, joinpath(docs, "index.qmd")),
+        )
+
+        # Command hash portability across directories
+        function proj_hash(options = "")
+            d = mktempdir()
+            p = joinpath(d, "docs")
+            mkpath(p)
+            write(joinpath(p, "_quarto.yml"), "project:\n  type: website\n")
+            write(joinpath(p, "index.qmd"), "# Hi\n")
+            m, _ = load_source("t = quarto_project(:site, \"docs\"$options)"; dir = d)
+            return Archer.command_hash(Base.invokelatest(getproperty, m, :t))
+        end
+        @test proj_hash() == proj_hash()
+        @test proj_hash().kind == :source
+        @test proj_hash() != proj_hash("; quarto_args = [\"--profile\", \"draft\"]")
     end
 end
 
