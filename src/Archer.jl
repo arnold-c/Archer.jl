@@ -33,6 +33,7 @@ using Serialization: Serialization
 using StyledStrings: @styled_str
 using TOML: TOML
 using TestItems: @testitem, @testmodule
+using YAML: YAML
 
 include("testing.jl")
 include("preferences.jl")

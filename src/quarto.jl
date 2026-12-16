@@ -313,24 +313,101 @@ function quarto_reads(
     return unique!(found), unique!(dynamic)
 end
 
-## Front matter and outputs
+## Front matter, Quarto configs and outputs
+
+"""
+    OrderedYAMLMap
+
+An insertion-ordered `AbstractDict{String, Any}` passed to `YAML.load` as
+`dicttype`, keeping YAML key order (e.g. multiple output formats) deterministic
+and normalizing keys to `String`.
+"""
+struct OrderedYAMLMap <: AbstractDict{String, Any}
+    entries::Vector{Pair{String, Any}}
+end
+OrderedYAMLMap() = OrderedYAMLMap(Pair{String, Any}[])
+OrderedYAMLMap(pairs::AbstractVector{<:Pair}) = OrderedYAMLMap(
+    Pair{String, Any}[string(k) => v for (k, v) in pairs],
+)
+Base.length(m::OrderedYAMLMap) = length(m.entries)
+Base.iterate(m::OrderedYAMLMap, state...) = iterate(m.entries, state...)
+function Base.setindex!(m::OrderedYAMLMap, v, k)
+    ks = string(k)
+    for i in eachindex(m.entries)
+        if m.entries[i].first == ks
+            m.entries[i] = ks => v
+            return m
+        end
+    end
+    push!(m.entries, ks => v)
+    return m
+end
+function Base.get(m::OrderedYAMLMap, k, default)
+    ks = string(k)
+    for (ek, ev) in m.entries
+        ek == ks && return ev
+    end
+    return default
+end
+Base.haskey(m::OrderedYAMLMap, k) = any(p -> p.first == string(k), m.entries)
+
+"Parse YAML text as an [`OrderedYAMLMap`](@ref) (empty if blank or comment-only)."
+function parse_yaml_map(
+    text::AbstractString;
+    file::Union{Nothing, AbstractString} = nothing,
+)::OrderedYAMLMap
+    isempty(strip(text)) && return OrderedYAMLMap()
+    parsed = try
+        YAML.load(String(text); dicttype = OrderedYAMLMap)
+    catch e
+        where = file === nothing ? "YAML front matter" : "`$file`"
+        error("cannot parse $where: $(sprint(showerror, e))")
+    end
+    parsed === nothing && return OrderedYAMLMap()
+    parsed isa OrderedYAMLMap && return parsed
+    where = file === nothing ? "YAML front matter" : "`$file`"
+    error("$where must be a YAML mapping")
+end
 
 "The lines of a document's YAML front matter (empty if it has none)."
-function front_matter(text::AbstractString)
+function front_matter(text::AbstractString)::Vector{String}
     lines = split(text, '\n')
     (isempty(lines) || rstrip(lines[1]) != "---") && return String[]
     stop = findnext(l -> rstrip(l) in ("---", "..."), lines, 2)
     stop === nothing && return String[]
-    return String.(lines[2:(stop - 1)])
+    return String[String(l) for l in lines[2:(stop - 1)]]
 end
 
-unquote(s::AbstractString) = strip(strip(replace(s, r"\s+#.*$" => "")), ['"', '\''])
+"Parse a document's YAML front matter into an [`OrderedYAMLMap`](@ref)."
+function front_matter_yaml(
+    text::AbstractString;
+    file::Union{Nothing, AbstractString} = nothing,
+)::OrderedYAMLMap
+    lines = front_matter(text)
+    isempty(lines) && return OrderedYAMLMap()
+    return parse_yaml_map(join(lines, '\n'); file)
+end
 
-"The value of a top-level `key: value` line of the front matter, or `nothing`."
+"The value of a top-level key of the front matter, or `nothing`."
 function front_matter_value(lines::Vector{String}, key::AbstractString)
-    for l in lines
-        m = match(Regex("^" * key * raw"\s*:\s*(.*)$"), l)
-        m === nothing || return unquote(capture(m, 1))
+    isempty(lines) && return nothing
+    v = get(parse_yaml_map(join(lines, '\n')), key, nothing)
+    return v === nothing ? nothing : string(v)
+end
+
+"The format names declared under `format` in YAML mapping `cfg`, or `nothing` if unset."
+function yaml_formats(cfg::AbstractDict)::Union{Nothing, Vector{String}}
+    fmt = get(cfg, "format", nothing)
+    fmt === nothing && return nothing
+    if fmt isa AbstractString
+        s = strip(String(fmt))
+        return isempty(s) ? nothing : [s]
+    elseif fmt isa AbstractDict
+        names = String[String(k) for k in keys(fmt)]
+        return isempty(names) ? nothing : names
+    elseif fmt isa AbstractVector
+        names = String[strip(String(x)) for x in fmt if x isa AbstractString && !isempty(strip(x))]
+        return isempty(names) ? nothing : names
     end
     return nothing
 end
@@ -343,21 +420,537 @@ The output formats named by the front matter's `format` key: its value
 without one.
 """
 function front_matter_formats(lines::Vector{String})
-    i = findfirst(l -> occursin(r"^format\s*:", l), lines)
-    i === nothing && return ["html"]
-    inline = unquote(split(lines[i], ':'; limit = 2)[2])
-    isempty(inline) || return [inline]
-    formats = String[]
-    indent = nothing
-    for l in lines[(i + 1):end]
-        isempty(strip(l)) && continue
-        lead = length(match(r"^\s*", l).match)
-        lead == 0 && break
-        indent = something(indent, lead)
-        m = match(r"^\s*-?\s*([A-Za-z0-9_+\-]+)\s*:?", l)
-        lead == indent && m !== nothing && push!(formats, capture(m, 1))
+    isempty(lines) && return ["html"]
+    return something(yaml_formats(parse_yaml_map(join(lines, '\n'))), ["html"])
+end
+
+const QUARTO_CONFIG_NAMES = ("_quarto.yml", "_quarto.yaml")
+const METADATA_CONFIG_NAMES = ("_metadata.yml", "_metadata.yaml")
+
+const PROJECT_DEFAULT_OUTPUT_DIRS = Dict(
+    "website" => "_site",
+    "book" => "_book",
+    "manuscript" => "_manuscript",
+)
+
+function find_named_file(dir::AbstractString, names)
+    for name in names
+        candidate = joinpath(dir, name)
+        isfile(candidate) && return normpath(candidate)
     end
-    return isempty(formats) ? ["html"] : formats
+    return nothing
+end
+
+"Path to `_quarto.yml` / `_quarto.yaml` directly in `dir`, or `nothing`."
+find_quarto_config(dir::AbstractString) = find_named_file(dir, QUARTO_CONFIG_NAMES)
+
+"Path to `_metadata.yml` / `_metadata.yaml` directly in `dir`, or `nothing`."
+find_metadata_config(dir::AbstractString) = find_named_file(dir, METADATA_CONFIG_NAMES)
+
+function is_within_dir(path::AbstractString, root::AbstractString)
+    p = normpath(abspath(path))
+    r = normpath(abspath(root))
+    p == r && return true
+    prefix = rstrip(r, ['/', '\\']) * Base.Filesystem.path_separator
+    return startswith(p, prefix)
+end
+
+"""
+    find_quarto_project(path; stop_at = nothing)
+
+Walk upward from `path` (a file or directory) for `_quarto.yml` / `_quarto.yaml`.
+Returns `(dir, config)` or `nothing`. If `stop_at` is given and `path` lies
+within it, the search stops at `stop_at`.
+"""
+function find_quarto_project(
+    path::AbstractString;
+    stop_at::Union{Nothing, AbstractString} = nothing,
+)
+    full = normpath(abspath(path))
+    dir = isdir(full) ? full : dirname(full)
+    boundary = (stop_at !== nothing && is_within_dir(dir, stop_at)) ?
+        normpath(abspath(stop_at)) : nothing
+    while true
+        cfg = find_quarto_config(dir)
+        cfg !== nothing && return (dir = dir, config = cfg)
+        boundary !== nothing && dir == boundary && return nothing
+        parent = dirname(dir)
+        parent == dir && return nothing
+        dir = parent
+    end
+end
+
+"The profiles chosen with `--profile` in `args` or `QUARTO_PROFILE` in `env`."
+function requested_profiles(args::Vector{String}; env = ENV)::Vector{String}
+    raw = nothing
+    for (i, a) in enumerate(args)
+        if startswith(a, "--profile=")
+            raw = a[11:end]
+        elseif a == "--profile" && i < length(args)
+            raw = args[i + 1]
+        end
+    end
+    if raw === nothing
+        raw = get(env, "QUARTO_PROFILE", "")
+    end
+    return String[strip(s) for s in split(String(raw), ',') if !isempty(strip(s))]
+end
+
+"Paths of `_quarto-<profile>.yml` / `.yaml` files in `project_dir` for active profiles."
+function profile_configs(
+    project_dir::AbstractString,
+    args::Vector{String};
+    env = ENV,
+)::Vector{String}
+    configs = String[]
+    for profile in requested_profiles(args; env)
+        cfg = find_named_file(
+            project_dir,
+            ("_quarto-$(profile).yml", "_quarto-$(profile).yaml"),
+        )
+        cfg !== nothing && push!(configs, cfg)
+    end
+    return configs
+end
+
+"The output directory chosen with `--output-dir` in `args`, or `nothing`."
+function requested_output_dir(args::Vector{String})::Union{Nothing, String}
+    raw = nothing
+    for (i, a) in enumerate(args)
+        if startswith(a, "--output-dir=")
+            raw = a[14:end]
+        elseif a == "--output-dir" && i < length(args)
+            raw = args[i + 1]
+        end
+    end
+    return (raw === nothing || isempty(strip(raw))) ? nothing : String(strip(raw))
+end
+
+"""
+    metadata_chain(doc_path, project_dir = nothing)
+
+Paths of `_metadata.yml` / `_metadata.yaml` files applying to `doc_path`, from
+outermost (`project_dir`) to innermost (`dirname(doc_path)`).
+"""
+function metadata_chain(
+    doc_path::AbstractString,
+    project_dir::Union{Nothing, AbstractString} = nothing,
+)::Vector{String}
+    doc_dir = dirname(normpath(abspath(doc_path)))
+    if project_dir === nothing || !is_within_dir(doc_dir, project_dir)
+        cfg = find_metadata_config(doc_dir)
+        return cfg === nothing ? String[] : [cfg]
+    end
+    root = normpath(abspath(project_dir))
+    dirs = String[doc_dir]
+    cur = doc_dir
+    while cur != root
+        parent = dirname(cur)
+        parent == cur && break
+        cur = parent
+        push!(dirs, cur)
+    end
+    reverse!(dirs)
+    configs = String[]
+    for d in dirs
+        cfg = find_metadata_config(d)
+        cfg !== nothing && push!(configs, cfg)
+    end
+    return configs
+end
+
+"Normalize a `format:` YAML value into an `OrderedYAMLMap` mapping format name => options dict."
+function normalize_format_map(fmt)::OrderedYAMLMap
+    out = OrderedYAMLMap()
+    if fmt isa AbstractString
+        s = strip(String(fmt))
+        isempty(s) || (out[s] = OrderedYAMLMap())
+    elseif fmt isa AbstractVector
+        for item in fmt
+            item isa AbstractString || continue
+            s = strip(String(item))
+            isempty(s) || (out[s] = OrderedYAMLMap())
+        end
+    elseif fmt isa AbstractDict
+        for (k, v) in fmt
+            out[String(k)] = v isa AbstractDict ? deep_copy_yaml(v) : v
+        end
+    end
+    return out
+end
+
+function deep_copy_yaml(x)
+    x isa AbstractDict || return x
+    out = OrderedYAMLMap()
+    for (k, v) in x
+        out[String(k)] = deep_copy_yaml(v)
+    end
+    return out
+end
+
+function deep_merge_yaml(base::AbstractDict, over::AbstractDict)::OrderedYAMLMap
+    out = deep_copy_yaml(base)
+    for (k, v) in over
+        ks = String(k)
+        prev = get(out, ks, nothing)
+        if prev isa AbstractDict && v isa AbstractDict
+            out[ks] = deep_merge_yaml(prev, v)
+        else
+            out[ks] = deep_copy_yaml(v)
+        end
+    end
+    return out
+end
+
+"""
+    merge_quarto_yaml(layers)
+
+Merge Quarto YAML config mappings from lowest to highest precedence
+(`_quarto.yml` → `_quarto-<profile>.yml` → `_metadata.yml` → document front
+matter). Nested mappings deep-merge, except `format`: a more specific layer
+that sets `format` replaces the active format list while inheriting per-format
+options for formats that appear in both layers.
+"""
+function merge_quarto_yaml(layers::AbstractVector{<:AbstractDict})::OrderedYAMLMap
+    merged = OrderedYAMLMap()
+    for layer in layers
+        for (k, v) in layer
+            ks = String(k)
+            if ks == "format" && v !== nothing
+                over_fmts = normalize_format_map(v)
+                if !isempty(over_fmts)
+                    base_fmts = haskey(merged, "format") ?
+                        normalize_format_map(merged["format"]) : OrderedYAMLMap()
+                    next_fmts = OrderedYAMLMap()
+                    for (fname, fopts) in over_fmts
+                        prev_opts = get(base_fmts, fname, nothing)
+                        if prev_opts isa AbstractDict && fopts isa AbstractDict
+                            next_fmts[fname] = deep_merge_yaml(prev_opts, fopts)
+                        elseif prev_opts isa AbstractDict && (fopts === nothing || fopts == "default")
+                            next_fmts[fname] = deep_copy_yaml(prev_opts)
+                        else
+                            next_fmts[fname] = deep_copy_yaml(fopts)
+                        end
+                    end
+                    merged["format"] = next_fmts
+                end
+            else
+                prev = get(merged, ks, nothing)
+                if prev isa AbstractDict && v isa AbstractDict
+                    merged[ks] = deep_merge_yaml(prev, v)
+                else
+                    merged[ks] = deep_copy_yaml(v)
+                end
+            end
+        end
+    end
+    return merged
+end
+
+"The Quarto project type from merged config (`\"default\"` when unset)."
+function quarto_project_type(cfg::AbstractDict)::String
+    proj = get(cfg, "project", nothing)
+    proj isa AbstractDict || return "default"
+    t = get(proj, "type", nothing)
+    return (t isa AbstractString && !isempty(strip(t))) ? lowercase(strip(String(t))) : "default"
+end
+
+"The Quarto project output directory (relative string) from CLI args or config, or `nothing` for in-place."
+function quarto_output_dir(
+    cfg::AbstractDict,
+    quarto_args::Vector{String} = String[],
+)::Union{Nothing, String}
+    cli = requested_output_dir(quarto_args)
+    raw = if cli !== nothing
+        cli
+    else
+        proj = get(cfg, "project", nothing)
+        cfg_dir = proj isa AbstractDict ? get(proj, "output-dir", nothing) : nothing
+        if cfg_dir isa AbstractString && !isempty(strip(cfg_dir))
+            String(strip(cfg_dir))
+        else
+            get(PROJECT_DEFAULT_OUTPUT_DIRS, quarto_project_type(cfg), nothing)
+        end
+    end
+    raw === nothing && return nothing
+    cleaned = normpath(raw)
+    return (cleaned == "." || isempty(cleaned)) ? nothing : cleaned
+end
+
+"The active output formats for a merged config and CLI `quarto_args`."
+function quarto_formats(
+    cfg::AbstractDict,
+    quarto_args::Vector{String} = String[],
+)::Vector{String}
+    return something(requested_formats(quarto_args), yaml_formats(cfg), ["html"])
+end
+
+"Per-format YAML options dict for `fmt` in `cfg`, or an empty map."
+function format_options(cfg::AbstractDict, fmt::AbstractString)::OrderedYAMLMap
+    fmts = get(cfg, "format", nothing)
+    fmts isa AbstractDict || return OrderedYAMLMap()
+    opts = get(fmts, fmt, nothing)
+    return opts isa AbstractDict ? deep_copy_yaml(opts) : OrderedYAMLMap()
+end
+
+"Whether `cfg` sets `output-file` at top level or under any active format in `formats`."
+function quarto_has_output_file(cfg::AbstractDict, formats::Vector{String})::Bool
+    top = get(cfg, "output-file", nothing)
+    (top isa AbstractString && !isempty(strip(top))) && return true
+    for fmt in formats
+        v = get(format_options(cfg, fmt), "output-file", nothing)
+        (v isa AbstractString && !isempty(strip(v))) && return true
+    end
+    return false
+end
+
+"Output extension for `fmt`, honoring `output-ext` in `cfg` before falling back to [`output_extension`](@ref)."
+function quarto_format_extension(cfg::AbstractDict, fmt::AbstractString)::String
+    for source in (format_options(cfg, fmt), cfg)
+        v = get(source, "output-ext", nothing)
+        if v isa AbstractString && !isempty(strip(v))
+            return lstrip(strip(String(v)), '.')
+        end
+    end
+    return output_extension(fmt)
+end
+
+"Whether `cfg` enables Quarto execution freeze (`execute.freeze` is `true` or `\"auto\"`)."
+function quarto_freeze_enabled(cfg::AbstractDict)::Bool
+    exec = get(cfg, "execute", nothing)
+    val = exec isa AbstractDict ? get(exec, "freeze", nothing) : nothing
+    val === nothing && (val = get(cfg, "freeze", nothing))
+    val === true && return true
+    val isa AbstractString && lowercase(strip(val)) in ("true", "auto") && return true
+    return false
+end
+
+const BUILTIN_QUARTO_FILTERS = Set(["quarto", "citeproc"])
+
+const YAML_ASSET_KEYS = (
+    "css",
+    "bibliography",
+    "csl",
+    "template",
+    "include-in-header",
+    "include-before-body",
+    "include-after-body",
+    "header-includes",
+    "reference-doc",
+    "brand",
+    "theme",
+    "scss",
+    "metadata-files",
+)
+
+function is_url_like(s::AbstractString)
+    return occursin(r"^[A-Za-z][A-Za-z0-9+.\-]*://", s)
+end
+
+function resolve_yaml_path(
+    raw::AbstractString,
+    layer_dir::AbstractString,
+    project_dir::Union{Nothing, AbstractString},
+)::Union{Nothing, String}
+    s = strip(String(raw))
+    (isempty(s) || is_url_like(s)) && return nothing
+    if startswith(s, "/")
+        project_dir === nothing && return normpath(s)
+        return normpath(joinpath(project_dir, lstrip(s, '/')))
+    end
+    return normpath(joinpath(layer_dir, s))
+end
+
+"Collect string path candidates from a YAML value (string, vector, or `{path/file/light/dark}` dict)."
+function collect_yaml_strings!(out::Vector{String}, val; dict_keys = ("path", "file", "light", "dark"))
+    if val isa AbstractString
+        push!(out, String(val))
+    elseif val isa AbstractVector
+        for item in val
+            collect_yaml_strings!(out, item; dict_keys)
+        end
+    elseif val isa AbstractDict
+        for k in dict_keys
+            haskey(val, k) && collect_yaml_strings!(out, val[k]; dict_keys)
+        end
+    end
+    return out
+end
+
+"If `name` matches an extension listed under `filters:` in `_extensions/`, return its manifest and contributed filter files."
+function extension_filter_files(
+    name::AbstractString,
+    search_dirs::Vector{String},
+)::Vector{String}
+    found = String[]
+    for base in search_dirs
+        ext_root = joinpath(base, "_extensions")
+        isdir(ext_root) || continue
+        candidates = String[]
+        direct = joinpath(ext_root, name)
+        isdir(direct) && push!(candidates, direct)
+        if !occursin('/', name) && !occursin('\\', name)
+            for org in readdir(ext_root; join = true)
+                isdir(org) || continue
+                scoped = joinpath(org, name)
+                isdir(scoped) && push!(candidates, scoped)
+            end
+        end
+        for ext_dir in candidates
+            manifest = find_named_file(ext_dir, ("_extension.yml", "_extension.yaml"))
+            manifest === nothing && continue
+            push!(found, manifest)
+            ext_cfg = parse_yaml_map(read(manifest, String); file = manifest)
+            contributes = get(ext_cfg, "contributes", nothing)
+            contributes isa AbstractDict || continue
+            raw_filters = String[]
+            collect_yaml_strings!(raw_filters, get(contributes, "filters", nothing); dict_keys = ("path",))
+            for f in raw_filters
+                fp = normpath(joinpath(ext_dir, f))
+                isfile(fp) && push!(found, fp)
+            end
+            return found
+        end
+    end
+    return found
+end
+
+function collect_filter_files!(
+    found::Vector{String},
+    val,
+    layer_dir::AbstractString,
+    project_dir::Union{Nothing, AbstractString},
+)
+    raw = String[]
+    collect_yaml_strings!(raw, val; dict_keys = ("path",))
+    search_dirs = project_dir === nothing ? [layer_dir] : unique([project_dir, layer_dir])
+    for entry in raw
+        s = strip(entry)
+        (isempty(s) || s in BUILTIN_QUARTO_FILTERS) && continue
+        p = resolve_yaml_path(s, layer_dir, project_dir)
+        if p !== nothing && isfile(p)
+            push!(found, p)
+        else
+            append!(found, extension_filter_files(s, search_dirs))
+        end
+    end
+    return found
+end
+
+function collect_asset_files!(
+    found::Vector{String},
+    mapping::AbstractDict,
+    layer_dir::AbstractString,
+    project_dir::Union{Nothing, AbstractString},
+)
+    for key in ("filters", "lua-filters")
+        haskey(mapping, key) && collect_filter_files!(found, mapping[key], layer_dir, project_dir)
+    end
+    for key in YAML_ASSET_KEYS
+        haskey(mapping, key) || continue
+        raw = String[]
+        collect_yaml_strings!(raw, mapping[key])
+        for entry in raw
+            p = resolve_yaml_path(entry, layer_dir, project_dir)
+            p !== nothing && isfile(p) && push!(found, p)
+        end
+    end
+    return found
+end
+
+"""
+    yaml_referenced_files(cfg, layer_dir; project_dir = nothing, formats = nothing)
+
+Existing local files referenced by `cfg` (standalone Lua/JSON `filters:`,
+named filter extensions' scripts, and local assets such as `.scss` themes,
+`css`, `bibliography`, `csl`, `template`, `include-*`, `pre-render`,
+`post-render`). Relative paths resolve from `layer_dir`; leading `/` paths
+resolve from `project_dir`.
+"""
+function yaml_referenced_files(
+    cfg::AbstractDict,
+    layer_dir::AbstractString;
+    project_dir::Union{Nothing, AbstractString} = nothing,
+    formats::Union{Nothing, Vector{String}} = nothing,
+)::Vector{String}
+    found = String[]
+    collect_asset_files!(found, cfg, layer_dir, project_dir)
+    fmts = get(cfg, "format", nothing)
+    if fmts isa AbstractDict
+        selected = formats === nothing ? collect(keys(fmts)) : formats
+        for fname in selected
+            fopts = get(fmts, fname, nothing)
+            fopts isa AbstractDict && collect_asset_files!(found, fopts, layer_dir, project_dir)
+        end
+    end
+    proj = get(cfg, "project", nothing)
+    if proj isa AbstractDict
+        for key in ("pre-render", "post-render")
+            haskey(proj, key) || continue
+            raw = String[]
+            collect_yaml_strings!(raw, proj[key])
+            for entry in raw
+                p = resolve_yaml_path(entry, layer_dir, project_dir)
+                p !== nothing && isfile(p) && push!(found, p)
+            end
+        end
+    end
+    return unique!(found)
+end
+
+"""
+    QuartoDocConfig(project_dir, config_files, merged, formats, output_dir, assets)
+
+Resolved Quarto configuration for a document: enclosing project directory (if
+any), every `_quarto*.yml` and `_metadata.yml` file consulted, the merged YAML
+mapping, active output formats, resolved `output-dir` (or `nothing`), and
+referenced local filter/asset files.
+"""
+struct QuartoDocConfig
+    project_dir::Union{Nothing, String}
+    config_files::Vector{String}
+    merged::OrderedYAMLMap
+    formats::Vector{String}
+    output_dir::Union{Nothing, String}
+    assets::Vector{String}
+end
+
+"Load and merge Quarto config layers (`_quarto*.yml`, `_metadata.yml`, and document front matter) for `doc_path`."
+function resolve_doc_config(
+    doc_path::AbstractString,
+    quarto_args::Vector{String} = String[];
+    stop_at::Union{Nothing, AbstractString} = nothing,
+    env = ENV,
+)::QuartoDocConfig
+    file = normpath(abspath(doc_path))
+    proj = find_quarto_project(file; stop_at)
+    project_dir = proj === nothing ? nothing : proj.dir
+    config_files = String[]
+    layers = Tuple{OrderedYAMLMap, String}[]
+    if proj !== nothing
+        push!(config_files, proj.config)
+        push!(layers, (parse_yaml_map(read(proj.config, String); file = proj.config), proj.dir))
+        for pcfg in profile_configs(proj.dir, quarto_args; env)
+            push!(config_files, pcfg)
+            push!(layers, (parse_yaml_map(read(pcfg, String); file = pcfg), proj.dir))
+        end
+    end
+    for mcfg in metadata_chain(file, project_dir)
+        push!(config_files, mcfg)
+        push!(layers, (parse_yaml_map(read(mcfg, String); file = mcfg), dirname(mcfg)))
+    end
+    doc_yaml = front_matter_yaml(read(file, String); file)
+    push!(layers, (doc_yaml, dirname(file)))
+
+    merged = merge_quarto_yaml([m for (m, _) in layers])
+    formats = quarto_formats(merged, quarto_args)
+    output_dir = quarto_output_dir(merged, quarto_args)
+    assets = String[]
+    for (m, dir) in layers
+        append!(assets, yaml_referenced_files(m, dir; project_dir, formats))
+    end
+    unique!(assets)
+    return QuartoDocConfig(project_dir, config_files, merged, formats, output_dir, assets)
 end
 
 const FORMAT_EXTENSIONS = Dict(
@@ -1054,6 +1647,127 @@ end
     @test requested_formats(["--to", "pdf"]) == ["pdf"]
     @test requested_formats(["--to=html,docx"]) == ["html", "docx"]
     @test requested_formats(["-P", "a:1"]) === nothing
+end
+
+@testitem "Quarto config discovery merges _quarto.yml, profiles, _metadata.yml and front matter" begin
+    using Archer:
+        find_quarto_project,
+        metadata_chain,
+        resolve_doc_config,
+        quarto_output_dir,
+        quarto_has_output_file,
+        quarto_format_extension,
+        quarto_freeze_enabled
+    mktempdir() do dir
+        mkpath(joinpath(dir, "reports", "sub"))
+        mkpath(joinpath(dir, "filters"))
+        mkpath(joinpath(dir, "_extensions", "acme", "custom-filter"))
+        write(joinpath(dir, "filters", "clean.lua"), "return {}")
+        write(joinpath(dir, "filters", "post.lua"), "return {}")
+        write(
+            joinpath(dir, "_extensions", "acme", "custom-filter", "_extension.yml"),
+            "title: Custom\ncontributes:\n  filters:\n    - ext.lua\n",
+        )
+        write(joinpath(dir, "_extensions", "acme", "custom-filter", "ext.lua"), "return {}")
+        write(joinpath(dir, "custom.scss"), "/* scss */")
+        write(joinpath(dir, "reports", "local.css"), "/* css */")
+        write(joinpath(dir, "reports", "refs.bib"), "@article{a, title={A}}")
+
+        write(
+            joinpath(dir, "_quarto.yml"),
+            """
+            project:
+              type: default
+              output-dir: _output
+            execute:
+              freeze: auto
+            filters:
+              - filters/clean.lua
+              - path: filters/post.lua
+                at: post-quarto
+              - custom-filter
+              - citeproc
+            format:
+              pdf:
+                documentclass: article
+              html:
+                theme:
+                  - cosmo
+                  - custom.scss
+            """,
+        )
+        write(
+            joinpath(dir, "_quarto-draft.yml"),
+            """
+            format:
+              typst: default
+            """,
+        )
+        write(
+            joinpath(dir, "reports", "_metadata.yml"),
+            """
+            css: local.css
+            bibliography: refs.bib
+            """,
+        )
+        doc = joinpath(dir, "reports", "sub", "a.qmd")
+        write(doc, "---\ntitle: Inherited\n---\nHello\n")
+
+        proj = find_quarto_project(doc)
+        @test proj !== nothing
+        @test proj.dir == normpath(abspath(dir))
+        @test proj.config == normpath(joinpath(dir, "_quarto.yml"))
+        @test metadata_chain(doc, proj.dir) == [normpath(joinpath(dir, "reports", "_metadata.yml"))]
+
+        # Inherited formats (pdf, html), output-dir, freeze, and YAML-referenced filters/assets
+        cfg = resolve_doc_config(doc)
+        @test cfg.project_dir == normpath(abspath(dir))
+        @test cfg.formats == ["pdf", "html"]
+        @test cfg.output_dir == "_output"
+        @test quarto_freeze_enabled(cfg.merged)
+        @test cfg.config_files == [
+            normpath(joinpath(dir, "_quarto.yml")),
+            normpath(joinpath(dir, "reports", "_metadata.yml")),
+        ]
+        @test normpath(joinpath(dir, "filters", "clean.lua")) in cfg.assets
+        @test normpath(joinpath(dir, "filters", "post.lua")) in cfg.assets
+        @test normpath(joinpath(dir, "_extensions", "acme", "custom-filter", "_extension.yml")) in cfg.assets
+        @test normpath(joinpath(dir, "_extensions", "acme", "custom-filter", "ext.lua")) in cfg.assets
+        @test normpath(joinpath(dir, "custom.scss")) in cfg.assets
+        @test normpath(joinpath(dir, "reports", "local.css")) in cfg.assets
+        @test normpath(joinpath(dir, "reports", "refs.bib")) in cfg.assets
+
+        # Profile overrides format list
+        pcfg = resolve_doc_config(doc, ["--profile", "draft"])
+        @test pcfg.formats == ["typst"]
+        @test normpath(joinpath(dir, "_quarto-draft.yml")) in pcfg.config_files
+
+        # Document format replaces format list while keeping options within matching format
+        doc_over = joinpath(dir, "reports", "sub", "b.qmd")
+        write(
+            doc_over,
+            """
+            ---
+            format:
+              html:
+                toc: true
+                output-ext: htm
+            ---
+            """,
+        )
+        ocfg = resolve_doc_config(doc_over)
+        @test ocfg.formats == ["html"]
+        @test ocfg.merged["format"]["html"]["toc"] == true
+        @test ocfg.merged["format"]["html"]["theme"] == ["cosmo", "custom.scss"]
+        @test quarto_format_extension(ocfg.merged, "html") == "htm"
+        @test !quarto_has_output_file(ocfg.merged, ocfg.formats)
+
+        # CLI --output-dir overrides project output-dir; website defaults to _site
+        @test resolve_doc_config(doc, ["--output-dir", "build"]).output_dir == "build"
+        site_cfg = resolve_doc_config(doc)
+        site_cfg.merged["project"] = Archer.OrderedYAMLMap(["type" => "website"])
+        @test quarto_output_dir(site_cfg.merged) == "_site"
+    end
 end
 
 @testmodule QuartoFixtures begin

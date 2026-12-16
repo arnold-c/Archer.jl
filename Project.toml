@@ -21,6 +21,7 @@ Serialization = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
 StyledStrings = "f489334b-da3d-4c2e-b8f0-e476e12c162b"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 TestItems = "1c621080-faea-4a02-84b6-bbd5e436b8fe"
+YAML = "ddb6d928-2868-570f-bddf-ab3f9cf99eb6"
 
 [weakdeps]
 Arrow = "69666777-d1a9-59fb-9406-91d4454c9d45"
@@ -68,4 +69,5 @@ Serialization = "1"
 StyledStrings = "1"
 TOML = "1"
 TestItems = "1"
+YAML = "0.4.18"
 julia = "1.10.0"
