@@ -10,6 +10,25 @@ stores bumps the minor version.
 
 ### Added
 
+- **Typst document targets (`typst_target` / `@typst_target`) and `@preview/archer`
+  Typst package (`typst/archer/`)** ([#15](https://github.com/arnold-c/Archer.jl/issues/15)):
+  compile `.typ` documents with the `typst` CLI (accepting an executable path or
+  `Cmd` such as `Typst_jll.typst()`), statically discover upstream targets and
+  cross-pipeline `pipeline: "..."` imports from `read-target` / `target-path`
+  calls across recursive local `#include`/`#import` files without running Typst,
+  track compile-time assets automatically via `typst compile --deps`, support
+  multi-page `{p}`/`{0p}` templates with stale-page cleanup and optional
+  `--creation-timestamp` for deterministic PDFs, and return arrays for branching
+  and multi-file targets with informative errors for incompatible formats or
+  mismatched readers.
+- **Separate document input/output tracking (`DocumentFormat`, `DocumentOutputs`)**:
+  new `format = :document` external format (used by `typst_target` and ready for
+  future document targets) storing tracked source/asset files in `input_files`
+  separately from produced output `files`, so `read_target` returns only outputs
+  and early cutoff triggers when source edits produce identical output bytes.
+- **Structured text storage formats (`JSONFormat` / `ArcherJSONExt`, `TOMLFormat`,
+  `YAMLFormat`)**: deterministic key-sorted `:json` (via `using JSON`), `:toml`,
+  and `:yaml` storage formats suitable for Julia–Typst interchange and caching.
 - **Quarto project targets (`quarto_project` / `@quarto_project`)**: render an
   entire Quarto project directory (`_quarto.yml` websites, books, manuscripts,
   and coupled `default` projects) as a single target, discovering renderable

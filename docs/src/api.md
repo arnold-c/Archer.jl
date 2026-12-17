@@ -22,6 +22,8 @@ quarto_target
 @quarto_target
 quarto_project
 @quarto_project
+typst_target
+@typst_target
 ```
 
 ## Static branching and replication
@@ -62,9 +64,14 @@ StorageFormat
 ExternalFormat
 FileFormat
 URLFormat
+DocumentFormat
+DocumentOutputs
 ArrowFormat
 ParquetFormat
 CSVFormat
+JSONFormat
+TOMLFormat
+YAMLFormat
 ```
 
 ## Storage backends
