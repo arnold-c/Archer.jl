@@ -19,6 +19,9 @@ options:
 | `:arrow`, [`ArrowFormat`](@ref)`(; compress)` | Tables.jl tables, as Arrow IPC files | `using Arrow` |
 | `:parquet`, [`ParquetFormat`](@ref)`()` | Tables.jl tables, as Parquet files | `using Parquet2` |
 | `:csv`, [`CSVFormat`](@ref)`(; delim)` | Tables.jl tables, as CSV text | `using CSV` |
+| `:json`, [`JSONFormat`](@ref)`(; pretty)` | structured values (dicts, named tuples, vectors, scalars), as deterministic JSON | `using JSON` |
+| `:toml`, [`TOMLFormat`](@ref)`()` | mappings (`Dict` or `NamedTuple`), as deterministic TOML | |
+| `:yaml`, [`YAMLFormat`](@ref)`()` | structured values, as deterministic YAML | |
 
 Reading an Arrow or Parquet target returns the package's table type; use
 `DataFrame(read_target(:x))` for a data frame. A package can add a format by defining the
@@ -119,3 +122,73 @@ output. Quarto's output is shown only when a render fails. `quiet = false` print
 the render runs, but only when the build runs one job at a time, since the output of
 concurrent renders would interleave. Rendering one document several times with different
 parameters is not supported.
+
+## Typst documents
+
+A Typst target compiles a `.typ` file with the `typst` CLI (Typst `>= 0.13` when using the
+`@preview/archer` package):
+
+```julia
+@pipeline begin
+    @target counts = Dict("total" => 1200, "excluded" => 45) format = :json
+    @target excl   = compute_exclusions(clean) format = :csv
+    @target fig    = save_plot(model, "output/fit.svg") format = :file
+
+    @typst_target flowchart = "charts/flowchart.typ" output = "output/flowchart.svg"
+    @typst_target "reports/paper.typ" creation_timestamp = 0
+end
+# or, in the function form:
+typst_target(:flowchart, "charts/flowchart.typ"; output = "output/flowchart.svg")
+```
+
+Inside a `.typ` document, bind a project-scoped byte loader once with the `archer` Typst
+package, then read cached targets by passing the Typst reader function explicitly (`csv`,
+`json`, `toml`, `yaml`, `xml`, `cbor`, `image`, `read`, or partially applied readers like
+`csv.with(delimiter: ";")` and `image.with(width: 80%)`):
+
+```typst
+#import "@local/archer:0.1.0"     // or "@preview/archer:0.1.0" once published to Typst Universe
+#let read-target = archer.connect(p => read(p, encoding: none))
+
+#let counts = read-target("counts", json)
+#let excl   = read-target("excl", csv)
+#let prep   = read-target("clean", toml, pipeline: "prep")
+#read-target("fig", image.with(width: 80%))
+```
+
+### Installing the Typst package
+
+For pre-release testing (before `@preview/archer:0.1.0` is published to Typst Universe) or
+on offline/airgapped machines, run [`install_typst_package`](@ref) once from Julia:
+
+```julia
+using Archer
+install_typst_package()
+```
+
+This copies Archer's bundled `typst/archer/` package into Typst's standard `@local` package
+directory (`~/Library/Application Support/typst/packages/local/archer/0.1.0/` on macOS,
+`${XDG_DATA_HOME:-~/.local/share}/typst/packages/local/archer/0.1.0/` on Linux, or
+`%APPDATA%\typst\packages\local\archer\0.1.0\` on Windows). No repository clone or
+`--package-path` flag is needed, and `#import "@local/archer:0.1.0"` works immediately in
+`make_targets()`, `typst compile`, and Tinymist live preview. Once `@preview/archer:0.1.0`
+is published to Typst Universe, switch `@local/archer:0.1.0` to `@preview/archer:0.1.0` and
+the install step is no longer required.
+
+- **Static dependency discovery:** Archer scans `path` and any local `.typ` files it
+  recursively `#include`s or `#import`s for `read-target` / `target-path` calls (including
+  aliased `archer.connect` and `.with(pipeline: ...)` bindings) without invoking `typst`.
+  Cross-pipeline `pipeline: "..."` reads are tracked automatically.
+- **Supported target formats:** `:json`, `:csv`, `:toml`, `:yaml`, `:file`, `:document`,
+  `:import`, and branching targets (which return an array of reader results). Incompatible
+  formats (such as `:jld2`, `:jls`, `:arrow`, `:parquet`, or `:url`) and mismatched readers
+  emit informative errors from Typst.
+- **Outputs vs. inputs (`DocumentFormat`):** `typst_target` uses [`DocumentFormat`](@ref)
+  (`format = :document`), so `read_target(:flowchart)` and downstream consumers receive only
+  the compiled output path (or a vector of paths for multi-page `{p}`/`{0p}` templates, with
+  stale pages cleaned on rebuild). Local `.typ`, bibliography, image, and data files read
+  during compilation are tracked automatically via `typst compile --deps` (excluding
+  `_targets/` and immutable `@preview` caches), and editing comments without changing output
+  bytes triggers early cutoff (set `creation_timestamp = 0` for byte-deterministic PDFs).
+- **Custom CLI / `Typst_jll`:** Pass `typst = Typst_jll.typst()` (or a path string) if
+  `typst` is not on `PATH`.

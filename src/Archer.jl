@@ -39,7 +39,18 @@ include("testing.jl")
 include("preferences.jl")
 
 include("formats.jl")
-export StorageFormat, ArrowFormat, ParquetFormat, CSVFormat, ExternalFormat, FileFormat, URLFormat
+export StorageFormat,
+    ArrowFormat,
+    ParquetFormat,
+    CSVFormat,
+    JSONFormat,
+    TOMLFormat,
+    YAMLFormat,
+    ExternalFormat,
+    FileFormat,
+    URLFormat,
+    DocumentFormat
+export DocumentOutputs
 
 include("cues.jl")
 export CueRule, Cue, cue_age, cue_force
@@ -150,6 +161,9 @@ export replicate_targets, map_replicate_targets
 include("quarto.jl")
 export quarto_target, quarto_project
 
+include("typst.jl")
+export typst_target, install_typst_package
+
 include("dispatch.jl")
 export target_slots
 
@@ -176,7 +190,15 @@ include("error_picker.jl")
 export pick_errors
 
 include("macros.jl")
-export @pipeline, @targets, @target, @quarto_target, @quarto_project, @map_targets, @replicate_targets, Fragment
+export @pipeline,
+    @targets,
+    @target,
+    @quarto_target,
+    @quarto_project,
+    @typst_target,
+    @map_targets,
+    @replicate_targets,
+    Fragment
 export read_target, @load_targets, target_manifest, invalidate_targets, delete_targets, prune_targets, destroy_target_store
 
 include("deprecated.jl")

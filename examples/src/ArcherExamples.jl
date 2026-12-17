@@ -36,4 +36,7 @@ export observations, run_chain, combine_chains, pause
 include("storage.jl")
 export make_table, write_csv, expensive_total
 
+include("typst.jl")
+export summary_dict, write_exclusions_csv, count_above, archer_typst_args
+
 end

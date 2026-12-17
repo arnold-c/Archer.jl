@@ -61,6 +61,22 @@ macro quarto_project(args...)
 end
 
 """
+    @typst_target name = "path.typ" [option = value ...]
+    @typst_target "path.typ" [option = value ...]
+
+Declare a [`typst_target`](@ref) document inside [`@targets`](@ref) or
+[`@pipeline`](@ref); the second form names it after the file
+(`reports/flowchart.typ` is `flowchart`). Options are the keyword arguments of
+`typst_target`. Elsewhere, call `typst_target`.
+"""
+macro typst_target(args...)
+    error(
+        "@typst_target can only be used inside @targets or @pipeline; use `typst_target(name, path)` " *
+            "to declare a Typst document on its own",
+    )
+end
+
+"""
     @map_targets(values; names = nothing, prefix = false) do value
         @target ...
         ...
@@ -119,7 +135,7 @@ struct ImportLine
     line::LineNumberNode
 end
 
-"`@quarto_target` (`kind` is `:target`) or `@quarto_project` (`:project`)."
+"`@quarto_target` (`kind` is `:target`), `@quarto_project` (`:project`), or `@typst_target` (`:typst`)."
 struct QuartoLine
     kind::Symbol
     name::Symbol
@@ -176,14 +192,21 @@ function parse_macro_options(opts, allowed, line::LineNumberNode, describe_bad)
 end
 
 function parse_quarto_line(ex, line::LineNumberNode; kind::Symbol = :target)
-    macro_name = kind === :project ? "@quarto_project" : "@quarto_target"
-    example_path = kind === :project ? "\"docs\"" : "\"path.qmd\""
+    macro_name = kind === :project ? "@quarto_project" :
+        kind === :typst ? "@typst_target" : "@quarto_target"
+    example_path = kind === :project ? "\"docs\"" :
+        kind === :typst ? "\"path.typ\"" : "\"path.qmd\""
+    example_opt = kind === :typst ? "output = \"out.pdf\"" : "quarto_args = [\"--to\", \"pdf\"]"
     args = Any[a for a in ex.args[3:end] if !(a isa LineNumberNode)]
     head = isempty(args) ? nothing : args[1]
     name, path = if Meta.isexpr(head, :(=)) && head.args[1] isa Symbol
         head.args[1], head.args[2]
     elseif head isa AbstractString
-        (kind === :project ? project_name(head) : report_name(head)), head
+        (
+            kind === :project ? project_name(head) :
+            kind === :typst ? typst_name(head) : report_name(head)
+        ),
+        head
     else
         error(
             location_prefix(line) *
@@ -195,7 +218,7 @@ function parse_quarto_line(ex, line::LineNumberNode; kind::Symbol = :target)
         args[2:end],
         nothing,
         line,
-        opt -> "in `$macro_name $name`, expected an option like `quarto_args = [\"--to\", \"pdf\"]`, got `$opt`",
+        opt -> "in `$macro_name $name`, expected an option like `$example_opt`, got `$opt`",
     )
     return QuartoLine(kind, name, path, options, line)
 end
@@ -266,6 +289,7 @@ const BLOCK_MACROS = (
     Symbol("@replicate_targets") => Symbol("@replicate_targets"),
     Symbol("@quarto_target") => Symbol("@quarto_target"),
     Symbol("@quarto_project") => Symbol("@quarto_project"),
+    Symbol("@typst_target") => Symbol("@typst_target"),
     Symbol("@map_targets") => Symbol("@map_targets"),
     Symbol("@rep") => Symbol("@replicate_targets"),
     Symbol("@quarto") => Symbol("@quarto_target"),
@@ -384,6 +408,7 @@ function parse_line(
     end
     is_macro_line(ex, "@quarto_target") && return parse_quarto_line(ex, line)
     is_macro_line(ex, "@quarto_project") && return parse_quarto_line(ex, line; kind = :project)
+    is_macro_line(ex, "@typst_target") && return parse_quarto_line(ex, line; kind = :typst)
     if is_macro_line(ex, "@quarto")
         push!(deprecations, (Symbol("@quarto"), Symbol("@quarto_target")))
         return parse_quarto_line(ex, line)
@@ -619,7 +644,8 @@ end
 
 # A report or project's dependencies come from its documents, so it is declared as is.
 function quarto_code(q::QuartoLine)
-    fn = q.kind === :project ? :quarto_project : :quarto_target
+    fn = q.kind === :project ? :quarto_project :
+        q.kind === :typst ? :typst_target : :quarto_target
     report = Expr(
         :call,
         GlobalRef(@__MODULE__, fn),
@@ -694,6 +720,7 @@ end
         @target name = expression [options...]
         @quarto_target name = "report.qmd" [options...]
         @quarto_project name = "docs" [options...]
+        @typst_target name = "paper.typ" [options...]
         variable = value
         other_fragment
         ...
@@ -728,6 +755,7 @@ end
         @target name = expression [format = ...] [pattern = ...] [cue = ...] [seed = ...]
         @quarto_target name = "report.qmd" [options...]
         @quarto_project name = "docs" [options...]
+        @typst_target name = "paper.typ" [options...]
         ...
     end
 
@@ -1447,6 +1475,76 @@ end
             :(
                 @pipeline begin
                     @quarto_project s = $docs 5
+                end
+            ),
+        )
+    end
+end
+
+@testitem "@typst_target declares Typst documents inside @pipeline" setup = [MacroFixtures] begin
+    mktempdir() do dir
+        chart = joinpath(dir, "flowchart.typ")
+        paper = joinpath(dir, "paper.typ")
+        write(
+            chart,
+            """
+            #import "@preview/archer:0.1.0"
+            #let read-target = archer.connect(p => read(p, encoding: none))
+            #let n = read-target("n", toml)
+            """,
+        )
+        write(
+            paper,
+            """
+            #import "@preview/archer:0.1.0"
+            #let read-target = archer.connect(p => read(p, encoding: none))
+            #read-target("chart", image)
+            """,
+        )
+        m = Module(:TypstMacro)
+        Core.eval(m, :(using Archer))
+        p = Core.eval(
+            m,
+            :(
+                @pipeline begin
+                    @target n = Dict("k" => 1) format = :toml
+                    @typst_target chart = $chart cue = :always
+                    @typst_target $paper quiet = false
+                    @target out_len = length(paper)
+                end
+            ),
+        )
+        @test !Archer.get_target(p, :paper).f.quiet
+        @test Archer.get_target(p, :chart).f.quiet
+        q = assemble_pipeline(
+            target(:n, () -> Dict("k" => 1); format = :toml),
+            typst_target(:chart, chart; cue = :always),
+            typst_target(:paper, paper),
+            target(:out_len, paper -> length(paper)),
+        )
+        @test same_graph(p, q)
+        @test Archer.get_target(p, :chart).cue == :always
+        @test Archer.get_target(p, :chart).deps == [:n]
+        @test Archer.get_target(p, :paper).deps == [:chart]
+        @test Archer.get_target(p, :out_len).deps == [:paper]
+        @test_throws "inside @targets or @pipeline" Core.eval(m, :(@typst_target c = $chart))
+        @test_throws "write `@typst_target`, not `Archer.@typst_target`, inside @pipeline/@targets" Core.eval(
+            m,
+            Meta.parse("@pipeline begin\n    Archer.@typst_target \"flowchart.typ\"\nend"),
+        )
+        @test_throws "expected `@typst_target name" Core.eval(
+            m,
+            :(
+                @pipeline begin
+                    @typst_target 1 + 2
+                end
+            ),
+        )
+        @test_throws "expected an option" Core.eval(
+            m,
+            :(
+                @pipeline begin
+                    @typst_target c = $chart 5
                 end
             ),
         )

@@ -52,10 +52,22 @@ format_name(::FileFormat) = :file
 struct URLFormat <: ExternalFormat end
 format_name(::URLFormat) = :url
 
+"""
+    DocumentFormat()
+
+External format for rendered document targets (`format = :document`) that
+produce output files from tracked source/input files (see [`DocumentOutputs`](@ref)).
+Outputs are exposed to downstream consumers and hashed into `value_hash`
+(preserving early cutoff), while input files are tracked for invalidation only.
+"""
+struct DocumentFormat <: ExternalFormat end
+format_name(::DocumentFormat) = :document
+
 "The external format named `name`, e.g. `external_format(Val(:file))`."
 function external_format end
 external_format(::Val{:file}) = FileFormat()
 external_format(::Val{:url}) = URLFormat()
+external_format(::Val{:document}) = DocumentFormat()
 
 has_external_format(name::Symbol) = hasmethod(external_format, Tuple{Val{name}})
 is_external_format(::ExternalFormat) = true
@@ -71,6 +83,7 @@ is_external(t) = is_external_format(t.format)
 external_reason(::ExternalFormat) = :external_changed
 external_reason(::FileFormat) = :file_changed
 external_reason(::URLFormat) = :url_changed
+external_reason(::DocumentFormat) = :file_changed
 external_value(::ExternalFormat, record) = file_value(record)
 external_element_hashes(::ExternalFormat, record) = file_element_hashes(record)
 format_options(::ExternalFormat) = Dict{String, Any}()
@@ -152,6 +165,89 @@ load_hint(
 
 const DEFAULT_FORMAT = JLD2Format()
 
+## Structured text formats (`:toml`, `:yaml`, and extension `:json`)
+
+"Insertion-ordered `AbstractDict{String, Any}` used to write deterministic sorted mappings."
+struct SortedMap <: AbstractDict{String, Any}
+    entries::Vector{Pair{String, Any}}
+end
+Base.length(m::SortedMap) = length(m.entries)
+Base.iterate(m::SortedMap, state...) = iterate(m.entries, state...)
+function Base.get(m::SortedMap, k, default)
+    ks = string(k)
+    for (ek, ev) in m.entries
+        ek == ks && return ev
+    end
+    return default
+end
+Base.haskey(m::SortedMap, k) = any(p -> p.first == string(k), m.entries)
+
+"""
+    normalize_structured(x)
+
+Recursively normalize mappings (`AbstractDict`, `NamedTuple`) into key-sorted
+[`SortedMap`](@ref)s, `Tuple`s into `Vector`s, and `Symbol`s into `String`s so
+structured text formats (`:json`, `:toml`, `:yaml`) write byte-deterministic
+output regardless of `Dict` iteration order.
+"""
+function normalize_structured(x::AbstractDict)
+    pairs_vec = Pair{String, Any}[string(k) => normalize_structured(v) for (k, v) in pairs(x)]
+    sort!(pairs_vec; by = first)
+    return SortedMap(pairs_vec)
+end
+function normalize_structured(x::NamedTuple)
+    pairs_vec = Pair{String, Any}[string(k) => normalize_structured(v) for (k, v) in pairs(x)]
+    sort!(pairs_vec; by = first)
+    return SortedMap(pairs_vec)
+end
+normalize_structured(x::Tuple) = Any[normalize_structured(v) for v in x]
+normalize_structured(x::AbstractVector) = Any[normalize_structured(v) for v in x]
+normalize_structured(x::Symbol) = String(x)
+normalize_structured(x) = x
+
+"""
+    TOMLFormat()
+
+TOML text, for mappings (`AbstractDict` or `NamedTuple`) of TOML-compatible
+values (numbers, booleans, strings, dates, arrays, nested tables). Keys are
+written in sorted order for byte-deterministic caching. Reading returns a
+`Dict{String, Any}`.
+"""
+struct TOMLFormat <: StorageFormat end
+storage_format(::Val{:toml}) = TOMLFormat()
+format_name(::TOMLFormat) = :toml
+extension(::TOMLFormat) = "toml"
+function write_value(::TOMLFormat, path::AbstractString, value)
+    (value isa AbstractDict || value isa NamedTuple) ||
+        throw(ArgumentError(
+            "TOMLFormat requires a Dict or NamedTuple at the top level, got `$(typeof(value))`",
+        ))
+    normalized = normalize_structured(value)
+    open(path, "w") do io
+        TOML.print(io, normalized; sorted = true)
+    end
+    return path
+end
+read_value(::TOMLFormat, path::AbstractString) = TOML.parsefile(path)
+
+"""
+    YAMLFormat()
+
+YAML text, for structured values (mappings, vectors, scalars, `nothing`).
+Mappings (`AbstractDict` or `NamedTuple`) are written with sorted keys for
+byte-deterministic caching. Reading returns the parsed YAML value (e.g.
+`Dict{Any, Any}` for mappings).
+"""
+struct YAMLFormat <: StorageFormat end
+storage_format(::Val{:yaml}) = YAMLFormat()
+format_name(::YAMLFormat) = :yaml
+extension(::YAMLFormat) = "yaml"
+function write_value(::YAMLFormat, path::AbstractString, value)
+    YAML.write_file(path, normalize_structured(value))
+    return path
+end
+read_value(::YAMLFormat, path::AbstractString) = YAML.load_file(path)
+
 ## Formats implemented in package extensions. The types live here so that users
 ## can write `format = ArrowFormat(compress = :zstd)`; reading and writing are
 ## defined once the package is loaded.
@@ -205,8 +301,34 @@ with_options(::CSVFormat, options) = haskey(options, "delim") ?
     CSVFormat(; delim = only(options["delim"])) :
     CSVFormat()
 
+"""
+    JSONFormat(; pretty = false)
+
+JSON text, for structured values (dicts, named tuples, vectors, scalars,
+`nothing`). Needs `using JSON`. Set `pretty = true` or an indent width (e.g.
+`pretty = 2`) for formatted output. Mapping keys are written in sorted order for
+byte-deterministic caching. Reading returns the parsed JSON value (e.g.
+`JSON.Object{String, Any}`).
+"""
+Base.@kwdef struct JSONFormat <: StorageFormat
+    pretty::Union{Bool, Int} = false
+end
+format_name(::JSONFormat) = :json
+extension(::JSONFormat) = "json"
+format_options(f::JSONFormat) = f == JSONFormat() ?
+    Dict{String, Any}() :
+    Dict{String, Any}("pretty" => f.pretty)
+with_options(::JSONFormat, options) = haskey(options, "pretty") ?
+    JSONFormat(; pretty = options["pretty"]) :
+    JSONFormat()
+
 # Packages that provide the formats Archer knows about but does not load itself.
-const FORMAT_PACKAGES = Dict(:arrow => "Arrow", :parquet => "Parquet2", :csv => "CSV")
+const FORMAT_PACKAGES = Dict(
+    :arrow => "Arrow",
+    :parquet => "Parquet2",
+    :csv => "CSV",
+    :json => "JSON",
+)
 
 has_storage_format(name::Symbol) = hasmethod(storage_format, Tuple{Val{name}})
 
@@ -266,7 +388,7 @@ format_fields(f::StorageFormat) = (
 )
 format_fields(f::ExternalFormat) = (
     format = string(format_name(f)),
-    format_hash = f isa Union{FileFormat, URLFormat} ? "" : canonical_hash(f),
+    format_hash = f isa Union{FileFormat, URLFormat, DocumentFormat} ? "" : canonical_hash(f),
     format_options = format_options(f),
 )
 "Record fields describing target `t`'s format."
@@ -574,5 +696,83 @@ end
         @test out == [(name = :src, reason = :mock_changed), (name = :downstream, reason = :upstream_outdated)]
         @test make_targets(p; store, root = dir, io = devnull).built == [:src, :downstream]
         @test read_target(:downstream; store) == "table_a:v2"
+    end
+end
+
+@testitem "structured text formats (json, toml, yaml) round-trip deterministically" setup = [
+    JETChecks,
+    ObjectFixtures,
+] begin
+    using JSON
+    using Archer:
+        open_store,
+        read_object,
+        hash_file,
+        JSONFormat,
+        TOMLFormat,
+        YAMLFormat
+
+    mktempdir() do dir
+        s = open_store(joinpath(dir, "_targets"))
+        # Dict with keys inserted in different orders vs NamedTuple produce identical bytes
+        d1 = Dict("z" => 1, "a" => "hello", "nested" => Dict("y" => [1, 2, 3], "x" => true))
+        d2 = Dict("nested" => Dict("x" => true, "y" => [1, 2, 3]), "a" => "hello", "z" => 1)
+        nt = (z = 1, nested = (y = (1, 2, 3), x = true), a = :hello)
+
+        for (i, fmt) in enumerate((
+            TOMLFormat(),
+            YAMLFormat(),
+            JSONFormat(),
+            JSONFormat(; pretty = true),
+            JSONFormat(; pretty = 4),
+        ))
+            p1 = store_object(s, "d1_$i", d1, fmt)
+            p2 = store_object(s, "d2_$i", d2, fmt)
+            p3 = store_object(s, "nt_$i", nt, fmt)
+            @test hash_file(p1) == hash_file(p2) == hash_file(p3)
+            loaded = read_object(s, "d1_$i")
+            @test loaded["z"] == 1
+            @test loaded["a"] == "hello"
+            @test loaded["nested"]["x"] == true
+            @test loaded["nested"]["y"] == [1, 2, 3]
+        end
+
+        # JSON and YAML also support vectors and `nothing`
+        for fmt in (JSONFormat(), YAMLFormat())
+            p = store_object(s, "arr_$(Archer.format_name(fmt))", [1, nothing, "ok"], fmt)
+            @test isfile(p)
+            @test read_object(s, "arr_$(Archer.format_name(fmt))") == [1, nothing, "ok"]
+        end
+
+        # TOML rejects non-mapping top-level values with a clear error
+        @test_throws ArgumentError store_object(s, "bad_toml", [1, 2, 3], TOMLFormat())
+    end
+end
+
+@testitem "structured text formats build, read, and stay up to date in pipelines" begin
+    using JSON
+    for (fmt, expected_ext) in (
+        (:json, ".json"),
+        (JSONFormat(; pretty = 2), ".json"),
+        (:toml, ".toml"),
+        (:yaml, ".yaml"),
+    )
+        p = assemble_pipeline(
+            target(:stats, () -> Dict("total" => 120, "excluded" => 15, "label" => "cohort_a"); format = fmt),
+            target(:remaining, stats -> stats["total"] - stats["excluded"]),
+        )
+        mktempdir() do dir
+            store = joinpath(dir, "_targets")
+            build() = make_targets(p; store, root = dir, io = devnull)
+            @test build().built == [:stats, :remaining]
+            @test endswith(something(Archer.find_object(Archer.open_store(store), :stats)), expected_ext)
+            @test read_target(:stats; store)["label"] == "cohort_a"
+            @test read_target(:remaining; store) == 105
+            @test isempty(build().built)
+            # Invalidate only :remaining so it reloads :stats from the store on disk
+            invalidate_targets(; names = :remaining, store)
+            @test build().built == [:remaining]
+            @test read_target(:remaining; store) == 105
+        end
     end
 end

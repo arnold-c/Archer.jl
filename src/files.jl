@@ -142,6 +142,94 @@ function external_persist(::FileFormat, job, value)
     return (scalar ? first(paths) : paths), state.value_hash, stored
 end
 
+## Document targets (`format = :document`)
+
+"""
+    DocumentOutputs(outputs, inputs; scalar = ...)
+
+Return value of a [`DocumentFormat`](@ref) (`format = :document`) target.
+`outputs` are the produced artifact path(s) exposed to downstream consumers and
+hashed into `value_hash` (enabling early cutoff when outputs are unchanged),
+while `inputs` are tracked source/asset files whose deletion or modification
+triggers a rebuild without polluting the target's value.
+"""
+struct DocumentOutputs
+    outputs::Vector{String}
+    inputs::Vector{String}
+    scalar::Bool
+end
+DocumentOutputs(output::AbstractString, inputs::AbstractVector{<:AbstractString} = String[]) =
+    DocumentOutputs(String[String(output)], String[String(p) for p in inputs], true)
+DocumentOutputs(
+    outputs::AbstractVector{<:AbstractString},
+    inputs::AbstractVector{<:AbstractString} = String[];
+    scalar::Bool = false,
+) = DocumentOutputs(
+    String[String(p) for p in outputs],
+    String[String(p) for p in inputs],
+    scalar,
+)
+
+function input_file_state(root::AbstractString, record::Record)
+    signatures = String[]
+    hashes = String[]
+    for (i, f) in enumerate(record.input_files)
+        path = resolve_path(root, f)
+        signature = file_signature(path)
+        push!(signatures, signature)
+        unchanged = get(record.input_signatures, i, nothing) == signature &&
+            i <= length(record.input_hashes)
+        push!(hashes, unchanged ? record.input_hashes[i] : path_hash(path))
+    end
+    return FileState(signatures, hashes, files_value_hash(record.input_files, hashes))
+end
+
+function external_exists(::DocumentFormat, root, record::Record)
+    r = file_root(root)
+    return files_exist(r, record) &&
+        all(f -> ispath(resolve_path(r, f)), record.input_files)
+end
+
+function external_changed(::DocumentFormat, root, record::Record)
+    r = file_root(root)
+    file_state(r, record).value_hash != record.value_hash && return true
+    isempty(record.input_files) && return false
+    return input_file_state(r, record).hashes != record.input_hashes
+end
+
+function external_persist(::DocumentFormat, job, value)
+    t = job.target
+    out_raw, in_raw, force_scalar = if value isa DocumentOutputs
+        (value.scalar ? only(value.outputs) : value.outputs), value.inputs, value.scalar
+    else
+        value, String[], nothing
+    end
+    out_paths, scalar = normalize_file_value(t, out_raw, job.root)
+    force_scalar === nothing || (scalar = force_scalar)
+    in_paths = if isempty(in_raw)
+        String[]
+    else
+        first(normalize_file_value(t, in_raw, job.root))
+    end
+    out_state = file_state(job.root, out_paths)
+    in_state = file_state(job.root, in_paths)
+    stored = (;
+        files = out_paths,
+        file_scalar = scalar,
+        file_signatures = out_state.signatures,
+        file_hashes = out_state.hashes,
+        input_files = in_paths,
+        input_signatures = in_state.signatures,
+        input_hashes = in_state.hashes,
+        import_fields(t.f, job.root)...,
+    )
+    (job.pattern_use === nothing || !scalar) ||
+        error(
+            "target `$(t.name)` is the pattern of `$(job.pattern_use)`, so it must return a vector of paths",
+        )
+    return (scalar ? first(out_paths) : out_paths), out_state.value_hash, stored
+end
+
 @testmodule FileFixtures begin
     using Archer
     export write_files
@@ -312,5 +400,56 @@ end
     mktempdir() do dir
         code = "p = assemble_pipeline(target(:f, () -> \"missing.txt\"; format = :file))"
         @test_throws "do not exist" build_source(code, dir)
+    end
+end
+
+@testitem "DocumentFormat separates tracked inputs from outputs and preserves early cutoff" setup = [
+    SourceFixtures,
+    FileFixtures,
+] begin
+    mktempdir() do dir
+        # Simulates a document compiler that strips `//` comments when rendering.
+        code = """
+        function render_doc()
+            src = read("src.txt", String)
+            body = join([l for l in split(src, '\\n') if !startswith(strip(l), "//")], "\\n")
+            mkpath("out")
+            write("out/doc.txt", body)
+            return DocumentOutputs("out/doc.txt", ["src.txt"])
+        end
+        p = assemble_pipeline(
+            target(:doc, render_doc; format = :document),
+            target(:consumer, doc -> uppercase(read(doc, String))),
+        )
+        """
+        write_files(dir, "src.txt" => "// comment 1\nhello")
+        @test build_source(code, dir).built == [:doc, :consumer]
+        # Consumer and read_target see ONLY the output path, not tracked inputs
+        @test read_values(dir, :doc, :consumer) == ("out/doc.txt", "HELLO")
+        @test isempty(build_source(code, dir).built)
+
+        # Editing a comment in the tracked input rebuilds :doc, but identical output
+        # bytes trigger early cutoff so :consumer is skipped!
+        write_files(dir, "src.txt" => "// comment 2\nhello")
+        s = build_source(code, dir)
+        @test s.built == [:doc]
+        @test s.skipped == [:consumer]
+
+        # Editing content that changes output bytes rebuilds both :doc and :consumer
+        write_files(dir, "src.txt" => "// comment 2\nworld")
+        s = build_source(code, dir)
+        @test s.built == [:doc, :consumer]
+        @test read_values(dir, :consumer) == ("WORLD",)
+
+        # Deleting the output rebuilds :doc (and cuts off :consumer since bytes match)
+        rm(joinpath(dir, "out", "doc.txt"))
+        s = build_source(code, dir)
+        @test s.built == [:doc]
+        @test s.skipped == [:consumer]
+
+        # Record tracks input_files separately
+        rec = Archer.read_meta(Archer.open_store(joinpath(dir, "_targets")), :doc)
+        @test rec.files == ["out/doc.txt"]
+        @test rec.input_files == ["src.txt"]
     end
 end

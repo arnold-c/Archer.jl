@@ -1,0 +1,11 @@
+[package]
+name = "archer"
+version = "0.1.0"
+entrypoint = "lib.typ"
+authors = ["Callum Arnold <@arnold-c>"]
+license = "MIT"
+description = "Read cached targets from an Archer.jl pipeline store."
+repository = "https://github.com/arnold-c/Archer.jl"
+keywords = ["julia", "archer", "pipeline", "data", "reproducible"]
+categories = ["integration", "scripting"]
+compiler = "0.13.0"
