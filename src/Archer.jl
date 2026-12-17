@@ -39,7 +39,16 @@ include("testing.jl")
 include("preferences.jl")
 
 include("formats.jl")
-export StorageFormat, ArrowFormat, ParquetFormat, CSVFormat, ExternalFormat, FileFormat, URLFormat
+export StorageFormat,
+    ArrowFormat,
+    ParquetFormat,
+    CSVFormat,
+    JSONFormat,
+    TOMLFormat,
+    YAMLFormat,
+    ExternalFormat,
+    FileFormat,
+    URLFormat
 
 include("cues.jl")
 export CueRule, Cue, cue_age, cue_force
