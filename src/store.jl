@@ -415,6 +415,12 @@ Base.@kwdef struct Record
     file_scalar::Bool = true
     file_signatures::Vector{String} = String[]
     file_hashes::Vector{String} = String[]
+    # Document targets (`format = :document`) track source/input files separately
+    # from produced outputs (`files`), so `value_hash` and consumer values reflect
+    # outputs only while edits to inputs still trigger rebuilds.
+    input_files::Vector{String} = String[]
+    input_signatures::Vector{String} = String[]
+    input_hashes::Vector{String} = String[]
     # The object file's signature when this record was written (see
     # `object_signature`); empty in records from before it was kept.
     object_signature::String = ""

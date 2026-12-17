@@ -52,10 +52,22 @@ format_name(::FileFormat) = :file
 struct URLFormat <: ExternalFormat end
 format_name(::URLFormat) = :url
 
+"""
+    DocumentFormat()
+
+External format for rendered document targets (`format = :document`) that
+produce output files from tracked source/input files (see [`DocumentOutputs`](@ref)).
+Outputs are exposed to downstream consumers and hashed into `value_hash`
+(preserving early cutoff), while input files are tracked for invalidation only.
+"""
+struct DocumentFormat <: ExternalFormat end
+format_name(::DocumentFormat) = :document
+
 "The external format named `name`, e.g. `external_format(Val(:file))`."
 function external_format end
 external_format(::Val{:file}) = FileFormat()
 external_format(::Val{:url}) = URLFormat()
+external_format(::Val{:document}) = DocumentFormat()
 
 has_external_format(name::Symbol) = hasmethod(external_format, Tuple{Val{name}})
 is_external_format(::ExternalFormat) = true
@@ -71,6 +83,7 @@ is_external(t) = is_external_format(t.format)
 external_reason(::ExternalFormat) = :external_changed
 external_reason(::FileFormat) = :file_changed
 external_reason(::URLFormat) = :url_changed
+external_reason(::DocumentFormat) = :file_changed
 external_value(::ExternalFormat, record) = file_value(record)
 external_element_hashes(::ExternalFormat, record) = file_element_hashes(record)
 format_options(::ExternalFormat) = Dict{String, Any}()
@@ -375,7 +388,7 @@ format_fields(f::StorageFormat) = (
 )
 format_fields(f::ExternalFormat) = (
     format = string(format_name(f)),
-    format_hash = f isa Union{FileFormat, URLFormat} ? "" : canonical_hash(f),
+    format_hash = f isa Union{FileFormat, URLFormat, DocumentFormat} ? "" : canonical_hash(f),
     format_options = format_options(f),
 )
 "Record fields describing target `t`'s format."

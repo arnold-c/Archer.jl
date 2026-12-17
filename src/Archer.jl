@@ -48,7 +48,9 @@ export StorageFormat,
     YAMLFormat,
     ExternalFormat,
     FileFormat,
-    URLFormat
+    URLFormat,
+    DocumentFormat
+export DocumentOutputs
 
 include("cues.jl")
 export CueRule, Cue, cue_age, cue_force
