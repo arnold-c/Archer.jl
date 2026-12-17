@@ -161,6 +161,9 @@ export replicate_targets, map_replicate_targets
 include("quarto.jl")
 export quarto_target, quarto_project
 
+include("typst.jl")
+export typst_target
+
 include("dispatch.jl")
 export target_slots
 
