@@ -183,9 +183,47 @@ function check_feature(feature)
     )
 end
 
+function check_quarto()
+    manifests = map(FORMS) do form
+        pipeline = Symbol(:quarto_, form)
+        println(pipeline)
+        rows = target_manifest(; pipeline)
+        by_name = Dict(r.name => r for r in rows)
+        check(
+            "summary_report depends on :summary",
+            haskey(by_name, :summary_report) && by_name[:summary_report].deps == [:summary],
+        )
+        check(
+            "site depends on :clean, :scaled and :summary",
+            haskey(by_name, :site) && Set(by_name[:site].deps) == Set([:clean, :scaled, :summary]),
+        )
+        if Sys.which("quarto") !== nothing
+            build(pipeline; jobs = 1)
+            report_files = read_value(:summary_report, pipeline)
+            site_files = read_value(:site, pipeline)
+            check(
+                "summary_report writes to _quarto.yml output-dir",
+                "quarto/reports/_output/chapters/summary.html" in report_files &&
+                    isfile("quarto/reports/_output/chapters/summary.html"),
+            )
+            check(
+                "site renders website into _site",
+                "quarto/site/_site" in site_files && isfile("quarto/site/_site/index.html"),
+            )
+            check("a second build builds nothing", isempty(build(pipeline; jobs = 1).built))
+        end
+        return [(r.name, sort(r.deps)) for r in rows]
+    end
+    println("quarto: both forms")
+    check("the same targets and dependencies", isequal(manifests...))
+    Sys.which("quarto") === nothing &&
+        println("  (skipped quarto render: `quarto` CLI not found on PATH)")
+    return nothing
+end
+
 function check_examples()
     copy = mktempdir()
-    for entry in ("Project.toml", "src", "data", "pipelines", "scripts")
+    for entry in ("Project.toml", "src", "data", "pipelines", "scripts", "quarto")
         cp(joinpath(@__DIR__, entry), joinpath(copy, entry))
     end
     println(
@@ -195,7 +233,10 @@ function check_examples()
         Threads.nthreads(),
         " threads)",
     )
-    in_project(() -> foreach(check_feature, FEATURES), copy)
+    in_project(copy) do
+        foreach(check_feature, FEATURES)
+        check_quarto()
+    end
     passed = all(RESULTS)
     println(passed ? "All $(length(RESULTS)) checks passed." : "Some checks failed.")
     return passed

@@ -45,6 +45,22 @@ macro quarto_target(args...)
 end
 
 """
+    @quarto_project name = "path" [option = value ...]
+    @quarto_project "path" [option = value ...]
+
+Declare a [`quarto_project`](@ref) target inside [`@targets`](@ref) or
+[`@pipeline`](@ref); the second form names it after the project directory
+(`docs/` is `docs`). Options are the keyword arguments of `quarto_project`.
+Elsewhere, call `quarto_project`.
+"""
+macro quarto_project(args...)
+    error(
+        "@quarto_project can only be used inside @targets or @pipeline; use `quarto_project(name, path)` " *
+            "to declare a project on its own",
+    )
+end
+
+"""
     @map_targets(values; names = nothing, prefix = false) do value
         @target ...
         ...
@@ -103,7 +119,9 @@ struct ImportLine
     line::LineNumberNode
 end
 
+"`@quarto_target` (`kind` is `:target`) or `@quarto_project` (`:project`)."
 struct QuartoLine
+    kind::Symbol
     name::Symbol
     path::Any
     options::Vector{Pair{Symbol, Any}}
@@ -157,27 +175,29 @@ function parse_macro_options(opts, allowed, line::LineNumberNode, describe_bad)
     return options
 end
 
-function parse_quarto_line(ex, line::LineNumberNode)
+function parse_quarto_line(ex, line::LineNumberNode; kind::Symbol = :target)
+    macro_name = kind === :project ? "@quarto_project" : "@quarto_target"
+    example_path = kind === :project ? "\"docs\"" : "\"path.qmd\""
     args = Any[a for a in ex.args[3:end] if !(a isa LineNumberNode)]
     head = isempty(args) ? nothing : args[1]
     name, path = if Meta.isexpr(head, :(=)) && head.args[1] isa Symbol
         head.args[1], head.args[2]
     elseif head isa AbstractString
-        report_name(head), head
+        (kind === :project ? project_name(head) : report_name(head)), head
     else
         error(
             location_prefix(line) *
-                "expected `@quarto_target name = \"path.qmd\"` or " *
-                "`@quarto_target \"path.qmd\"`, got `$(ex)`",
+                "expected `$macro_name name = $example_path` or " *
+                "`$macro_name $example_path`, got `$(ex)`",
         )
     end
     options = parse_macro_options(
         args[2:end],
         nothing,
         line,
-        opt -> "in `@quarto_target $name`, expected an option like `quarto_args = [\"--to\", \"pdf\"]`, got `$opt`",
+        opt -> "in `$macro_name $name`, expected an option like `quarto_args = [\"--to\", \"pdf\"]`, got `$opt`",
     )
-    return QuartoLine(name, path, options, line)
+    return QuartoLine(kind, name, path, options, line)
 end
 
 const TARGET_OPTIONS = (
@@ -245,6 +265,7 @@ const BLOCK_MACROS = (
     Symbol("@target") => Symbol("@target"),
     Symbol("@replicate_targets") => Symbol("@replicate_targets"),
     Symbol("@quarto_target") => Symbol("@quarto_target"),
+    Symbol("@quarto_project") => Symbol("@quarto_project"),
     Symbol("@map_targets") => Symbol("@map_targets"),
     Symbol("@rep") => Symbol("@replicate_targets"),
     Symbol("@quarto") => Symbol("@quarto_target"),
@@ -362,6 +383,7 @@ function parse_line(
         return parse_target_line(ex, line; kind = :rep)
     end
     is_macro_line(ex, "@quarto_target") && return parse_quarto_line(ex, line)
+    is_macro_line(ex, "@quarto_project") && return parse_quarto_line(ex, line; kind = :project)
     if is_macro_line(ex, "@quarto")
         push!(deprecations, (Symbol("@quarto"), Symbol("@quarto_target")))
         return parse_quarto_line(ex, line)
@@ -595,11 +617,12 @@ function command_code(t::TargetLine, scopes::Vector{Block}, mod::Module)
     return command, symbols(intersect(called_names(expanded), refs)), source
 end
 
-# A report's dependencies come from its document, so it is declared as is.
+# A report or project's dependencies come from its documents, so it is declared as is.
 function quarto_code(q::QuartoLine)
+    fn = q.kind === :project ? :quarto_project : :quarto_target
     report = Expr(
         :call,
-        GlobalRef(@__MODULE__, :quarto_target),
+        GlobalRef(@__MODULE__, fn),
         keywords(q.options),
         QuoteNode(q.name),
         q.path,
@@ -670,6 +693,7 @@ end
     @targets begin
         @target name = expression [options...]
         @quarto_target name = "report.qmd" [options...]
+        @quarto_project name = "docs" [options...]
         variable = value
         other_fragment
         ...
@@ -703,6 +727,7 @@ end
     @pipeline [track = [...]] [seed = ...] begin
         @target name = expression [format = ...] [pattern = ...] [cue = ...] [seed = ...]
         @quarto_target name = "report.qmd" [options...]
+        @quarto_project name = "docs" [options...]
         ...
     end
 
@@ -1363,6 +1388,65 @@ end
             :(
                 @pipeline begin
                     @quarto_target r = $report 5
+                end
+            ),
+        )
+    end
+end
+
+@testitem "@quarto_project declares Quarto projects inside @pipeline" setup = [MacroFixtures] begin
+    mktempdir() do dir
+        docs = joinpath(dir, "docs")
+        book = joinpath(dir, "book")
+        mkpath(docs)
+        mkpath(book)
+        write(joinpath(docs, "_quarto.yml"), "project:\n  type: website\n")
+        write(joinpath(docs, "index.qmd"), "```{julia}\nread_target(:n)\n```\n")
+        write(joinpath(book, "_quarto.yml"), "project:\n  type: book\n")
+        write(joinpath(book, "index.qmd"), "`{julia} read_target(:site)`\n")
+        m = Module(:QuartoProjectMacro)
+        Core.eval(m, :(using Archer))
+        p = Core.eval(
+            m,
+            :(
+                @pipeline begin
+                    @target n = 1
+                    @quarto_project site = $docs cue = :always
+                    @quarto_project $book quiet = false
+                    @target size = length(site)
+                end
+            ),
+        )
+        @test !Archer.get_target(p, :book).f.quiet
+        @test Archer.get_target(p, :site).f.quiet
+        q = assemble_pipeline(
+            target(:n, () -> 1),
+            quarto_project(:site, docs; cue = :always),
+            quarto_project(:book, book),
+            target(:size, site -> length(site)),
+        )
+        @test same_graph(p, q)
+        @test Archer.get_target(p, :site).cue == :always
+        @test Archer.get_target(p, :book).deps == [:site]
+        @test Archer.get_target(p, :size).deps == [:site]
+        @test_throws "inside @targets or @pipeline" Core.eval(m, :(@quarto_project s = $docs))
+        @test_throws "write `@quarto_project`, not `Archer.@quarto_project`, inside @pipeline/@targets" Core.eval(
+            m,
+            Meta.parse("@pipeline begin\n    Archer.@quarto_project \"docs\"\nend"),
+        )
+        @test_throws "expected `@quarto_project name" Core.eval(
+            m,
+            :(
+                @pipeline begin
+                    @quarto_project 1 + 2
+                end
+            ),
+        )
+        @test_throws "expected an option" Core.eval(
+            m,
+            :(
+                @pipeline begin
+                    @quarto_project s = $docs 5
                 end
             ),
         )

@@ -1,0 +1,12 @@
+---
+title: "Overview"
+---
+
+This website is rendered as a single target with `quarto_project` / `@quarto_project`.
+
+```{julia}
+using Archer
+
+@load_targets summary
+println("Summary statistics: ", summary)
+```

@@ -33,6 +33,7 @@ using Serialization: Serialization
 using StyledStrings: @styled_str
 using TOML: TOML
 using TestItems: @testitem, @testmodule
+using YAML: YAML
 
 include("testing.jl")
 include("preferences.jl")
@@ -147,7 +148,7 @@ include("replicate.jl")
 export replicate_targets, map_replicate_targets
 
 include("quarto.jl")
-export quarto_target
+export quarto_target, quarto_project
 
 include("dispatch.jl")
 export target_slots
@@ -175,7 +176,7 @@ include("error_picker.jl")
 export pick_errors
 
 include("macros.jl")
-export @pipeline, @targets, @target, @quarto_target, @map_targets, @replicate_targets, Fragment
+export @pipeline, @targets, @target, @quarto_target, @quarto_project, @map_targets, @replicate_targets, Fragment
 export read_target, @load_targets, target_manifest, invalidate_targets, delete_targets, prune_targets, destroy_target_store
 
 include("deprecated.jl")

@@ -1,0 +1,15 @@
+project:
+  type: default
+  output-dir: _output
+
+engine: julia
+
+filters:
+  - filters/banner.lua
+
+format:
+  html:
+    theme:
+      - cosmo
+      - custom.scss
+    toc: true

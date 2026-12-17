@@ -16,6 +16,7 @@ examples/
     basics_functions/_targets.jl
     basics_macros/_targets.jl
     ...                 # <feature>_functions and <feature>_macros for each feature
+  quarto/               # Quarto report (`_quarto.yml` + Lua filter) and website project
   scripts/              # a script that reads results
   check.jl              # builds every pipeline and checks the two forms agree
   version_check.jl      # checks that hashes survive a Julia upgrade
@@ -41,7 +42,7 @@ On Julia 1.10, which does not read the `[sources]` entry of `Project.toml`, run
 julia> using Revise   # first, so edits to src/ reach the session
 julia> using Archer
 julia> pipeline_list()
-18-element Vector{Symbol}:
+20-element Vector{Symbol}:
  :basics_functions
  :basics_macros
  ⋮
@@ -99,6 +100,7 @@ expression with macros: `@target name = expression option = value`.
 | [Progress](#progress) | `progress_*` | the live footer, `progress_reporter`, targets finishing one after another |
 | [Storage and cues](#storage-and-cues) | `storage_*` | `format = :jls` and `:file`, `Cue`, `cue_age`, `cue = :always` |
 | [Several pipelines](#several-pipelines) | `imports_*` | importing a target from another pipeline, reading pipelines from a script |
+| [Quarto reports and projects](#quarto-reports-and-projects) | `quarto_*` | `@quarto_target` with `_quarto.yml`, `_metadata.yml`, `output-dir`, themes and Lua filters; `@quarto_project` rendering a whole website |
 
 The sections below use the macro pipelines; the function ones behave the same
 (swap `_macros` for `_functions`). Calls without `pipeline` assume you have
@@ -340,6 +342,39 @@ from that pipeline's store, never built there.
 | `make_targets(pipeline = :basics_macros)`, then `make_targets(pipeline = :imports_macros)` | `clean` (imported) and `largest_two` |
 | add a number to `data/numbers.txt` and build `basics_macros` | `outdated_targets(pipeline = :imports_macros)` gives `clean` as `:import_changed` |
 | `include("scripts/compare_forms.jl")` | reads `summary` from both basics pipelines; the script chooses its pipeline with `use_pipeline_locally!`, which lasts only while it runs |
+
+### Quarto reports and projects
+
+[`quarto_functions`](pipelines/quarto_functions/_targets.jl),
+[`quarto_macros`](pipelines/quarto_macros/_targets.jl),
+[`quarto/reports/`](quarto/reports/),
+[`quarto/site/`](quarto/site/).
+Needs the `quarto` CLI on `PATH` to render (`target_manifest`, `outdated_targets`, and graph
+inspection work without it). Demonstrates both Quarto target kinds side by side:
+
+- `summary_report` (`@quarto_target`) renders `quarto/reports/chapters/summary.qmd`, which
+  omits `format:`, `theme:`, and `filters:` from its own YAML front matter and inherits them
+  from `quarto/reports/_quarto.yml` and `quarto/reports/chapters/_metadata.yml`, writing to
+  `quarto/reports/_output/chapters/summary.html`.
+- `site` (`@quarto_project`) renders the entire website in `quarto/site/` (`index.qmd`,
+  `details.qmd`, and project-relative `{{< include /_partials/_caveat.qmd >}}`) into
+  `quarto/site/_site/` as one target.
+
+```julia
+use_pipeline_globally!(:quarto_macros)
+target_manifest()         # summary_report depends on :summary; site depends on :clean, :scaled, :summary
+make_targets()            # renders both summary_report and site
+read_target(:summary_report)
+read_target(:site)
+```
+
+| Call or change | Gives |
+| --- | --- |
+| `make_targets()` a second time | nothing built |
+| edit `quarto/reports/_quarto.yml`, `custom.scss`, `chapters/_metadata.yml`, or `filters/banner.lua` | `outdated_targets()` marks `summary_report` as `:file_changed` (leaving `site` up to date) |
+| edit `quarto/site/filters/banner.lua` or `quarto/site/_partials/_caveat.qmd` | `outdated_targets()` marks `site` as `:file_changed` |
+| drop a new `.qmd` file into `quarto/site/` (without editing `_quarto.yml`) | `outdated_targets()` marks `site` as `:command_changed` and renders it on the next build |
+| edit `data/numbers.txt` | upstream targets rebuild, then both `summary_report` and `site` re-render |
 
 ## Checking every example
 

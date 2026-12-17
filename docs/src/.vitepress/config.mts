@@ -50,6 +50,14 @@ export default defineConfig({
 			md.use(tabsMarkdownPlugin);
 			md.use(footnote);
 			mathjax.markdownConfig(md);
+			// Prevent Vue from parsing `{{ ... }}` (e.g. Quarto shortcodes) inside inline code as template interpolations.
+			const codeInline = md.renderer.rules.code_inline!;
+			md.renderer.rules.code_inline = (tokens, idx, options, env, self) => {
+				if (tokens[idx].content.includes('{{')) {
+					tokens[idx].attrSet('v-pre', '');
+				}
+				return codeInline(tokens, idx, options, env, self);
+			};
 		},
 		theme: {
 			light: "github-light",

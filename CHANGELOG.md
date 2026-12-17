@@ -6,6 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Archer is in beta: until 1.0, a release that breaks existing code or
 stores bumps the minor version.
 
+## [0.3.1] - 2026-12-16
+
+### Added
+
+- **Quarto project targets (`quarto_project` / `@quarto_project`)**: render an
+  entire Quarto project directory (`_quarto.yml` websites, books, manuscripts,
+  and coupled `default` projects) as a single target, discovering renderable
+  `.qmd` files via `book.chapters`/`book.appendices` or `project.render` globs
+  and exclusions, unioning upstream target dependencies and cross-pipeline
+  imports across all documents, tracking `output-dir` (or per-document outputs)
+  and configs/filters/assets, and automatically rebuilding when new `.qmd` or
+  config files are added.
+- **Runnable Quarto example (`examples/quarto/`, `quarto_macros` /
+  `quarto_functions`)**: demonstrates both a `_quarto.yml`-backed single
+  `quarto_target` (with `_metadata.yml`, custom `.scss` theme, `output-dir`,
+  and standalone Lua filter) and a `quarto_project` website.
+
+### Fixed
+
+- **`quarto_target` now respects `_quarto.yml`, `_quarto-<profile>.yml`, and
+  `_metadata.yml`** ([#15](https://github.com/arnold-c/Archer.jl/issues/15)):
+  single-document targets inside a Quarto project inherit `format:`,
+  `output-dir`, and `output-ext`, resolve project-relative `{{< include /... >}}`
+  paths, track config YAML files, standalone Lua `filters:`, and local YAML
+  assets (`.scss`, `css`, `bibliography`, `csl`, templates, `include-*`,
+  `pre-render`/`post-render`) by content hash, and override `execute.freeze`
+  during builds so upstream target updates are never masked by frozen output.
+- **Reliable `targets-store` / `targets-rendering` propagation to Quarto's
+  `julia` engine**: pass store metadata via a temporary `--metadata-file` (both
+  top-level and under `julia:`) so `QuartoNotebookWorker.notebook_options()`
+  always receives the active build's store across all Quarto and
+  `QuartoNotebookRunner.jl` versions.
+
 ## [0.3.0] - 2026-12-11
 
 Drops the R-style `tar_` prefix in favour of descriptive names that avoid
