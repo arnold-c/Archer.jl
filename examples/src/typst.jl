@@ -44,12 +44,17 @@ function archer_typst_args(archer_pkg_dir::AbstractString)
     dest = joinpath(root, rel_pkg_root, "local", "archer", "0.1.0")
     src = joinpath(archer_pkg_dir, "typst", "archer")
     mkpath(dest)
-    for fname in ("typst.toml", "lib.typ")
-        src_file = joinpath(src, fname)
-        dst_file = joinpath(dest, fname)
-        bytes = read(src_file)
-        if !isfile(dst_file) || read(dst_file) != bytes
-            write(dst_file, bytes)
+    for (dir, _, files) in walkdir(src)
+        rel = relpath(dir, src)
+        target_dir = rel == "." ? dest : joinpath(dest, rel)
+        mkpath(target_dir)
+        for fname in files
+            src_file = joinpath(dir, fname)
+            dst_file = joinpath(target_dir, fname)
+            bytes = read(src_file)
+            if !isfile(dst_file) || read(dst_file) != bytes
+                write(dst_file, bytes)
+            end
         end
     end
     return String["--package-path", rel_pkg_root]

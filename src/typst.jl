@@ -939,6 +939,99 @@ function typst_target(
 end
 typst_target(path::AbstractString; kwargs...) = typst_target(typst_name(path), path; kwargs...)
 
+## Installing the bundled Typst package (`@local/archer`)
+
+"System data directory where Typst looks for `typst/packages/<namespace>/<name>/<version>`."
+function typst_data_dir()::String
+    if Sys.isapple()
+        return joinpath(homedir(), "Library", "Application Support")
+    elseif Sys.iswindows()
+        appdata = get(ENV, "APPDATA", "")
+        return isempty(appdata) ? joinpath(homedir(), "AppData", "Roaming") : appdata
+    else
+        xdg = get(ENV, "XDG_DATA_HOME", "")
+        return isempty(xdg) ? joinpath(homedir(), ".local", "share") : xdg
+    end
+end
+
+"Path to Archer.jl's bundled Typst package source directory (`typst/archer/`)."
+function typst_package_source_dir()::String
+    root = pkgdir(@__MODULE__)
+    root === nothing && error("cannot locate Archer package directory")
+    src = joinpath(root, "typst", "archer")
+    isdir(src) || error("bundled Typst package directory `$src` does not exist")
+    return src
+end
+
+"Recursively copy files from `src` to `dest`, creating directories as needed."
+function copy_package_tree!(src::AbstractString, dest::AbstractString)
+    mkpath(dest)
+    for (dir, _, files) in walkdir(src)
+        rel = relpath(dir, src)
+        target_dir = rel == "." ? dest : joinpath(dest, rel)
+        mkpath(target_dir)
+        for f in files
+            src_file = joinpath(dir, f)
+            dst_file = joinpath(target_dir, f)
+            bytes = read(src_file)
+            if !isfile(dst_file) || read(dst_file) != bytes
+                write(dst_file, bytes)
+            end
+        end
+    end
+    return dest
+end
+
+"""
+    install_typst_package(; force = true, data_dir = nothing, namespace = "local", quiet = false)
+
+Install Archer's bundled Typst package (`typst/archer/`) into Typst's local
+package directory (`<data_dir>/typst/packages/<namespace>/archer/<version>/`) so
+documents can import `#import "@local/archer:0.1.0"` without cloning the
+repository or passing `--package-path`.
+
+By default `data_dir` uses Typst's standard OS data directory:
+- macOS: `~/Library/Application Support`
+- Linux: `\${XDG_DATA_HOME:-~/.local/share}`
+- Windows: `%APPDATA%`
+
+Useful for testing pre-release builds before `@preview/archer` is published to
+Typst Universe, or on offline/airgapped servers that cannot download `@preview`
+packages. Returns the installed package directory path. Set `force = false` to
+error if that version is already installed.
+"""
+function install_typst_package(;
+    force::Bool = true,
+    data_dir::Union{Nothing, AbstractString} = nothing,
+    namespace::AbstractString = "local",
+    quiet::Bool = false,
+)::String
+    ns = String(namespace)
+    (!isempty(ns) && all(c -> isletter(c) || isdigit(c) || c == '-', ns)) ||
+        throw(ArgumentError("invalid Typst package namespace `$ns`"))
+    src = typst_package_source_dir()
+    manifest = TOML.parsefile(joinpath(src, "typst.toml"))
+    pkg = get(manifest, "package", nothing)
+    pkg isa AbstractDict || error("invalid `typst.toml`: missing `[package]` table")
+    name = String(pkg["name"])
+    version = String(pkg["version"])
+    base = data_dir === nothing ? typst_data_dir() : normpath(abspath(String(data_dir)))
+    dest = joinpath(base, "typst", "packages", ns, name, version)
+    if isdir(dest)
+        force || error(
+            "Typst package `@$ns/$name:$version` is already installed at `$dest`; " *
+                "pass `force = true` to overwrite",
+        )
+        rm(dest; recursive = true, force = true)
+    end
+    copy_package_tree!(src, dest)
+    quiet || @info "Installed Typst package `@$ns/$name:$version` to `$dest`.\n" *
+        "Import it in your `.typ` files with:\n" *
+        "  #import \"@$ns/$name:$version\"\n" *
+        "  #let read-target = archer.connect(p => read(p, encoding: none))"
+    return dest
+end
+
 ## Tests
 
 @testitem "strip_typst_noncode strips line comments, nested block comments, and raw blocks" begin
@@ -1230,13 +1323,9 @@ end
     else
         mktempdir() do dir
             # Mount the in-repo typst/archer package as @local/archer:0.1.0
-            pkg_root = joinpath(dir, "pkg_root")
-            pkg_dest = joinpath(pkg_root, "local", "archer", "0.1.0")
-            mkpath(pkg_dest)
-            src_pkg = joinpath(pkgdir(Archer), "typst", "archer")
-            for f in ("typst.toml", "lib.typ")
-                cp(joinpath(src_pkg, f), joinpath(pkg_dest, f))
-            end
+            pkg_data = joinpath(dir, "pkg_data")
+            install_typst_package(; data_dir = pkg_data, quiet = true)
+            pkg_root = joinpath(pkg_data, "typst", "packages")
 
             # Prepare an upstream :prep pipeline target
             prep_store = joinpath(dir, "_targets", "prep")
@@ -1354,5 +1443,21 @@ end
                 io = devnull,
             )
         end
+    end
+end
+
+@testitem "install_typst_package installs bundled archer Typst package" setup = [JETChecks] begin
+    mktempdir() do data_dir
+        dest = install_typst_package(; data_dir, quiet = true)
+        @test dest == joinpath(data_dir, "typst", "packages", "local", "archer", "0.1.0")
+        @test isfile(joinpath(dest, "typst.toml"))
+        @test isfile(joinpath(dest, "lib.typ"))
+        @test isfile(joinpath(dest, "src", "resolve.typ"))
+        @test isfile(joinpath(dest, "LICENSE"))
+        @test isfile(joinpath(dest, "README.md"))
+        @test_throws "already installed" install_typst_package(; data_dir, force = false, quiet = true)
+        @test install_typst_package(; data_dir, force = true, quiet = true) == dest
+        @test_throws ArgumentError install_typst_package(; data_dir, namespace = "bad/ns", quiet = true)
+        @test_call install_typst_package(; data_dir, force = true, quiet = true)
     end
 end

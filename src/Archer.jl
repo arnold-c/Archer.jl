@@ -162,7 +162,7 @@ include("quarto.jl")
 export quarto_target, quarto_project
 
 include("typst.jl")
-export typst_target
+export typst_target, install_typst_package
 
 include("dispatch.jl")
 export target_slots
