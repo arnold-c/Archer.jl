@@ -17,6 +17,7 @@ examples/
     basics_macros/_targets.jl
     ...                 # <feature>_functions and <feature>_macros for each feature
   quarto/               # Quarto report (`_quarto.yml` + Lua filter) and website project
+  typst/                # Typst flowchart (SVG) and report (PDF) using @local/archer
   scripts/              # a script that reads results
   check.jl              # builds every pipeline and checks the two forms agree
   version_check.jl      # checks that hashes survive a Julia upgrade
@@ -101,6 +102,7 @@ expression with macros: `@target name = expression option = value`.
 | [Storage and cues](#storage-and-cues) | `storage_*` | `format = :jls` and `:file`, `Cue`, `cue_age`, `cue = :always` |
 | [Several pipelines](#several-pipelines) | `imports_*` | importing a target from another pipeline, reading pipelines from a script |
 | [Quarto reports and projects](#quarto-reports-and-projects) | `quarto_*` | `@quarto_target` with `_quarto.yml`, `_metadata.yml`, `output-dir`, themes and Lua filters; `@quarto_project` rendering a whole website |
+| [Typst documents](#typst-documents) | `typst_*` | `@typst_target` reading `:json`, `:toml`, `:yaml`, `:file`, branching targets, and upstream Typst SVGs via `@preview/archer`; `DocumentFormat` early cutoff |
 
 The sections below use the macro pipelines; the function ones behave the same
 (swap `_macros` for `_functions`). Calls without `pipeline` assume you have
@@ -375,6 +377,42 @@ read_target(:site)
 | edit `quarto/site/filters/banner.lua` or `quarto/site/_partials/_caveat.qmd` | `outdated_targets()` marks `site` as `:file_changed` |
 | drop a new `.qmd` file into `quarto/site/` (without editing `_quarto.yml`) | `outdated_targets()` marks `site` as `:command_changed` and renders it on the next build |
 | edit `data/numbers.txt` | upstream targets rebuild, then both `summary_report` and `site` re-render |
+
+### Typst documents
+
+[`typst_functions`](pipelines/typst_functions/_targets.jl),
+[`typst_macros`](pipelines/typst_macros/_targets.jl),
+[`typst/`](typst/),
+[`src/typst.jl`](src/typst.jl).
+Needs the `typst` CLI (`>= 0.13`) on `PATH` to compile (`target_manifest`, `outdated_targets`,
+and graph inspection work without it). Stages the in-repo `typst/archer/` package as
+`@local/archer:0.1.0` under `output/_typst_packages/` so you can test it before
+`@preview/archer:0.1.0` is published to Typst Universe:
+
+- `flowchart` (`@typst_target`) reads `exclusions_csv` (`:file`) and `summary_json` (`:json`)
+  and compiles `typst/flowchart.typ` to `output/flowchart_macros.svg`.
+- `report` (`@typst_target`) reads `summary_json` (`:json`), `meta_toml` (`:toml`),
+  `threshold_counts` (branching `:json` target returned as an array), the `flowchart` SVG
+  (chaining two Typst targets), and `notes_yaml` (`:yaml`, discovered through
+  `#include "sections/caveats.typ"`), compiling to a deterministic PDF (`creation_timestamp = 0`).
+- `report_size` receives only `"output/report_macros.pdf"` from `DocumentFormat`.
+
+```julia
+use_pipeline_globally!(:typst_macros)
+target_manifest()         # flowchart and report dependencies discovered without running Typst
+make_targets()            # compiles output/flowchart_macros.svg and output/report_macros.pdf
+read_target(:flowchart)   # "output/flowchart_macros.svg"
+read_target(:report)      # "output/report_macros.pdf"
+read_target(:report_size)
+```
+
+| Call or change | Gives |
+| --- | --- |
+| `make_targets()` a second time | nothing built |
+| edit a `//` comment in `typst/report.typ` | `report` rebuilds, but identical PDF bytes (`creation_timestamp = 0`) trigger early cutoff so `report_size` is skipped |
+| edit `accent` in `typst/theme.typ` | both `flowchart` and `report` rebuild (`:file_changed` via `--deps`) |
+| edit `typst/sections/caveats.typ` | only `report` (and `report_size`) rebuilds |
+| edit `data/numbers.txt` | upstream targets, `flowchart`, `report`, and `report_size` rebuild |
 
 ## Checking every example
 

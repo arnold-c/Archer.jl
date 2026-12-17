@@ -9,6 +9,7 @@
 
 using Archer
 using ArcherExamples # loaded here, so the copy's pipelines use this one
+using JSON # loaded here so `typst_*` pipelines can use ArcherJSONExt in the copy
 using Logging: NullLogger, with_logger
 
 const FEATURES = (
@@ -221,9 +222,73 @@ function check_quarto()
     return nothing
 end
 
+function has_typst_013()
+    exe = Sys.which("typst")
+    exe === nothing && return false
+    ver = try
+        read(`$exe --version`, String)
+    catch
+        return false
+    end
+    m = match(r"typst\s+(\d+)\.(\d+)", lowercase(ver))
+    m === nothing && return false
+    return parse(Int, something(m.captures[1], "0")) > 0 ||
+        parse(Int, something(m.captures[2], "0")) >= 13
+end
+
+function check_typst()
+    can_compile = has_typst_013()
+    manifests = map(FORMS) do form
+        pipeline = Symbol(:typst_, form)
+        println(pipeline)
+        rows = target_manifest(; pipeline)
+        by_name = Dict(r.name => r for r in rows)
+        check(
+            "flowchart depends on :exclusions_csv and :summary_json",
+            haskey(by_name, :flowchart) &&
+                Set(by_name[:flowchart].deps) == Set([:exclusions_csv, :summary_json]),
+        )
+        check(
+            "report discovers targets across report.typ and included caveats.typ",
+            haskey(by_name, :report) && Set(by_name[:report].deps) == Set([
+                :summary_json,
+                :meta_toml,
+                :threshold_counts,
+                :flowchart,
+                :notes_yaml,
+            ]),
+        )
+        check(
+            "report_size depends on :report",
+            haskey(by_name, :report_size) && by_name[:report_size].deps == [:report],
+        )
+        if can_compile
+            build(pipeline; jobs = 1)
+            expected_svg = "output/flowchart_$(form).svg"
+            expected_pdf = "output/report_$(form).pdf"
+            check(
+                "flowchart returns only its SVG output path",
+                read_value(:flowchart, pipeline) == expected_svg && isfile(expected_svg),
+            )
+            check(
+                "report returns only its PDF output path",
+                read_value(:report, pipeline) == expected_pdf && isfile(expected_pdf),
+            )
+            check("report_size reads the compiled PDF", read_value(:report_size, pipeline) > 0)
+            check("a second build builds nothing", isempty(build(pipeline; jobs = 1).built))
+        end
+        return [(r.name, sort(r.deps)) for r in rows]
+    end
+    println("typst: both forms")
+    check("the same targets and dependencies", isequal(manifests...))
+    can_compile ||
+        println("  (skipped typst compile: `typst` >= 0.13 not found on PATH)")
+    return nothing
+end
+
 function check_examples()
     copy = mktempdir()
-    for entry in ("Project.toml", "src", "data", "pipelines", "scripts", "quarto")
+    for entry in ("Project.toml", "src", "data", "pipelines", "scripts", "quarto", "typst")
         cp(joinpath(@__DIR__, entry), joinpath(copy, entry))
     end
     println(
@@ -236,6 +301,7 @@ function check_examples()
     in_project(copy) do
         foreach(check_feature, FEATURES)
         check_quarto()
+        check_typst()
     end
     passed = all(RESULTS)
     println(passed ? "All $(length(RESULTS)) checks passed." : "Some checks failed.")
