@@ -893,7 +893,12 @@ function typst_target(
 
     cli_args = collect(String, typst_args)
     root_path = root === nothing ? nothing : only(as_paths(base, root))
-    scan_root = something(root_path, base)
+    scan_root = if root_path !== nothing
+        root_path
+    else
+        proj = Base.active_project() === nothing ? nothing : project_root()
+        (proj !== nothing && is_within_dir(file, proj)) ? proj : base
+    end
 
     out_path = if output === nothing
         splitext(file)[1] * "." * typst_requested_format(cli_args)
