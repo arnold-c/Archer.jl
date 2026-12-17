@@ -141,13 +141,13 @@ end
 typst_target(:flowchart, "charts/flowchart.typ"; output = "output/flowchart.svg")
 ```
 
-Inside a `.typ` document, bind a project-scoped byte loader once with `@preview/archer`
-(source bundled under `typst/archer/`), then read cached targets by passing the Typst
-reader function explicitly (`csv`, `json`, `toml`, `yaml`, `xml`, `cbor`, `image`, `read`,
-or partially applied readers like `csv.with(delimiter: ";")` and `image.with(width: 80%)`):
+Inside a `.typ` document, bind a project-scoped byte loader once with the `archer` Typst
+package, then read cached targets by passing the Typst reader function explicitly (`csv`,
+`json`, `toml`, `yaml`, `xml`, `cbor`, `image`, `read`, or partially applied readers like
+`csv.with(delimiter: ";")` and `image.with(width: 80%)`):
 
 ```typst
-#import "@preview/archer:0.1.0"
+#import "@local/archer:0.1.0"     // or "@preview/archer:0.1.0" once published to Typst Universe
 #let read-target = archer.connect(p => read(p, encoding: none))
 
 #let counts = read-target("counts", json)
@@ -155,6 +155,25 @@ or partially applied readers like `csv.with(delimiter: ";")` and `image.with(wid
 #let prep   = read-target("clean", toml, pipeline: "prep")
 #read-target("fig", image.with(width: 80%))
 ```
+
+### Installing the Typst package
+
+For pre-release testing (before `@preview/archer:0.1.0` is published to Typst Universe) or
+on offline/airgapped machines, run [`install_typst_package`](@ref) once from Julia:
+
+```julia
+using Archer
+install_typst_package()
+```
+
+This copies Archer's bundled `typst/archer/` package into Typst's standard `@local` package
+directory (`~/Library/Application Support/typst/packages/local/archer/0.1.0/` on macOS,
+`${XDG_DATA_HOME:-~/.local/share}/typst/packages/local/archer/0.1.0/` on Linux, or
+`%APPDATA%\typst\packages\local\archer\0.1.0\` on Windows). No repository clone or
+`--package-path` flag is needed, and `#import "@local/archer:0.1.0"` works immediately in
+`make_targets()`, `typst compile`, and Tinymist live preview. Once `@preview/archer:0.1.0`
+is published to Typst Universe, switch `@local/archer:0.1.0` to `@preview/archer:0.1.0` and
+the install step is no longer required.
 
 - **Static dependency discovery:** Archer scans `path` and any local `.typ` files it
   recursively `#include`s or `#import`s for `read-target` / `target-path` calls (including

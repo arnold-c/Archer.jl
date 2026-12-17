@@ -385,9 +385,10 @@ read_target(:site)
 [`typst/`](typst/),
 [`src/typst.jl`](src/typst.jl).
 Needs the `typst` CLI (`>= 0.13`) on `PATH` to compile (`target_manifest`, `outdated_targets`,
-and graph inspection work without it). Stages the in-repo `typst/archer/` package as
-`@local/archer:0.1.0` under `output/_typst_packages/` so you can test it before
-`@preview/archer:0.1.0` is published to Typst Universe:
+and graph inspection work without it). The example stages the in-repo `typst/archer/` package
+under `output/_typst_packages/` automatically; in your own project (before `@preview/archer`
+is published to Typst Universe, or on an offline machine), run `install_typst_package()` once
+from Julia so `#import "@local/archer:0.1.0"` works everywhere with no extra flags:
 
 - `flowchart` (`@typst_target`) reads `exclusions_csv` (`:file`) and `summary_json` (`:json`)
   and compiles `typst/flowchart.typ` to `output/flowchart_macros.svg`.

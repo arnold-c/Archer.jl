@@ -10,10 +10,13 @@ stores bumps the minor version.
 
 ### Added
 
-- **Typst document targets (`typst_target` / `@typst_target`) and `@preview/archer`
-  Typst package (`typst/archer/`)** ([#15](https://github.com/arnold-c/Archer.jl/issues/15)):
+- **Typst document targets (`typst_target` / `@typst_target`),
+  `install_typst_package`, and `@preview/archer` Typst package (`typst/archer/`)**
+  ([#15](https://github.com/arnold-c/Archer.jl/issues/15)):
   compile `.typ` documents with the `typst` CLI (accepting an executable path or
-  `Cmd` such as `Typst_jll.typst()`), statically discover upstream targets and
+  `Cmd` such as `Typst_jll.typst()`), install the bundled `@local/archer` Typst
+  package into Typst's local package directory with `install_typst_package()`,
+  statically discover upstream targets and
   cross-pipeline `pipeline: "..."` imports from `read-target` / `target-path`
   calls across recursive local `#include`/`#import` files without running Typst,
   track compile-time assets automatically via `typst compile --deps`, support
