@@ -41,8 +41,8 @@ A target's dependencies are the targets its expression refers to:
   `@target summary = summary(fits)` calls the function `summary`. Calling a function that
   has the same name as *another* target is an error, since that name means the target.
 - Block keywords (`@target`, `@map_targets`, `@replicate_targets`, `@quarto_target`,
-  `@quarto_project`) are matched by name inside `@pipeline` and `@targets`, so write them
-  unqualified (not `Archer.@target`).
+  `@quarto_project`, `@typst_target`) are matched by name inside `@pipeline` and `@targets`,
+  so write them unqualified (not `Archer.@target`).
 
 Options follow the expression: `@target model = fit_model(cleaned)  cue = :always`. They are
 the keyword arguments of [`target`](@ref): `format`, `pattern`, `cue`, `seed`, `slots`,

@@ -10,7 +10,7 @@ A pipeline toolkit for Julia in the spirit of R's
 [`targets`](https://docs.ropensci.org/targets/). Declare an analysis as named
 **targets**, each produced by a function of upstream targets. Every result is cached
 and each run rebuilds only what changed — the code, the data flowing in, or the input
-files — with support for static and dynamic branching, Quarto reports, multiple
+files — with support for static and dynamic branching, Quarto and Typst documents, multiple
 pipelines, historical caching, and parallel or distributed execution.
 
 ## Installation
@@ -62,7 +62,7 @@ See the [full documentation](https://archer.callumarnold.com) for the
 user guides covering
 [declaring pipelines](https://archer.callumarnold.com/stable/guide/pipelines),
 [branching](https://archer.callumarnold.com/stable/guide/branching),
-[target kinds and Quarto reports](https://archer.callumarnold.com/stable/guide/target_kinds),
+[target kinds, Quarto reports and Typst documents](https://archer.callumarnold.com/stable/guide/target_kinds),
 [several pipelines](https://archer.callumarnold.com/stable/guide/multiple_pipelines),
 [rebuild rules](https://archer.callumarnold.com/stable/guide/rebuilds),
 [historical caching](https://archer.callumarnold.com/stable/guide/cache),

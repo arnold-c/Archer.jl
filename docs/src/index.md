@@ -73,8 +73,8 @@ assemble_pipeline(
   branching and replication.
 - [Branching](guide/branching.md): static against dynamic branching, and branching over
   several parameters.
-- [Kinds of targets](guide/target_kinds.md): values, storage formats, files, URLs and Quarto
-  reports.
+- [Kinds of targets](guide/target_kinds.md): values, storage formats, files, URLs, Quarto
+  reports and Typst documents.
 - [Running builds](guide/builds.md): selecting targets, fresh builds, errors, seeds and
   notifications.
 - [Parallel and distributed builds](guide/parallel.md): jobs, tasks, threads, slots and

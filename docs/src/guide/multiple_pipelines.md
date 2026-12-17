@@ -196,6 +196,17 @@ Such a read is tracked like an import: the report rebuilds when `prep`'s `clean`
 for the read to be found. A document rendered by a build cannot switch its current
 pipeline: `use_pipeline_locally!` naming another pipeline is an error there.
 
+A Typst document ([`typst_target`](@ref)) reads its pipeline's store through
+`@preview/archer` and can read another pipeline's target the same way, with a literal
+`pipeline:` argument (either per call or bound on `archer.connect` / `.with`):
+
+```typst
+#let clean = read-target("clean", csv, pipeline: "prep")
+```
+
+As with Quarto, Archer discovers literal `pipeline: "prep"` reads statically and rebuilds
+the Typst target whenever `prep`'s `clean` changes.
+
 ## Stores belong to their pipeline
 
 A pipeline's first build records it in its store. Building that store as another pipeline,
