@@ -1135,3 +1135,219 @@ end
         @test !isfile(joinpath(dir, "out", "slide-3.png"))
     end
 end
+
+@testitem "typst_target tracks cross-pipeline imports and validates options" setup = [
+    FileFixtures,
+] begin
+    mktempdir() do dir
+        write_files(
+            dir,
+            "report.typ" => """
+            #import "@preview/archer:0.1.0"
+            #let read-target = archer.connect(p => read(p, encoding: none))
+            #let clean = read-target("clean", toml, pipeline: "prep")
+            """,
+        )
+        # Build upstream :prep pipeline in _targets/prep
+        prep_store = joinpath(dir, "_targets", "prep")
+        main_store = joinpath(dir, "_targets", "default")
+        val = Ref(1)
+        prep_p = assemble_pipeline(
+            target(:clean, () -> Dict("v" => val[]); format = :toml, cue = :always),
+        )
+        make_targets(prep_p; store = prep_store, root = dir, io = devnull)
+
+        function stub_runner(args, run_dir)
+            depfile = args[findfirst(==("--deps"), args) + 1]
+            write(depfile, args[end - 1])
+            write(args[end], "pdf v=$(val[])")
+        end
+        main_p = assemble_pipeline(
+            typst_target(
+                :report,
+                joinpath(dir, "report.typ");
+                output = joinpath(dir, "report.pdf"),
+                root = dir,
+                render = stub_runner,
+            ),
+        )
+        build_main() = make_targets(main_p; store = main_store, root = dir, io = devnull)
+        @test build_main().built == [:report]
+        @test isempty(build_main().built)
+
+        # Updating :clean in :prep invalidates :report with :import_changed
+        val[] = 2
+        make_targets(prep_p; store = prep_store, root = dir, io = devnull)
+        @test outdated_targets(main_p; store = main_store, root = dir) ==
+            [(name = :report, reason = :import_changed)]
+        @test build_main().built == [:report]
+        @test isempty(build_main().built)
+
+        # Validation checks
+        @test_throws "not a `.typ` file" typst_target(:bad, joinpath(dir, "x.txt"))
+        @test_throws "does not exist" typst_target(:missing, joinpath(dir, "nope.typ"))
+        @test_throws "cannot be set" typst_target(:bad, joinpath(dir, "report.typ"); format = :file)
+        @test_throws "input `bad`" typst_target(:bad, joinpath(dir, "report.typ"); inputs = (bad = [1, 2],))
+
+        # Store outside --root errors clearly when document uses @preview/archer
+        outside_store = joinpath(mktempdir(), "_targets")
+        @test_throws "outside Typst root" make_targets(
+            main_p;
+            store = outside_store,
+            root = dir,
+            io = devnull,
+        )
+    end
+end
+
+@testitem "real Typst CLI end-to-end with @local/archer package (skipped without Typst >= 0.13)" setup = [
+    FileFixtures,
+] begin
+    using JSON, CSV, DataFrames
+    typst_exe = Sys.which("typst")
+    has_typst_013 = if typst_exe === nothing
+        false
+    else
+        ver_str = try
+            read(`$typst_exe --version`, String)
+        catch
+            ""
+        end
+        m = match(r"typst\s+(\d+)\.(\d+)", lowercase(ver_str))
+        m !== nothing && (
+            parse(Int, Archer.capture(m, 1)) > 0 ||
+            parse(Int, Archer.capture(m, 2)) >= 13
+        )
+    end
+
+    if !has_typst_013
+        @test_skip "typst >= 0.13 is not installed" == ""
+    else
+        mktempdir() do dir
+            # Mount the in-repo typst/archer package as @local/archer:0.1.0
+            pkg_root = joinpath(dir, "pkg_root")
+            pkg_dest = joinpath(pkg_root, "local", "archer", "0.1.0")
+            mkpath(pkg_dest)
+            src_pkg = joinpath(pkgdir(Archer), "typst", "archer")
+            for f in ("typst.toml", "lib.typ")
+                cp(joinpath(src_pkg, f), joinpath(pkg_dest, f))
+            end
+
+            # Prepare an upstream :prep pipeline target
+            prep_store = joinpath(dir, "_targets", "prep")
+            prep_p = assemble_pipeline(
+                target(:prep_cfg, () -> Dict("tag" => "PREP_OK"); format = :toml),
+            )
+            make_targets(prep_p; store = prep_store, root = dir, io = devnull)
+
+            write_files(
+                dir,
+                "report.typ" => """
+                #import "@local/archer:0.1.0"
+                #let read-target = archer.connect(p => read(p, encoding: none))
+
+                #let j = read-target("j_data", json)
+                #let t = read-target("t_data", toml)
+                #let y = read-target("y_data", yaml)
+                #let tbl = read-target("tbl", csv)
+                #let semi = read-target("semi", csv)
+                #let note = read-target("note_file", read)
+                #let branches = read-target("branch_vals", json)
+                #let prep = read-target("prep_cfg", toml, pipeline: "prep")
+
+                // editable comment
+                JSON=#j.n TOML=#t.label YAML=#y.items.len() CSV=#tbl.len() SEMI=#semi.len()
+                NOTE=#note BRANCHES=#branches.map(b => str(b.x)).join(",") PREP=#prep.tag
+                """,
+                "bad_jld2.typ" => """
+                #import "@local/archer:0.1.0"
+                #let read-target = archer.connect(p => read(p, encoding: none))
+                #let x = read-target("jld2_data", json)
+                #x
+                """,
+                "bad_reader.typ" => """
+                #import "@local/archer:0.1.0"
+                #let read-target = archer.connect(p => read(p, encoding: none))
+                #let x = read-target("t_data", csv)
+                #x
+                """,
+            )
+
+            store = joinpath(dir, "_targets", "default")
+            pkg_args = ["--package-path", pkg_root]
+            p = assemble_pipeline(
+                target(:j_data, () -> Dict("n" => 42); format = :json),
+                target(:t_data, () -> Dict("label" => "COHORT"); format = :toml),
+                target(:y_data, () -> Dict("items" => [1, 2, 3]); format = :yaml),
+                target(:tbl, () -> DataFrame(a = [1, 2], b = ["x", "y"]); format = :csv),
+                target(:semi, () -> DataFrame(a = [1, 2], b = ["p", "q"]); format = CSVFormat(; delim = ';')),
+                target(:note_file, () -> (write(joinpath(dir, "note.txt"), "HELLO_FILE"); "note.txt"); format = :file),
+                target(:grid, () -> [10, 20]),
+                target(:branch_vals, grid -> Dict("x" => grid); pattern = :grid, format = :json),
+                target(:jld2_data, () -> Dict("bin" => 1)),
+                typst_target(
+                    :report,
+                    joinpath(dir, "report.typ");
+                    output = joinpath(dir, "out", "report.pdf"),
+                    root = dir,
+                    typst_args = pkg_args,
+                    creation_timestamp = 0,
+                ),
+                target(:after_report, report -> filesize(report)),
+            )
+            build() = make_targets(p; store, root = dir, io = devnull)
+            res = build()
+            @test :report in res.built
+            @test :after_report in res.built
+            @test read_target(:report; store) == "out/report.pdf"
+            @test isfile(joinpath(dir, "out", "report.pdf"))
+            @test isempty(build().built)
+
+            # Deterministic PDF + DocumentFormat: comment edit triggers early cutoff!
+            write_files(
+                dir,
+                "report.typ" => replace(
+                    read(joinpath(dir, "report.typ"), String),
+                    "// editable comment" => "// changed comment only",
+                ),
+            )
+            res2 = build()
+            @test res2.built == [:report]
+            @test :after_report in res2.skipped
+
+            # Informative error on incompatible :jld2 format
+            p_bad_jld2 = assemble_pipeline(
+                target(:jld2_data, () -> Dict("bin" => 1)),
+                typst_target(
+                    :bad_jld2,
+                    joinpath(dir, "bad_jld2.typ");
+                    root = dir,
+                    typst_args = pkg_args,
+                ),
+            )
+            @test_throws "format ':jld2', which Typst cannot read directly" make_targets(
+                p_bad_jld2;
+                store,
+                root = dir,
+                io = devnull,
+            )
+
+            # Informative error on reader/format mismatch
+            p_bad_reader = assemble_pipeline(
+                target(:t_data, () -> Dict("label" => "COHORT"); format = :toml),
+                typst_target(
+                    :bad_reader,
+                    joinpath(dir, "bad_reader.typ");
+                    root = dir,
+                    typst_args = pkg_args,
+                ),
+            )
+            @test_throws "does not match the `csv` reader" make_targets(
+                p_bad_reader;
+                store,
+                root = dir,
+                io = devnull,
+            )
+        end
+    end
+end
